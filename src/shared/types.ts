@@ -166,6 +166,8 @@ export interface AudioEndpoint {
   muted: boolean | null;
   /** Equalizer APO is registered on this endpoint (outputs). */
   apoEnabled: boolean;
+  /** active = usable; disabled = turned off in Windows; unplugged = not connected right now. */
+  state: 'active' | 'disabled' | 'unplugged';
 }
 
 export interface AudioSnapshot {
@@ -189,6 +191,16 @@ export interface NetworkInfo {
   adapters: { name: string; description: string; kind: 'ethernet' | 'wifi'; linkMbps: number | null; ipv4: string | null; gateway: string | null; dns: string[] }[];
   wifi: { ssid: string | null; signalPct: number | null; radio: string | null; channel: string | null; rxMbps: number | null } | null;
   collectedAt: string;
+}
+
+export interface FanSnapshot {
+  source: 'LibreHardwareMonitor' | null;
+  connected: boolean;
+  error: string | null;
+  checkedAt: string;
+  /** Each fan with its speed and, if adjustable, its control percentage. */
+  fans: { id: string; name: string; hardware: string; rpm: number | null; controlId: string | null; percent: number | null }[];
+  temps: { id: string; name: string; hardware: string; celsius: number | null }[];
 }
 
 export interface NetworkSnapshot {

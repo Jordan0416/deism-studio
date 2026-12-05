@@ -53,6 +53,7 @@ namespace DSAudio {
     void SetProcessingPeriod(IntPtr a, IntPtr b); void GetShareMode(IntPtr a, IntPtr b); void SetShareMode(IntPtr a, IntPtr b);
     void GetPropertyValue(IntPtr a, IntPtr b, IntPtr c); void SetPropertyValue(IntPtr a, IntPtr b, IntPtr c);
     void SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string id, int role);
+    void SetEndpointVisibility([MarshalAs(UnmanagedType.LPWStr)] string id, int visible);
   }
   [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class EnumeratorCom {}
   [ComImport, Guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9")] class PolicyConfigCom {}
@@ -65,6 +66,7 @@ namespace DSAudio {
     public static void SetVolume(string id, float v) { Guid g = Guid.Empty; Vol(id).SetMasterVolumeLevelScalar(v, ref g); }
     public static void SetMute(string id, bool m) { Guid g = Guid.Empty; Vol(id).SetMute(m, ref g); }
     public static void SetDefault(string id) { IPolicyConfig p = (IPolicyConfig)(new PolicyConfigCom()); for (int r = 0; r < 3; r++) p.SetDefaultEndpoint(id, r); }
+    public static void SetEnabled(string id, bool on) { IPolicyConfig p = (IPolicyConfig)(new PolicyConfigCom()); p.SetEndpointVisibility(id, on ? 1 : 0); }
   }
 }
 `;
@@ -81,15 +83,16 @@ function List {
     $def = [DSAudio.Audio]::DefaultId($flow.n)
     foreach ($k in Get-ChildItem -LiteralPath "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio\\$($flow.key)" -ErrorAction SilentlyContinue) {
       $p = Get-ItemProperty -LiteralPath $k.PSPath
-      if (($p.DeviceState -band 0xF) -ne 1) { continue }
+      $st = ($p.DeviceState -band 0xF)
+      if ($st -ne 1 -and $st -ne 2 -and $st -ne 8) { continue }
       $pr = Get-ItemProperty -LiteralPath (Join-Path $k.PSPath 'Properties') -ErrorAction SilentlyContinue
       $fx = Get-ItemProperty -LiteralPath (Join-Path $k.PSPath 'FxProperties') -ErrorAction SilentlyContinue
       $apo = $false
       if ($fx) { $apo = @($fx.PSObject.Properties | Where-Object { "$($_.Value)" -match 'EACD2258-FCAC-4FF4-B36D-419E924A6D79' }).Count -gt 0 }
       $id = $flow.prefix + $k.PSChildName.ToLower()
       $vol = $null; $mute = $null
-      try { $vol = [DSAudio.Audio]::GetVolume($id); $mute = [DSAudio.Audio]::GetMute($id) } catch { }
-      $out += [pscustomobject]@{ id = $id; flow = $flow.name; name = [string]$pr.'{a45c254e-df1c-4efd-8020-67d146a850e0},2'; adapter = [string]$pr.'{b3f8fa53-0004-438e-9003-51a46e139bfc},6'; isDefault = ($def -eq $id); volume = $vol; muted = $mute; apoEnabled = $apo }
+      if ($st -eq 1) { try { $vol = [DSAudio.Audio]::GetVolume($id); $mute = [DSAudio.Audio]::GetMute($id) } catch { } }
+      $out += [pscustomobject]@{ id = $id; flow = $flow.name; name = [string]$pr.'{a45c254e-df1c-4efd-8020-67d146a850e0},2'; adapter = [string]$pr.'{b3f8fa53-0004-438e-9003-51a46e139bfc},6'; isDefault = ($def -eq $id); volume = $vol; muted = $mute; apoEnabled = $apo; state = $(if ($st -eq 1) { 'active' } elseif ($st -eq 2) { 'disabled' } else { 'unplugged' }) }
     }
   }
   return ,$out
@@ -106,6 +109,7 @@ while ($true) {
       'setVolume' { [DSAudio.Audio]::SetVolume([string]$req.id, [float]$req.value) }
       'setMute' { [DSAudio.Audio]::SetMute([string]$req.id, [bool]$req.value) }
       'setDefault' { [DSAudio.Audio]::SetDefault([string]$req.id) }
+      'setEnabled' { [DSAudio.Audio]::SetEnabled([string]$req.id, [bool]$req.value) }
       default { throw 'unknown op' }
     }
     $res = @{ id = $req.rid; ok = $true; data = $data }
@@ -128,6 +132,7 @@ export interface AudioBackend {
   setVolume(id: string, percent: number): Promise<void>;
   setMute(id: string, muted: boolean): Promise<void>;
   setDefault(id: string): Promise<void>;
+  setEnabled(id: string, on: boolean): Promise<void>;
   close(): void;
 }
 
@@ -146,6 +151,7 @@ export function parseEndpoints(raw: unknown): AudioEndpoint[] {
       volume: typeof o.volume === 'number' ? Math.round(o.volume * 100) : null,
       muted: typeof o.muted === 'boolean' ? o.muted : null,
       apoEnabled: o.apoEnabled === true,
+      state: o.state === 'disabled' || o.state === 'unplugged' ? o.state : 'active',
     }));
 }
 
@@ -222,6 +228,10 @@ export class CoreAudio implements AudioBackend {
     if (!isEndpointId(id)) throw new Error('Invalid device');
     await this.request('setDefault', { id });
   }
+  async setEnabled(id: string, on: boolean): Promise<void> {
+    if (!isEndpointId(id)) throw new Error('Invalid device');
+    await this.request('setEnabled', { id, value: on });
+  }
   close(): void {
     this.proc?.stdin.end();
     this.proc?.kill();
@@ -255,6 +265,10 @@ export class DryRunAudio implements AudioBackend {
   async setDefault(id: string): Promise<void> {
     this.defaults[id.startsWith('{0.0.1.') ? 'input' : 'output'] = id;
     this.writes.push(`default ${id}`);
+  }
+  async setEnabled(id: string, on: boolean): Promise<void> {
+    this.overlay.set(id, { ...this.overlay.get(id), state: on ? 'active' : 'disabled' });
+    this.writes.push(`enabled ${id} ${on}`);
   }
   close(): void {
     this.base?.close();

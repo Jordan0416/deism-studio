@@ -12,14 +12,14 @@ describe('endpoint parsing', () => {
       { id: '{0.0.0.00000000}.{8cbf9650-5773-4dc3-9b77-9343b8767ab8}', flow: 'output', name: 'Game', adapter: 'TC-HELICON GoXLR', isDefault: true, volume: 0.5, muted: false, apoEnabled: true },
       { id: 'evil', flow: 'output', name: 'x' },
     ]);
-    expect(r).toEqual([{ id: '{0.0.0.00000000}.{8cbf9650-5773-4dc3-9b77-9343b8767ab8}', flow: 'output', name: 'Game', adapter: 'TC-HELICON GoXLR', isDefault: true, volume: 50, muted: false, apoEnabled: true }]);
+    expect(r).toEqual([{ id: '{0.0.0.00000000}.{8cbf9650-5773-4dc3-9b77-9343b8767ab8}', flow: 'output', name: 'Game', adapter: 'TC-HELICON GoXLR', isDefault: true, volume: 50, muted: false, apoEnabled: true, state: 'active' }]);
     expect(isEndpointId('{0.0.1.00000000}.{00000000-0000-0000-0000-000000000000}')).toBe(true);
     expect(isEndpointId('{0.0.0.00000000}.{x} & calc')).toBe(false);
   });
   it('dry-run keeps changes in memory', async () => {
     const a = new DryRunAudio(null, [
-      { id: '{0.0.0.00000000}.{11111111-1111-1111-1111-111111111111}', flow: 'output', name: 'A', adapter: '', isDefault: true, volume: 40, muted: false, apoEnabled: false },
-      { id: '{0.0.0.00000000}.{22222222-2222-2222-2222-222222222222}', flow: 'output', name: 'B', adapter: '', isDefault: false, volume: 40, muted: false, apoEnabled: false },
+      { id: '{0.0.0.00000000}.{11111111-1111-1111-1111-111111111111}', flow: 'output', name: 'A', adapter: '', isDefault: true, volume: 40, muted: false, apoEnabled: false, state: 'active' },
+      { id: '{0.0.0.00000000}.{22222222-2222-2222-2222-222222222222}', flow: 'output', name: 'B', adapter: '', isDefault: false, volume: 40, muted: false, apoEnabled: false, state: 'active' },
     ]);
     await a.setVolume('{0.0.0.00000000}.{22222222-2222-2222-2222-222222222222}', 75);
     await a.setDefault('{0.0.0.00000000}.{22222222-2222-2222-2222-222222222222}');

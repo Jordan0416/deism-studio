@@ -18,6 +18,8 @@ import {
   vGameId,
   vAudioMute,
   vAudioVolume,
+  vFanPreset,
+  vFanSet,
   vEndpoint,
   vHexColor,
   vLatency,
@@ -38,6 +40,7 @@ import type { IpcResult } from '../shared/types';
 import { parseDisplayColor } from '../shared/system';
 import type { AccessManager } from './access';
 import type { AudioService } from './audio/service';
+import { FAN_PRESETS, type FanController } from './system/fans';
 import type { BrowserManager } from './browser';
 import type { GameManager } from './games/manager';
 import type { SystemService } from './system/service';
@@ -57,6 +60,9 @@ function toResult<T>(e: unknown): IpcResult<T> {
 export interface IpcHooks {
   access: AccessManager;
   audio: AudioService;
+  fans: FanController;
+  /** False in test mode unless a fake LibreHardwareMonitor is in use. */
+  fanWrites: boolean;
   updater: Updater;
   system: SystemService;
   games: GameManager;
@@ -147,7 +153,32 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
     }
     return { system: await sys.snapshot(), state: await ctrl.getState() };
   });
-  handle(IPC.audioState, (a) => (vNone(a), hooks.audio.snapshot()));
+  // ----- fans (via LibreHardwareMonitor) ----------------------------------------
+  const requireAllow = () => {
+    if (!ctrl.settings.allowSystemChanges) throw new ValidationError('Turn on "Allow changes to this PC" on the System page to adjust fans.');
+  };
+  handle(IPC.fansState, (a) => (vNone(a), hooks.fans.snapshot()), true);
+  handle(IPC.fansSet, async (a) => {
+    const r = vFanSet(a);
+    requireAllow();
+    if (hooks.fanWrites) await hooks.fans.set(r.id, r.percent);
+    return hooks.fans.snapshot();
+  });
+  handle(IPC.fansPreset, async (a) => {
+    const name = vFanPreset(a);
+    requireAllow();
+    const s = await hooks.fans.snapshot();
+    if (!s.connected) throw new ValidationError(s.error ?? 'LibreHardwareMonitor is not connected.');
+    if (hooks.fanWrites) for (const f of s.fans) if (f.controlId) await hooks.fans.set(f.controlId, FAN_PRESETS[name]!);
+    return hooks.fans.snapshot();
+  });
+  handle(IPC.audioState, (a) => hooks.audio.snapshot(a === true));
+  handle(IPC.audioQuick, (a) => (vNone(a), hooks.audio.quick()), true);
+  handle(IPC.audioSetEnabled, async (a) => {
+    const r = vAudioMute(a);
+    await hooks.audio.setEnabled(r.id, !r.muted);
+    return hooks.audio.quick();
+  });
   handle(
     IPC.audioSetVolume,
     async (a) => {
@@ -160,11 +191,11 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
   handle(IPC.audioSetMute, async (a) => {
     const r = vAudioMute(a);
     await hooks.audio.setMute(r.id, r.muted);
-    return hooks.audio.snapshot();
+    return hooks.audio.quick();
   });
   handle(IPC.audioSetDefault, async (a) => {
     await hooks.audio.setDefault(vEndpoint(a));
-    return hooks.audio.snapshot();
+    return hooks.audio.quick();
   });
   handle(
     IPC.systemSetColor,

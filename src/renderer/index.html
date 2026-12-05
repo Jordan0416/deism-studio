@@ -278,16 +278,36 @@
             </div>
             <div class="toolbar"><button type="button" class="btn" id="audio-refresh">Refresh</button></div>
           </header>
-          <div class="grid-2">
-            <article class="card"><div class="card-head"><h2 id="aud-output">Headphones &amp; speakers</h2><span class="badge" id="aud-out-badge"></span></div><div class="dev-list" id="aud-outputs"></div></article>
-            <article class="card"><div class="card-head"><h2 id="aud-input">Microphone</h2><span class="badge" id="aud-in-badge"></span></div><div class="dev-list" id="aud-inputs"></div></article>
-          </div>
+          <article class="card aud-defaults">
+            <h2 id="aud-devices" class="sr-only">Devices</h2>
+            <label class="aud-pick">
+              <span class="k"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15v-3a8 8 0 0 1 16 0v3" /><rect x="3" y="14" width="4" height="7" rx="1.5" /><rect x="17" y="14" width="4" height="7" rx="1.5" /></svg>Output</span>
+              <select id="aud-out-select" aria-label="Default output (headphones or speakers)"></select>
+              <span class="badge" id="aud-out-badge"></span>
+            </label>
+            <label class="aud-pick">
+              <span class="k"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" /></svg>Mic</span>
+              <select id="aud-in-select" aria-label="Default microphone"></select>
+            </label>
+            <button type="button" class="btn small ghost" id="aud-sound-settings">Windows sound settings</button>
+          </article>
           <article class="card">
-            <div class="card-head"><h2 id="aud-mixer">Mixer</h2><span class="badge" id="aud-mixer-badge"></span></div>
+            <div class="card-head">
+              <h2 id="aud-mixer">Mixer</h2>
+              <div class="seg" id="aud-filter" role="group" aria-label="Show">
+                <button type="button" data-filter="all" aria-pressed="true">All</button>
+                <button type="button" data-filter="output" aria-pressed="false">Outputs</button>
+                <button type="button" data-filter="input" aria-pressed="false">Mics</button>
+              </div>
+              <span class="badge" id="aud-mixer-badge"></span>
+            </div>
             <div class="mixer" id="aud-mixer-strips"></div>
             <p class="muted small" id="aud-mixer-note"></p>
           </article>
-          <article class="card"><div class="card-head"><h2 id="aud-apps">Mixer apps</h2></div><div id="aud-apps-body"></div></article>
+          <div class="grid-2">
+            <article class="card"><div class="card-head"><h2 id="aud-other">Off &amp; unplugged</h2><span class="badge" id="aud-other-badge"></span></div><div id="aud-other-body"></div></article>
+            <article class="card"><div class="card-head"><h2 id="aud-apps">Mixer apps</h2></div><div id="aud-apps-body"></div></article>
+          </div>
         </section>
         <!-- Games -->
         <section class="page" data-page="games" aria-labelledby="h-games">
@@ -362,6 +382,19 @@
               <div id="rgb-body" class="rgb-body"></div>
             </article>
           </div>
+          <article class="card fans-card">
+            <div class="card-head">
+              <h2 id="sys-fans">Fans</h2>
+              <div class="seg" id="fan-presets" role="group" aria-label="Fan preset" hidden>
+                <button type="button" data-preset="quiet">Quiet</button>
+                <button type="button" data-preset="balanced">Balanced</button>
+                <button type="button" data-preset="performance">Performance</button>
+                <button type="button" data-preset="auto">Auto</button>
+              </div>
+              <span class="badge" id="fan-live-badge">Checking…</span>
+            </div>
+            <div id="fan-live"></div>
+          </article>
           <article class="card">
             <div class="card-head"><h2 id="sys-apps">Fan &amp; RGB apps</h2><span class="badge" id="fan-badge"></span></div>
             <div id="fan-body"></div>

@@ -97,7 +97,10 @@ Notes:
 - **Your PC.** CPU (with microcode revision), GPUs (VRAM, driver), memory (modules, running vs. rated speed), motherboard/BIOS, displays (current vs. maximum refresh), storage, Windows build, WHEA count. Read-only.
 - **Screen colour.** Brightness, contrast, gamma and warm↔cool for all monitors via the Windows gamma ramp, plus **NVIDIA digital vibrance** (NVAPI) on NVIDIA GPUs. The previous ramps and vibrance are captured first. Reset, and quitting the app, restore them.
 - **RGB lighting.** Through **OpenRGB**: install it, open it, enable its SDK server (port 6742), then click Connect. Set every LED (fans, strips, RAM, …) to a colour; **Restore previous colours** puts back what OpenRGB reported before. Close L-Connect 3 while OpenRGB runs, since both talk to the same Lian Li hub.
-- **Fans.** Shows whether L-Connect 3 is installed and running, and opens it. Fan speed control stays in L-Connect: doing it from another app needs a low-level kernel driver, which is a security risk and is blocked by kernel anti-cheat.
+- **Fans.** Shows every fan with its live RPM, a status (Running, Running fast, Stopped, or "Stopped: check the fan" when it's being driven but not turning), and temperatures. Each adjustable fan has a 0–100% slider and an **Auto** button that hands it back to the BIOS curve, plus Quiet (35%), Balanced (55%), Performance (85%) and Auto presets for all fans at once. The panel updates every 2 seconds while the System page is open.
+  - **How:** through [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)'s built-in web server (`http://127.0.0.1:8085`: `/data.json` to read, `/Sensor?action=Set` and `ResetToDefault` to write). LibreHardwareMonitor does the hardware access, so Deism Studio installs no driver of its own. When it isn't running, the panel shows setup steps: run it as administrator, then Options → Remote Web Server → Run.
+  - **Gated:** changing speeds requires "Allow changes to this PC". Only IDs ending in `/control/N` are accepted, and values are clamped to 0–100.
+  - **Limits:** fans on a USB hub (Lian Li UNI FAN / L-Connect, Corsair iCUE, NZXT CAM) are driven by the hub, not the motherboard, so only their own app can set them; they're listed under **Fan & RGB apps** with an Open button. Some kernel anti-cheats (such as Riot Vanguard) block hardware monitors while they run.
 
 ## Game profiles
 
@@ -121,9 +124,12 @@ With **Auto-switch** on, the app checks running processes every 3 seconds (`task
 
 ## Audio & mixer
 
-The Audio page uses Windows Core Audio, so it works on any PC:
-- **Headphones & speakers / Microphone.** Pick the default device (the same "Set as default" Windows Sound settings uses) and set each device's volume and mute.
-- **Mixer.** One fader strip per device, grouped by hardware. A GoXLR shows up as its Windows channels (Game, Chat, Music, System, Sample and its mics), so each channel gets its own strip. The GoXLR's internal faders, routing, mic gain and effects stay in the GoXLR App: it has no public API, and the app says so.
+The Audio page uses Windows Core Audio, so it works on any PC and with any device Windows sees (USB headsets, audio interfaces, mixers, Bluetooth, HDMI/DisplayPort monitors):
+- **Output / Mic.** Two dropdowns at the top pick the default devices (the same "Set as default" that Windows Sound settings uses).
+- **Mixer.** One strip per working device, with the defaults first. Each strip has a fader, a mute button and a Use/Default button; double-click a fader for 100. You can filter to outputs or mics. A GoXLR shows up as its Windows channels (Game, Chat, Music, System, Sample and its mics), so each channel gets its own strip. The GoXLR's internal faders, routing, mic gain and effects stay in the GoXLR App: it has no public API, and the app says so.
+- **Instant buttons.** Mute and Use react the moment you press, update the screen straight away, and sync with Windows in the background. The newest click wins; if Windows refuses a change, the strip goes back to how it was. Clicks use a fast devices-only refresh; the slower installed-programs scan runs only on Refresh, and at most once a minute otherwise.
+- **Plug and play.** While the Audio page is open it re-checks devices every 3 seconds, pausing while you're dragging or clicking, so a newly plugged device appears without pressing Refresh.
+- **Off & unplugged.** Devices that are turned off in Windows are listed with a **Turn on** button (the same as Enable in Sound settings). Unplugged devices are listed so you know Windows remembers them.
 - **Mixer apps.** Detects GoXLR App / GoXLR Utility, Voicemeeter, Wave Link, BEACN and SteelSeries Sonar, with an Open button.
 - **EQ coverage.** Output devices show whether Equalizer APO is enabled on them ("EQ active").
 
@@ -338,6 +344,7 @@ If nothing changes audibly while the badge says *Connected*:
 | --- | --- |
 | `DEISM_STUDIO_APO_CONFIG_DIR` | Redirects all integration to this folder instead of the real APO install. A visible "Test mode" banner is shown, and elevation is never offered. |
 | `DEISM_STUDIO_USER_DATA` | Uses this folder (absolute path) as the profile instead of `%APPDATA%\Deism Studio`. |
+| `DEISM_STUDIO_LHM_PORT` | Test mode only: reads and writes fans through a fake LibreHardwareMonitor server on this port. In test mode without this variable, fan speed changes are never sent. |
 
 Automated tests always set both, so they never touch the real Equalizer APO config or your real profile.
 
@@ -348,7 +355,9 @@ What was run on the development PC (Windows 10 Pro 19045, Node 24.15, Electron 4
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | passes |
-| `npm test`: 204 Vitest tests in 14 files | all pass |
+| `npm test`: 212 Vitest tests in 15 files | all pass |
+| Fans against a fake LibreHardwareMonitor server (unit + e2e) | readings parsed (comma and dot locales, older trees without `Type`), fans paired with their controls, slider/preset/Auto sent the right requests, non-control IDs refused without a request |
+| Audio page e2e (test mode: real device list, simulated changes) | mute flips on screen within 250 ms of the click; mic filter; a turned-off device can be turned on (simulated) |
 | `npm run test:e2e`: 5 Playwright tests driving the real Electron app against a temp fixture and a local HTTP test server (no internet) | all pass (dev build) |
 | Game auto-switch e2e: a renamed copy of `node.exe` started as `DeismFakeGame.exe` | profile applied (EQ → Voice) within seconds; restored to Flat after the process exited |
 | System page in test mode | real read-only scan; toggling a switch was simulated and the real registry value was unchanged |
@@ -415,10 +424,12 @@ The main e2e tests cover:
 - **Race window:** hash checks happen immediately before each atomic rename. A program writing in that tiny window could still race us.
 - **Threat model:** UAC is not a security boundary against malware already running as you. The hash checks raise the bar but can't make it one.
 - **System changes not exercised live:** automated tests use a dry-run backend, so the switches, screen colour, vibrance and power plan were never applied to the development PC. Their Windows APIs were verified read-only, and the logic with the dry-run backend.
+- **Fan control** is verified against a fake LibreHardwareMonitor server built from its web API, not a real install: LibreHardwareMonitor isn't installed on the development PC, and its fans are on a Lian Li hub. Whether a given motherboard chip accepts software fan control depends on LibreHardwareMonitor's support for it.
+- **Turning audio devices on/off** uses Windows' undocumented `IPolicyConfig` interface (the same one Sound settings and common tools use). It was exercised in test mode only, never on the real devices.
 - **OpenRGB** is verified against a fake SDK server built from the protocol (version 0), not a real OpenRGB install. Effects other than a static colour aren't supported.
 - **Gamma ramps:** Windows rejects extreme ramps (the app reports which monitor refused), and some games in exclusive fullscreen reset them.
 - **Vibrance:** uses NVAPI functions that NVIDIA doesn't document publicly (the same ones community tools use). A future driver could change them.
-- **Auto-update** needs the GitHub owner set in `electron-builder.yml` (`publish:`) and a published release; until then Settings → Updates says it isn't linked.
+- **Auto-update** checks the GitHub releases of `Jordan0416/deism-studio` (set in `electron-builder.yml`). v0.1.0 is published by the release workflow; the update download and install from one release to the next hasn't been watched end to end yet.
 - **Browser limits:** it is a lightweight Chromium shell, not a full browser. There are no extensions, password manager, bookmarks sync or download manager (downloads use Windows' save dialog), and no favicons, because the app's own CSP blocks remote images. Some sites may still detect a non-standard browser.
 - **Tray menu:** its items (Bypass, presets, Quit) have no automated test. Close-to-tray and hotkey registration do.
 - **Unsigned build:**

@@ -5,6 +5,8 @@
 import { type ElectronApplication, type Page, _electron as electron, expect, test } from '@playwright/test';
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 
@@ -18,9 +20,23 @@ let app: ElectronApplication;
 let page: Page;
 let fakeGame: ChildProcess | null = null;
 
+// A fake LibreHardwareMonitor web server, so fan reads/writes never reach real hardware.
+let lhm: Server;
+let lhmPort = 0;
+const lhmSets: string[] = [];
+const fanPct: Record<string, number | null> = { '/lpc/fake/0/control/0': 50, '/lpc/fake/0/control/1': 40 };
+const lhmData = () => ({
+  Text: 'Sensor',
+  Children: [{ Text: 'PC', ImageURL: 'images_icon/computer.png', Children: [{ Text: 'Fake Board', ImageURL: 'images_icon/mainboard.png', Children: [
+    { Text: 'Fans', ImageURL: 'images/fan.png', Children: [0, 1].map((i) => ({ Text: `Fan #${i + 1}`, Type: 'Fan', SensorId: `/lpc/fake/0/fan/${i}`, Value: `${(fanPct[`/lpc/fake/0/control/${i}`] ?? 45) * 20} RPM` })) },
+    { Text: 'Controls', ImageURL: 'images/control.png', Children: [0, 1].map((i) => ({ Text: `Fan #${i + 1}`, Type: 'Control', SensorId: `/lpc/fake/0/control/${i}`, Value: fanPct[`/lpc/fake/0/control/${i}`] == null ? '-' : `${fanPct[`/lpc/fake/0/control/${i}`]}.0 %` })) },
+    { Text: 'Temperatures', ImageURL: 'images/temperature.png', Children: [{ Text: 'CPU', Type: 'Temperature', SensorId: '/lpc/fake/0/temperature/0', Value: '48.0 °C' }] },
+  ] }] }],
+});
+
 function env(): Record<string, string> {
   const { ELECTRON_RUN_AS_NODE: _d, ...base } = process.env;
-  return { ...base, DEISM_STUDIO_APO_CONFIG_DIR: path.join(tmp, 'apo'), DEISM_STUDIO_USER_DATA: path.join(tmp, 'profile') } as Record<string, string>;
+  return { ...base, DEISM_STUDIO_APO_CONFIG_DIR: path.join(tmp, 'apo'), DEISM_STUDIO_USER_DATA: path.join(tmp, 'profile'), DEISM_STUDIO_LHM_PORT: String(lhmPort) } as Record<string, string>;
 }
 
 async function launch(): Promise<void> {
@@ -43,7 +59,21 @@ const regValue = () => {
   }
 };
 
-test.beforeAll(() => {
+test.beforeAll(async () => {
+  lhm = createServer((req, res) => {
+    const u = new URL(req.url ?? '/', 'http://x');
+    if (u.pathname === '/data.json') return res.end(JSON.stringify(lhmData()));
+    const id = u.searchParams.get('id') ?? '';
+    if (u.pathname === '/Sensor' && id in fanPct) {
+      lhmSets.push(`${id}=${u.searchParams.get('value') ?? 'auto'}`);
+      fanPct[id] = u.searchParams.get('action') === 'Set' ? Number(u.searchParams.get('value')) : null;
+      return res.end('{}');
+    }
+    res.statusCode = 404;
+    res.end();
+  });
+  await new Promise<void>((r) => lhm.listen(0, '127.0.0.1', r));
+  lhmPort = (lhm.address() as AddressInfo).port;
   tmp = mkdtempSync(path.join(tmpdir(), 'deism-e2e3-'));
   mkdirSync(path.join(tmp, 'apo'), { recursive: true });
   writeFileSync(path.join(tmp, 'apo', 'config.txt'), 'Preamp: -6 dB\r\n');
@@ -51,6 +81,7 @@ test.beforeAll(() => {
 test.afterAll(async () => {
   fakeGame?.kill();
   await app?.close().catch(() => undefined);
+  lhm?.close();
   rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -98,9 +129,29 @@ test('access key, System page, game profile auto-switching, rounded window', asy
 
   // ---- Audio page: real devices, simulated changes ------------------------
   await page.locator('.nav-item[data-nav="audio"]').click();
-  await expect(page.locator('#aud-outputs .dev').first()).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('#aud-out-select option').first()).toBeAttached({ timeout: 30_000 });
   await expect(page.locator('#aud-mixer-strips .strip').first()).toBeVisible();
   await expect(page.locator('#aud-mixer-badge')).toContainText('test mode');
+  await expect(page.locator('#aud-other-body > *').first()).toBeAttached();
+  // Mute registers on press, before Windows answers (simulated in test mode).
+  const firstMute = () => page.locator('#aud-mixer-strips .strip').first().locator('.mute-btn');
+  const wasMuted = await firstMute().getAttribute('aria-pressed');
+  await firstMute().click();
+  await expect(firstMute()).toHaveAttribute('aria-pressed', wasMuted === 'true' ? 'false' : 'true', { timeout: 250 });
+  await firstMute().click();
+  await expect(firstMute()).toHaveAttribute('aria-pressed', wasMuted ?? 'false', { timeout: 2000 });
+  // Filter to mics only.
+  await page.locator('#aud-filter button[data-filter="input"]').click();
+  const stripCount = await page.locator('#aud-mixer-strips .strip').count();
+  await expect(page.locator('#aud-mixer-strips .strip.input')).toHaveCount(stripCount);
+  await page.locator('#aud-filter button[data-filter="all"]').click();
+  // A device that's turned off in Windows can be turned on (simulated).
+  const offRow = page.locator('#aud-other-body .dev-off.disabled').first();
+  if (await offRow.count()) {
+    const id = await offRow.getAttribute('data-endpoint');
+    await offRow.locator('button').click();
+    await expect(page.locator(`#aud-mixer-strips .strip[data-endpoint="${id}"]`)).toBeVisible({ timeout: 5000 });
+  }
   await shot('28-audio');
 
   // ---- Gaming Boost (simulated in test mode) -------------------------------
@@ -149,7 +200,21 @@ test('access key, System page, game profile auto-switching, rounded window', asy
   await expect(sw).toBeChecked({ checked: !wasOn });
   expect(regValue()).toBe(before); // simulated: the real registry did not change
   await expect(page.locator('#fan-badge')).toHaveText(/\d+ found|None found/);
-  await page.locator('#rgb-connect').click();
+  // Fans (fake LibreHardwareMonitor): live readings, per-fan speed, presets, auto.
+  await expect(page.locator('#fan-live-badge')).toHaveText('2/2 spinning · 2 adjustable', { timeout: 10_000 });
+  await expect(page.locator('.fan-card')).toHaveCount(2);
+  await expect(page.locator('.fan-card').first().locator('.fan-rpm b')).toHaveText('1000');
+  await expect(page.locator('.temp-chip')).toContainText('48°C');
+  await page.locator('input[data-fan-range="/lpc/fake/0/control/0"]').fill('70');
+  await expect.poll(() => lhmSets.at(-1)).toBe('/lpc/fake/0/control/0=70');
+  await expect(page.locator('.fan-card').first().locator('.fan-rpm b')).toHaveText('1400', { timeout: 6000 });
+  await page.locator('#fan-presets button[data-preset="quiet"]').click();
+  await expect.poll(() => [fanPct['/lpc/fake/0/control/0'], fanPct['/lpc/fake/0/control/1']]).toEqual([35, 35]);
+  await page.locator('#fan-presets button[data-preset="auto"]').click();
+  await expect.poll(() => fanPct['/lpc/fake/0/control/1']).toBe(null);
+  await expect(page.locator('.fan-card').first().locator('.fan-pct')).toHaveText('Auto', { timeout: 6000 });
+  await page.locator('#sys-fans').scrollIntoViewIfNeeded();
+  await shot('30-fans');  await page.locator('#rgb-connect').click();
   await expect(page.locator('#rgb-body .dry-note')).toContainText('OpenRGB');
   await shot('21-system');
 

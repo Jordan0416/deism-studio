@@ -69,6 +69,11 @@ export const IPC = {
   audioSetVolume: 'ds:audio-set-volume',
   audioSetMute: 'ds:audio-set-mute',
   audioSetDefault: 'ds:audio-set-default',
+  audioQuick: 'ds:audio-quick',
+  audioSetEnabled: 'ds:audio-set-enabled',
+  fansState: 'ds:fans-state',
+  fansSet: 'ds:fans-set',
+  fansPreset: 'ds:fans-preset',
   systemNetwork: 'ds:system-network',
   systemLatency: 'ds:system-latency',
   // games
@@ -188,7 +193,7 @@ export function vHexColor(v: unknown): string {
 }
 
 /** Windows Settings pages / web pages the renderer may ask main to open, plus detected vendor apps ("vendor:<id>"). */
-export const OPEN_TARGETS = ['ms-settings:display-advanced', 'ms-settings:display-advancedgraphics', 'ms-settings:gaming-gamemode', 'openrgb-site', 'equalizerapo-site'] as const;
+export const OPEN_TARGETS = ['ms-settings:display-advanced', 'ms-settings:display-advancedgraphics', 'ms-settings:gaming-gamemode', 'ms-settings:sound', 'openrgb-site', 'equalizerapo-site', 'lhm-site'] as const;
 export type OpenTarget = (typeof OPEN_TARGETS)[number] | `vendor:${string}` | `mixer:${string}`;
 
 export function vOpenTarget(v: unknown): OpenTarget {
@@ -218,6 +223,20 @@ export function vAudioMute(v: unknown): { id: string; muted: boolean } {
   const o = obj(v, 'request');
   onlyKeys(o, ['id', 'muted'], 'mute');
   return { id: vEndpoint(o.id), muted: vBool(o.muted, 'muted') };
+}
+
+export function vFanSet(v: unknown): { id: string; percent: number | null } {
+  const o = obj(v, 'request');
+  onlyKeys(o, ['id', 'percent'], 'fan');
+  if (typeof o.id !== 'string' || !/^\/[A-Za-z0-9/_\-{}.]{1,120}\/control\/\d+$/.test(o.id)) throw new ValidationError('Unknown fan control');
+  if (o.percent === null) return { id: o.id, percent: null };
+  if (typeof o.percent !== 'number' || !Number.isFinite(o.percent)) throw new ValidationError('Fan speed must be a number');
+  return { id: o.id, percent: Math.round(Math.min(100, Math.max(0, o.percent))) };
+}
+
+export function vFanPreset(v: unknown): 'quiet' | 'balanced' | 'performance' | 'auto' {
+  if (v === 'quiet' || v === 'balanced' || v === 'performance' || v === 'auto') return v;
+  throw new ValidationError('Unknown fan preset');
 }
 
 export function vLatency(v: unknown): { host: string | null } {

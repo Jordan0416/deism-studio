@@ -67,10 +67,17 @@ const api = {
     latency: (host: string | null) => call(IPC.systemLatency, { host }),
   },
   audio: {
-    state: () => call(IPC.audioState),
+    state: (rescan?: boolean) => call(IPC.audioState, rescan === true),
+    quick: () => call(IPC.audioQuick),
+    setEnabled: (id: string, on: boolean) => call(IPC.audioSetEnabled, { id, muted: !on }),
     setVolume: (id: string, value: number) => call(IPC.audioSetVolume, { id, value }),
     setMute: (id: string, muted: boolean) => call(IPC.audioSetMute, { id, muted }),
     setDefault: (id: string) => call(IPC.audioSetDefault, id),
+  },
+  fans: {
+    state: () => call(IPC.fansState),
+    set: (id: string, percent: number | null) => call(IPC.fansSet, { id, percent }),
+    preset: (name: string) => call(IPC.fansPreset, name),
   },
   games: {
     state: () => call(IPC.gamesState),

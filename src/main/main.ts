@@ -20,6 +20,10 @@ import { GameManager } from './games/manager';
 import { registerIpc } from './ipc';
 import { OpenRgbClient } from './rgb/openrgb';
 import { DryRunBackend, RealBackend } from './system/backend';
+import { FanController } from './system/fans';
+
+const lhmPortEnv = Number(process.env.DEISM_STUDIO_LHM_PORT);
+const lhmPort = process.env.DEISM_STUDIO_APO_CONFIG_DIR && Number.isInteger(lhmPortEnv) && lhmPortEnv > 1024 && lhmPortEnv < 65536 ? lhmPortEnv : null;
 import { latencyTest, networkInfo } from './system/network';
 import { listProcesses } from './system/processes';
 import { listInstalled } from './system/vendors';
@@ -306,6 +310,9 @@ if (isCleanup) {
     registerIpc(ctrl, () => mainWindow, rendererUrl, {
       access,
       audio,
+      // Test mode reads/writes only a fake LibreHardwareMonitor given by DEISM_STUDIO_LHM_PORT.
+      fans: new FanController(lhmPort ?? 8085),
+      fanWrites: !testMode || lhmPort !== null,
       updater,
       system,
       games,
@@ -330,6 +337,8 @@ if (isCleanup) {
           if (err) throw new AppError('IO_ERROR', err);
         } else if (t === 'openrgb-site') {
           await shell.openExternal('https://openrgb.org/');
+        } else if (t === 'lhm-site') {
+          await shell.openExternal('https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases');
         } else if (t === 'equalizerapo-site') {
           await shell.openExternal('https://sourceforge.net/projects/equalizerapo/');
         } else {

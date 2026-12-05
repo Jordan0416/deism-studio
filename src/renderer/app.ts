@@ -50,6 +50,7 @@ import {
   type SystemSnapshot,
   type TweakId,
   type UpdateStatus,
+  type FanSnapshot,
 } from '../shared/types';
 
 type R<T> = Promise<IpcResult<T>>;
@@ -100,11 +101,14 @@ interface Api {
     latency(host: string | null): R<NetworkSnapshot>;
   };
   audio: {
-    state(): R<AudioSnapshot>;
+    state(rescan?: boolean): R<AudioSnapshot>;
+    quick(): R<AudioSnapshot>;
+    setEnabled(id: string, on: boolean): R<AudioSnapshot>;
     setVolume(id: string, value: number): R<boolean>;
     setMute(id: string, muted: boolean): R<AudioSnapshot>;
     setDefault(id: string): R<AudioSnapshot>;
   };
+  fans: { state(): R<FanSnapshot>; set(id: string, percent: number | null): R<FanSnapshot>; preset(name: string): R<FanSnapshot> };
   games: {
     state(): R<GamesSnapshot>;
     detect(): R<DetectedGame[]>;
@@ -280,6 +284,7 @@ function navigate(to: string): void {
   if (to === 'system') {
     void loadSystem();
     void loadNetwork(false);
+    void loadFans();
   }
   if (to === 'games') renderGames();
   if (to === 'audio') void loadAudio();
@@ -292,9 +297,9 @@ let drawTimer: number | undefined;
 /** Sidebar dropdowns: sections inside each page. */
 const NAV_SECTIONS: Record<string, [string, string][]> = {
   dashboard: [['Equalizer APO', 'h-conn'], ['Current sound', 'h-sound'], ['Processing check', 'h-check']],
-  audio: [['Headphones & speakers', 'aud-output'], ['Microphone', 'aud-input'], ['Mixer', 'aud-mixer'], ['Mixer apps', 'aud-apps']],
+  audio: [['Devices', 'aud-devices'], ['Mixer', 'aud-mixer'], ['Off & unplugged', 'aud-other'], ['Mixer apps', 'aud-apps']],
   games: [['Profiles', 'games-list'], ['Find my games', 'games-detect']],
-  system: [['Gaming Boost', 'sys-boost'], ['Overview', 'sys-overview'], ['Performance', 'sys-performance'], ['Display', 'sys-display'], ['Lighting', 'sys-lighting'], ['Fan & RGB apps', 'sys-apps'], ['Network', 'sys-network']],
+  system: [['Gaming Boost', 'sys-boost'], ['Overview', 'sys-overview'], ['Performance', 'sys-performance'], ['Display', 'sys-display'], ['Lighting', 'sys-lighting'], ['Fans', 'sys-fans'], ['Fan & RGB apps', 'sys-apps'], ['Network', 'sys-network']],
   settings: [['Sound', 'sec-sound'], ['Appearance', 'sec-appearance'], ['Integration', 'sec-integration'], ['Browser', 'sec-browser'], ['Updates', 'sec-updates'], ['About', 'sec-about']],
 };
 
@@ -2250,8 +2255,183 @@ function renderFans(s: SystemSnapshot): void {
   });
   $('fan-body').replaceChildren(
     v.length ? el('ul', { class: 'rec-list' }, ...rows) : el('p', { class: 'muted', text: 'No fan or RGB control software was found. Fans are then usually controlled by the motherboard BIOS (Q-Fan / Smart Fan settings).' }),
-    el('p', { class: 'muted small', text: 'Fan speed curves stay in your fan software or BIOS: changing them from another app needs a low-level kernel driver, which is a security risk and is blocked by kernel anti-cheat. RGB colours can be set from the Lighting card via OpenRGB.' }),
+    el('p', { class: 'muted small', text: 'Motherboard fan headers can be read and set in the Fans card above (through LibreHardwareMonitor). Fans on a USB hub or AIO controller are set by the app for that hardware, listed here. RGB colours can be set from the Lighting card via OpenRGB.' }),
   );
+}
+
+// ------------------------------------------------------------------ fans ---
+// Live fans + temperatures from LibreHardwareMonitor. Updates in place every
+// 2 s while the System page is open, without disturbing a slider you're on.
+
+let fanSnap: FanSnapshot | null = null;
+let fanPoll: number | undefined;
+let fanBusyUntil = 0;
+const fanTimers = new Map<string, number>();
+let fanIds = '';
+
+const FAN_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="2"/><path d="M12 10c0-4 1-7 4-7 2.5 0 3 3 0 5l-2.2 2.2M14 12c4 0 7 1 7 4 0 2.5-3 3-5 0l-2.2-2.2M12 14c0 4-1 7-4 7-2.5 0-3-3 0-5l2.2-2.2M10 12c-4 0-7-1-7-4 0-2.5 3-3 5 0l2.2 2.2"/></svg>';
+
+async function loadFans(): Promise<void> {
+  const r = await api.fans.state();
+  if (r.ok) renderFanLive(r.data);
+  window.clearInterval(fanPoll);
+  fanPoll = window.setInterval(async () => {
+    if (page !== 'system') return window.clearInterval(fanPoll);
+    if (document.hidden || Date.now() < fanBusyUntil) return;
+    const s = await api.fans.state();
+    if (s.ok && Date.now() >= fanBusyUntil) renderFanLive(s.data);
+  }, 2000);
+}
+
+function fanStatus(f: FanSnapshot['fans'][number]): { text: string; cls: string } {
+  if (f.rpm === null) return f.controlId ? { text: 'No speed reading', cls: 'idle' } : { text: 'No reading', cls: 'idle' };
+  if (f.rpm < 1) return { text: f.percent !== null && f.percent > 0 ? 'Stopped: check the fan' : 'Stopped', cls: f.percent !== null && f.percent > 0 ? 'bad' : 'idle' };
+  if (f.rpm > 2600 && !/pump/i.test(f.name)) return { text: 'Running fast', cls: 'warn' };
+  return { text: 'Running', cls: 'ok' };
+}
+
+function spinFor(rpm: number | null): string {
+  if (!rpm || rpm < 1) return '0s';
+  return `${Math.max(0.18, Math.min(2.5, 400 / rpm)).toFixed(2)}s`;
+}
+
+function setFan(id: string, percent: number | null): void {
+  fanBusyUntil = Date.now() + 2500;
+  window.clearTimeout(fanTimers.get(id));
+  fanTimers.set(
+    id,
+    window.setTimeout(async () => {
+      const r = await api.fans.set(id, percent);
+      if (r.ok) {
+        fanBusyUntil = Date.now() + 800; // let the fan settle before the next reading
+        renderFanLive(r.data);
+      } else toast(r.error.message, 'error');
+    }, 120),
+  );
+}
+
+function fanCard(f: FanSnapshot['fans'][number], allow: boolean): HTMLElement {
+  const icon = el('span', { class: 'fan-icon', 'aria-hidden': 'true' });
+  icon.innerHTML = FAN_ICON;
+  const st = fanStatus(f);
+  const kids: (Node | null)[] = [
+    el('div', { class: 'fan-head' }, icon, el('div', { class: 'body' }, el('strong', { class: 'fan-name', text: f.name || 'Fan' }), el('span', { class: 'muted small', text: f.hardware })), el('span', { class: `fan-status ${st.cls}`, text: st.text })),
+    el('div', { class: 'fan-rpm' }, el('b', { text: f.rpm === null ? '—' : `${Math.round(f.rpm)}` }), el('span', { text: 'RPM' })),
+  ];
+  if (f.controlId) {
+    const ctl = f.controlId;
+    const out = el('output', { class: 'fan-pct', text: f.percent === null ? 'Auto' : `${Math.round(f.percent)}%` });
+    const range = el('input', { type: 'range', min: 0, max: 100, step: 1, 'aria-label': `${f.name || 'Fan'} speed`, 'data-fan-range': ctl });
+    range.value = String(Math.round(f.percent ?? 50));
+    range.disabled = !allow;
+    range.style.setProperty('--hi', `${range.value}%`);
+    range.addEventListener('input', () => {
+      out.textContent = `${range.value}%`;
+      range.style.setProperty('--hi', `${range.value}%`);
+      range.parentElement?.classList.remove('auto');
+      auto.setAttribute('aria-pressed', 'false');
+      setFan(ctl, Number(range.value));
+    });
+    const auto = button('Auto', 'small', () => {
+      out.textContent = 'Auto';
+      auto.setAttribute('aria-pressed', 'true');
+      auto.parentElement?.classList.add('auto');
+      setFan(ctl, null);
+    });
+    auto.disabled = !allow;
+    auto.title = 'Hand this fan back to the motherboard / BIOS curve';
+    auto.setAttribute('aria-pressed', String(f.percent === null));
+    kids.push(el('div', { class: `fan-ctl${f.percent === null ? ' auto' : ''}` }, range, out, auto));
+  } else {
+    kids.push(el('p', { class: 'muted small', text: 'Speed shown only: this fan has no controllable header (it may be on a hub or the PSU).' }));
+  }
+  const card = el('div', { class: `fan-card ${st.cls}`, 'data-fan': f.id }, ...kids);
+  card.style.setProperty('--spin', spinFor(f.rpm));
+  return card;
+}
+
+/** Update numbers in place when the same fans are present; full render otherwise. */
+function renderFanLive(s: FanSnapshot): void {
+  fanSnap = s;
+  const allow = snap?.settings.allowSystemChanges === true;
+  const badge = $('fan-live-badge');
+  const presets = $('fan-presets');
+  const body = $('fan-live');
+  presets.hidden = !s.connected || !s.fans.some((f) => f.controlId);
+  presets.querySelectorAll('button').forEach((b) => ((b as HTMLButtonElement).disabled = !allow));
+  if (!s.connected) {
+    badge.className = 'badge';
+    badge.textContent = 'Not connected';
+    fanIds = '';
+    const dl = button('Get LibreHardwareMonitor', 'primary', () => void run(api.system.open('lhm-site')));
+    const retry = button('Check again', '', () => void loadFans());
+    body.replaceChildren(...[
+      el('p', { text: 'Deism Studio reads and sets fan speeds through LibreHardwareMonitor, a free open-source hardware monitor. It does the hardware access, so Deism Studio needs no driver of its own.' }),
+      el(
+        'ol',
+        { class: 'steps' },
+        el('li', { text: 'Download LibreHardwareMonitor and unzip it anywhere.' }),
+        el('li', { text: 'Run LibreHardwareMonitor.exe as administrator (needed to read the fan chip).' }),
+        el('li', { text: 'In its menu: Options → Remote Web Server → Run (port 8085). Also tick Run On Windows Startup and Start Minimized if you want fans here every time.' }),
+        el('li', { text: 'Come back here: your fans appear within a couple of seconds.' }),
+      ),
+      el('div', { class: 'row-actions' }, dl, retry),
+      el('p', { class: 'muted small', text: 'Fans on a USB fan hub (Lian Li UNI FAN / L-Connect, Corsair iCUE, NZXT CAM) are driven by the hub, not the motherboard, so only their own app can set them. Some kernel anti-cheats (e.g. Riot Vanguard) block hardware monitors while they run.' }),
+      s.error ? el('p', { class: 'muted small', text: `Status: ${s.error}` }) : null,
+    ].filter((n) => n !== null));
+    return;
+  }
+  const controllable = s.fans.filter((f) => f.controlId).length;
+  const spinning = s.fans.filter((f) => (f.rpm ?? 0) > 0).length;
+  badge.className = `badge ${s.fans.length ? 'ok' : 'warn'}`;
+  badge.textContent = s.fans.length ? `${spinning}/${s.fans.length} spinning · ${controllable} adjustable` : 'No fans reported';
+  const ids = s.fans.map((f) => f.id).join('|') + `#${allow}`;
+  if (ids === fanIds && body.querySelector('.fan-grid')) {
+    for (const f of s.fans) {
+      const card = body.querySelector<HTMLElement>(`.fan-card[data-fan="${CSS.escape(f.id)}"]`);
+      if (!card) continue;
+      const st = fanStatus(f);
+      card.className = `fan-card ${st.cls}`;
+      card.style.setProperty('--spin', spinFor(f.rpm));
+      card.querySelector('.fan-rpm b')!.textContent = f.rpm === null ? '—' : `${Math.round(f.rpm)}`;
+      const stEl = card.querySelector('.fan-status')!;
+      stEl.className = `fan-status ${st.cls}`;
+      stEl.textContent = st.text;
+      const range = card.querySelector<HTMLInputElement>('input[type=range]');
+      if (range && document.activeElement !== range && f.percent !== null) {
+        range.value = String(Math.round(f.percent));
+        range.style.setProperty('--hi', `${range.value}%`);
+      }
+      const out = card.querySelector('.fan-pct');
+      if (out && document.activeElement !== range) out.textContent = f.percent === null ? 'Auto' : `${Math.round(f.percent)}%`;
+      card.querySelector('.fan-ctl')?.classList.toggle('auto', f.percent === null);
+      card.querySelector('.fan-ctl .btn')?.setAttribute('aria-pressed', String(f.percent === null));
+    }
+  } else {
+    fanIds = ids;
+    body.replaceChildren(...[
+      s.fans.length
+        ? el('div', { class: 'fan-grid' }, ...s.fans.map((f) => fanCard(f, allow)))
+        : el('p', { class: 'muted', text: 'LibreHardwareMonitor is running but reports no fans. Run it as administrator, or your fans may be on a USB hub (see Fan & RGB apps below).' }),
+      allow ? null : el('p', { class: 'muted small', text: 'Turn on "Allow changes to this PC" above to adjust fan speeds.' }),
+      el('div', { class: 'temp-row', id: 'fan-temps' }),
+    ].filter((n) => n !== null));
+  }
+  const hot = (c: number | null) => (c === null ? '' : c >= 85 ? 'bad' : c >= 70 ? 'warn' : 'ok');
+  const temps = [...s.temps].filter((t) => t.celsius !== null).sort((a, b) => (b.celsius ?? 0) - (a.celsius ?? 0)).slice(0, 12);
+  document.getElementById('fan-temps')?.replaceChildren(
+    ...temps.map((t) => el('span', { class: `temp-chip ${hot(t.celsius)}`, title: t.hardware }, el('span', { text: t.name }), el('b', { text: `${Math.round(t.celsius!)}°C` }))),
+  );
+}
+
+function wireFans(): void {
+  $('fan-presets').addEventListener('click', async (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-preset]');
+    if (!b) return;
+    fanBusyUntil = Date.now() + 2500;
+    const r = await run(api.fans.preset(b.dataset.preset!), `Fans set to ${b.textContent}`);
+    if (r) renderFanLive(r);
+  });
 }
 
 // ---------------------------------------------------------------- network ---
@@ -2570,140 +2750,230 @@ function wireAccess(): void {
 }
 
 // ----------------------------------------------------------------- audio ---
+// Clicks update the screen instantly and sync in the background; the newest
+// click wins, and a failed change puts the old state back. While the page is
+// open, a light endpoints-only poll picks up devices as they're plugged in.
 
 let audioSnap: AudioSnapshot | null = null;
 const volTimers = new Map<string, number>();
+let audioSeq = 0;
+let audioBusyUntil = 0;
+let audioPoll: number | undefined;
+let audioSig = '';
+let audioFilter: 'all' | 'output' | 'input' = 'all';
 
-async function loadAudio(): Promise<void> {
-  const r = await run(api.audio.state());
-  if (r) {
-    audioSnap = r;
-    renderAudio();
+const audioSignature = (a: AudioSnapshot) => a.endpoints.map((e) => `${e.id}|${e.state}|${e.isDefault}|${e.muted}|${e.volume}|${e.name}`).join(';');
+
+function setAudio(a: AudioSnapshot): void {
+  audioSnap = a;
+  audioSig = audioSignature(a);
+  renderAudio();
+}
+
+async function loadAudio(rescanApps = false): Promise<void> {
+  const r = await run(api.audio.state(rescanApps));
+  if (r) setAudio(r);
+  startAudioPoll();
+}
+
+function startAudioPoll(): void {
+  window.clearInterval(audioPoll);
+  audioPoll = window.setInterval(async () => {
+    if (page !== 'audio') return window.clearInterval(audioPoll);
+    if (document.hidden || Date.now() < audioBusyUntil) return;
+    const seq = audioSeq;
+    const r = await api.audio.quick();
+    // Skip if the user clicked something meanwhile, or nothing changed.
+    if (!r.ok || seq !== audioSeq || Date.now() < audioBusyUntil || audioSignature(r.data) === audioSig) return;
+    setAudio(r.data);
+  }, 3000);
+}
+
+/** Apply a change on screen now, send it, then settle on what Windows reports. */
+async function audioAct(local: (e: AudioEndpoint) => AudioEndpoint | null, call: () => R<AudioSnapshot>, okMsg?: string): Promise<boolean> {
+  if (!audioSnap) return false;
+  const before = audioSnap;
+  const seq = ++audioSeq;
+  audioBusyUntil = Date.now() + 1500;
+  audioSnap = { ...before, endpoints: before.endpoints.map((e) => local(e) ?? e) };
+  renderAudio();
+  const r = await call();
+  if (seq !== audioSeq) return r.ok; // a newer click owns the screen now
+  if (r.ok) {
+    setAudio(r.data);
+    if (okMsg) toast(okMsg, 'success', 2500);
+    return true;
   }
+  setAudio(before);
+  toast(r.error.message, 'error');
+  return false;
+}
+
+function setMuted(e: AudioEndpoint, muted: boolean): void {
+  void audioAct((x) => (x.id === e.id ? { ...x, muted } : null), () => api.audio.setMute(e.id, muted));
+}
+
+function setDefaultDevice(id: string): void {
+  const dev = audioSnap?.endpoints.find((e) => e.id === id);
+  if (!dev || dev.isDefault) return;
+  void audioAct(
+    (x) => (x.flow === dev.flow ? { ...x, isDefault: x.id === id } : null),
+    () => api.audio.setDefault(id),
+    `${dev.name} is now your ${dev.flow === 'output' ? 'output' : 'mic'}`,
+  ).then((ok) => ok && void act(api.updateSettings({ [dev.flow === 'output' ? 'preferredOutput' : 'preferredInput']: id })));
+}
+
+function setDeviceEnabled(e: AudioEndpoint, on: boolean): void {
+  void audioAct((x) => (x.id === e.id ? { ...x, state: on ? 'active' : 'disabled' } : null), () => api.audio.setEnabled(e.id, on), on ? `${e.name} is turned on` : `${e.name} is turned off`);
 }
 
 const MUTE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4zM16 9l5 6M21 9l-5 6"/></svg>';
 const SPK_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>';
+const MIC_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>';
+const HP_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4" height="7" rx="1.5"/><rect x="17" y="14" width="4" height="7" rx="1.5"/></svg>';
 
 function muteButton(e: AudioEndpoint): HTMLButtonElement {
-  const b = el('button', { type: 'button', class: 'mute-btn', 'aria-pressed': String(e.muted === true), 'aria-label': `${e.muted ? 'Unmute' : 'Mute'} ${e.name}` });
+  const b = el('button', { type: 'button', class: `mute-btn${e.muted ? ' on' : ''}`, 'aria-pressed': String(e.muted === true), 'aria-label': `${e.muted ? 'Unmute' : 'Mute'} ${e.name}`, title: e.muted ? 'Unmute' : 'Mute' });
   b.innerHTML = e.muted ? MUTE_ICON : SPK_ICON;
   b.disabled = e.muted === null;
-  b.addEventListener('click', async () => {
-    const s = await run(api.audio.setMute(e.id, !e.muted));
-    if (s) {
-      audioSnap = s;
-      renderAudio();
+  // pointerdown, not click: reacts on press, like a hardware button.
+  b.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    setMuted(e, !e.muted);
+  });
+  b.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      setMuted(e, !e.muted);
     }
   });
   return b;
 }
 
 function sendVolume(id: string, value: number): void {
+  audioBusyUntil = Date.now() + 1500;
   window.clearTimeout(volTimers.get(id));
-  volTimers.set(id, window.setTimeout(() => void api.audio.setVolume(id, value).then((r) => !r.ok && toast(r.error.message, 'error')), 80));
+  volTimers.set(id, window.setTimeout(() => void api.audio.setVolume(id, value).then((r) => !r.ok && toast(r.error.message, 'error')), 40));
 }
 
-function devRow(e: AudioEndpoint): HTMLElement {
-  const radio = el('input', { type: 'radio', name: `default-${e.flow}`, 'aria-label': `Use ${e.name} as the default ${e.flow === 'output' ? 'playback' : 'recording'} device` });
-  radio.checked = e.isDefault;
-  radio.addEventListener('change', async () => {
-    const s = await run(api.audio.setDefault(e.id), `${e.name} is now your default ${e.flow === 'output' ? 'output' : 'mic'}`);
-    if (s) {
-      audioSnap = s;
-      renderAudio();
-      void act(api.updateSettings({ [e.flow === 'output' ? 'preferredOutput' : 'preferredInput']: e.id }));
+function strip(e: AudioEndpoint): HTMLElement {
+  const out = el('output', { text: e.volume === null ? '—' : `${e.volume}` });
+  const fader = el('input', { type: 'range', class: 'vslider', min: 0, max: 100, step: 1, 'aria-label': `${e.name} level` });
+  fader.value = String(e.volume ?? 0);
+  fader.disabled = e.volume === null;
+  const fill = () => fader.style.setProperty('--hi', `${fader.value}%`);
+  fill();
+  fader.addEventListener('input', () => {
+    out.textContent = fader.value;
+    fill();
+    e.volume = Number(fader.value);
+    if (audioSnap) audioSig = audioSignature(audioSnap);
+    sendVolume(e.id, Number(fader.value));
+  });
+  fader.addEventListener('dblclick', () => {
+    fader.value = '100';
+    fader.dispatchEvent(new Event('input'));
+  });
+  const kind = el('span', { class: 'strip-kind', 'aria-hidden': 'true' });
+  kind.innerHTML = e.flow === 'input' ? MIC_ICON : HP_ICON;
+  const def = el('button', {
+    type: 'button',
+    class: `strip-def${e.isDefault ? ' on' : ''}`,
+    text: e.isDefault ? 'Default' : 'Use',
+    'aria-pressed': String(e.isDefault),
+    'aria-label': e.isDefault ? `${e.name} is the default ${e.flow === 'output' ? 'output' : 'mic'}` : `Use ${e.name} as the default ${e.flow === 'output' ? 'output' : 'mic'}`,
+  });
+  def.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    setDefaultDevice(e.id);
+  });
+  def.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      setDefaultDevice(e.id);
     }
   });
-  const out = el('output', { text: e.volume === null ? '—' : `${e.volume}%` });
-  const range = el('input', { type: 'range', min: 0, max: 100, step: 1, 'aria-label': `${e.name} volume` });
-  range.value = String(e.volume ?? 0);
-  range.disabled = e.volume === null;
-  range.addEventListener('input', () => {
-    out.textContent = `${range.value}%`;
-    e.volume = Number(range.value);
-    sendVolume(e.id, Number(range.value));
-  });
-  const sub = [e.adapter, e.flow === 'output' ? (e.apoEnabled ? 'EQ active (Equalizer APO)' : 'EQ not enabled on this device') : ''].filter(Boolean).join(' · ');
+  const eq = e.flow === 'output' ? el('span', { class: `strip-eq${e.apoEnabled ? ' on' : ''}`, text: 'EQ', title: e.apoEnabled ? 'Equalizer APO is active on this device' : 'Equalizer APO is not enabled on this device (use its Configurator)' }) : null;
   return el(
     'div',
-    { class: `dev${e.isDefault ? ' default' : ''}`, 'data-endpoint': e.id },
-    radio,
-    el('div', { class: 'info' }, el('strong', { text: e.name }), el('span', { text: sub })),
+    { class: `strip ${e.flow}${e.isDefault ? ' default' : ''}${e.muted ? ' muted' : ''}`, 'data-endpoint': e.id },
+    el('div', { class: 'strip-top' }, kind, eq),
+    el('div', { class: 'strip-fader' }, fader),
+    out,
     muteButton(e),
-    el('div', { class: 'vol' }, range, out),
+    def,
+    el('span', { class: 'label', text: e.name, title: [e.name, e.adapter].filter(Boolean).join(' · ') }),
+    el('span', { class: 'sub', text: e.adapter }),
   );
+}
+
+function deviceSelect(id: string, list: AudioEndpoint[]): void {
+  const sel = $<HTMLSelectElement>(id);
+  sel.replaceChildren(...list.map((e) => el('option', { value: e.id, text: e.adapter && !e.name.includes(e.adapter) ? `${e.name} (${e.adapter})` : e.name })));
+  if (!list.length) sel.append(el('option', { value: '', text: 'None found' }));
+  sel.value = list.find((e) => e.isDefault)?.id ?? '';
+  sel.disabled = list.length === 0;
 }
 
 function renderAudio(): void {
   const a = audioSnap;
   if (!a) return;
-  const outs = a.endpoints.filter((e) => e.flow === 'output');
-  const ins = a.endpoints.filter((e) => e.flow === 'input');
-  $('aud-outputs').replaceChildren(...(outs.length ? outs.map(devRow) : [el('p', { class: 'muted', text: a.error ?? 'No playback devices found.' })]));
-  $('aud-inputs').replaceChildren(...(ins.length ? ins.map(devRow) : [el('p', { class: 'muted', text: a.error ?? 'No microphones found.' })]));
+  const active = a.endpoints.filter((e) => e.state === 'active');
+  const outs = active.filter((e) => e.flow === 'output');
+  const ins = active.filter((e) => e.flow === 'input');
+  deviceSelect('aud-out-select', outs);
+  deviceSelect('aud-in-select', ins);
   const defOut = outs.find((e) => e.isDefault);
   const ob = $('aud-out-badge');
   ob.className = `badge ${defOut?.apoEnabled ? 'ok' : defOut ? 'warn' : ''}`;
-  ob.textContent = defOut ? (defOut.apoEnabled ? 'EQ active' : 'EQ not on this device') : 'No default';
+  ob.textContent = defOut ? (defOut.apoEnabled ? 'EQ active' : 'EQ off here') : 'No default';
   ob.title = defOut && !defOut.apoEnabled ? "Enable Equalizer APO for this device in its Configurator so Deism Studio's EQ applies to it." : '';
-  const ib = $('aud-in-badge');
-  ib.className = 'badge accent';
-  ib.textContent = ins.find((e) => e.isDefault)?.name ?? 'No default';
 
-  // Mixer: one channel strip per device, grouped by hardware.
-  const groups = new Map<string, AudioEndpoint[]>();
-  for (const e of a.endpoints) {
-    const k = e.adapter || 'Other';
-    groups.set(k, [...(groups.get(k) ?? []), e]);
-  }
-  const sorted = [...groups.entries()].sort((x, y) => y[1].length - x[1].length);
-  $('aud-mixer-strips').replaceChildren(
-    ...sorted.map(([name, list]) =>
-      el(
-        'div',
-        { class: 'mix-group' },
-        el('h3', { text: name }),
-        el(
-          'div',
-          { class: 'mix-strips' },
-          ...list.map((e) => {
-            const out = el('output', { text: e.volume === null ? '—' : `${e.volume}` });
-            const fader = el('input', { type: 'range', class: 'vslider', min: 0, max: 100, step: 1, 'aria-label': `${e.name} level` });
-            fader.value = String(e.volume ?? 0);
-            fader.disabled = e.volume === null;
-            const fill = () => {
-              fader.style.setProperty('--lo', '0%');
-              fader.style.setProperty('--hi', `${fader.value}%`);
-            };
-            fill();
-            fader.addEventListener('input', () => {
-              out.textContent = fader.value;
-              fill();
-              e.volume = Number(fader.value);
-              sendVolume(e.id, Number(fader.value));
-            });
-            return el(
-              'div',
-              { class: `strip ${e.flow === 'input' ? 'input' : ''}${e.isDefault ? ' default' : ''}` },
-              el('span', { class: 'tag', text: e.isDefault ? 'default' : e.flow === 'input' ? 'mic' : 'out' }),
-              fader,
-              out,
-              muteButton(e),
-              el('span', { class: 'label', text: e.name }),
-            );
-          }),
-        ),
-      ),
-    ),
-  );
-  const goxlr = a.endpoints.some((e) => /goxlr/i.test(e.adapter));
+  // Mixer: one strip per working device; defaults first, then by hardware.
+  const shown = active
+    .filter((e) => audioFilter === 'all' || e.flow === audioFilter)
+    .sort((x, y) => Number(y.isDefault) - Number(x.isDefault) || (x.flow === y.flow ? 0 : x.flow === 'output' ? -1 : 1) || x.adapter.localeCompare(y.adapter) || x.name.localeCompare(y.name));
+  $('aud-mixer-strips').replaceChildren(...(shown.length ? shown.map(strip) : [el('p', { class: 'muted', text: a.error ?? 'No devices here. Plug one in; it shows up within a few seconds.' })]));
+  document.querySelectorAll<HTMLButtonElement>('#aud-filter button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.filter === audioFilter)));
   const mb = $('aud-mixer-badge');
   mb.className = 'badge';
-  mb.textContent = `${a.endpoints.length} channels${a.dryRun ? ' · test mode' : ''}`;
+  mb.textContent = `${active.length} device${active.length === 1 ? '' : 's'}${a.dryRun ? ' · test mode' : ''}`;
+  const goxlr = active.some((e) => /goxlr/i.test(`${e.adapter} ${e.name}`));
   $('aud-mixer-note').textContent = goxlr
-    ? "Your GoXLR shows up as separate Windows channels (Game, Chat, Music, System, Sample and its mics). These faders set each channel's Windows level and mute; the GoXLR's own faders, routing, mic gain and effects stay in the GoXLR App."
-    : "Each fader is a device's Windows level. Windows keeps these after a restart.";
+    ? "GoXLR channels (Game, Chat, Music, System, Sample, mics) each get a strip. These set each channel's Windows level and mute; the GoXLR's own faders, routing, mic gain and effects stay in the GoXLR App."
+    : 'Any device Windows sees gets a strip: USB headsets, interfaces, mixers, Bluetooth, HDMI. Double-click a fader for 100. Windows keeps these after a restart.';
+
+  // Devices that are turned off or unplugged.
+  const other = a.endpoints.filter((e) => e.state !== 'active');
+  $('aud-other-badge').textContent = other.length ? `${other.length}` : 'none';
+  $('aud-other-body').replaceChildren(
+    other.length
+      ? el(
+          'ul',
+          { class: 'dev-off-list' },
+          ...other
+            .sort((x, y) => (x.state === y.state ? x.name.localeCompare(y.name) : x.state === 'disabled' ? -1 : 1))
+            .map((e) => {
+              const icon = el('span', { class: 'strip-kind', 'aria-hidden': 'true' });
+              icon.innerHTML = e.flow === 'input' ? MIC_ICON : HP_ICON;
+              const action =
+                e.state === 'disabled'
+                  ? button('Turn on', 'small primary', () => setDeviceEnabled(e, true))
+                  : el('span', { class: 'badge', text: 'Unplugged' });
+              return el(
+                'li',
+                { class: `dev-off ${e.state}`, 'data-endpoint': e.id },
+                icon,
+                el('div', { class: 'body' }, el('strong', { text: e.name }), el('span', { class: 'muted small', text: [e.adapter, e.state === 'disabled' ? 'turned off in Windows' : 'not connected'].filter(Boolean).join(' · ') })),
+                action,
+              );
+            }),
+        )
+      : el('p', { class: 'muted', text: 'Every audio device Windows knows about is on and connected.' }),
+  );
+
   $('aud-apps-body').replaceChildren(
     a.mixerApps.length
       ? el('ul', { class: 'rec-list' }, ...a.mixerApps.map((m) => {
@@ -2716,7 +2986,16 @@ function renderAudio(): void {
 }
 
 function wireAudio(): void {
-  $('audio-refresh').addEventListener('click', () => void loadAudio());
+  $('audio-refresh').addEventListener('click', () => void loadAudio(true));
+  $('aud-out-select').addEventListener('change', (e) => setDefaultDevice((e.target as HTMLSelectElement).value));
+  $('aud-in-select').addEventListener('change', (e) => setDefaultDevice((e.target as HTMLSelectElement).value));
+  $('aud-filter').addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-filter]');
+    if (!b) return;
+    audioFilter = b.dataset.filter as typeof audioFilter;
+    renderAudio();
+  });
+  $('aud-sound-settings').addEventListener('click', () => void run(api.system.open('ms-settings:sound')));
 }
 
 // --------------------------------------------------------- gaming boost ---
@@ -2772,6 +3051,7 @@ async function boot(): Promise<void> {
   document.querySelectorAll<HTMLElement>('[data-nav]').forEach((b) => b.addEventListener('click', () => navigate(b.dataset.nav!)));
   wireNetwork();
   wireAudio();
+  wireFans();
   wireBoost();
   buildEqualizer();
   wireCurveDrag();
