@@ -1,7 +1,7 @@
 {
   "name": "deism-studio",
   "productName": "Deism Studio",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Deism Studio - a personal 10-band equalizer front end for Equalizer APO",
   "author": "Deism Studio (personal project)",
   "license": "UNLICENSED",
