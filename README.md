@@ -135,6 +135,39 @@ The Audio page uses Windows Core Audio, so it works on any PC and with any devic
 
 Windows itself remembers default devices, volume and mute after a restart. First-run setup asks for your headphones and mic and makes them the defaults. The Processing check then measures as those headphones.
 
+## Home
+
+The first page is a personal home screen:
+- **Welcome.** It greets you by name ("Welcome, Sam") with the time of day, a clock and a one-line summary (health score, protection, junk to clean, Gaming Boost). Your name is asked once (on the lock screen, in first-run setup, or in Settings → Appearance) and stored only on this PC. Each launch shows a short "Welcome back" greeting.
+- **Search.** The search box opens the built-in browser with your search engine.
+- **Widgets.** PC health, live CPU/memory, Gaming Boost, Protection, Current sound, Storage, Quick links, Notes, Equalizer APO, Fans, Network, Game profile, Processing check and About. **Customize** lets you drag widgets to reorder (or use the arrow buttons), hide them, add hidden ones back, switch to a 24-hour clock, or reset the layout. The layout and notes are saved with your settings.
+
+## Optimize
+
+- **PC health score** (0–100). It is built from real readings: protection status, deep-check findings, junk size, the number of startup apps, free space and memory use. Each deduction is listed and links to where to fix it.
+- **Optimize my PC.** One click re-analyzes, cleans every safe category, optionally turns on Gaming Boost, runs the security deep check, and then shows what it did.
+- **Junk files.** Temp files (anything from the last 24 hours is kept), browser caches, app caches (Discord, Spotify, Steam web, Teams), crash dumps and error reports. Off by default: thumbnail cache, GPU shader caches (games stutter while rebuilding them) and the Recycle Bin. Admin-only items are Windows Temp, Windows Update downloads and system error reports; those run a fixed script through the Windows administrator prompt.
+  - **Safety:** only fixed locations, with the renderer sending category ids and never paths. Every path is checked to be inside its folder. Links and junctions are never followed. Browser cleanup removes cache folders only; cookies, history, logins and passwords are never touched. Files in use are skipped. After cleaning, everything is measured again, so the "freed" number is real.
+- **Startup apps.** Lists Run-key and Startup-folder entries. Per-user entries can be switched off and on the same way Task Manager does it (the `StartupApproved` registry key, nothing is deleted). All-user entries open Task Manager. Needs "Allow changes to this PC".
+- **Storage.** Free space per drive.
+
+## Security
+
+- **Status tiles.** Antivirus (Microsoft Defender, or whichever antivirus is registered with Windows), firewall per network type, admin prompts (UAC level), SmartScreen, Tamper Protection, Secure Boot, newest Windows update, and the last quick/full scan. All are read as the normal user.
+- **Scans.** Quick, Full and Scan-a-folder run Microsoft Defender's own scanner (`MpCmdRun.exe`), with live elapsed time and Cancel. The folder is picked in a Windows dialog; the renderer never sends paths. There is also **Update virus definitions**.
+- **Deep check** (Deism Studio's own, read-only):
+  - unsigned programs running from folders anyone can write to (Temp, Downloads, Desktop, Public), or from AppData;
+  - startup entries that point to missing files, are unsigned, or launch hidden/encoded scripts;
+  - hosts-file redirects;
+  - proxy and proxy-script settings;
+  - Defender, firewall, UAC, SmartScreen, SMBv1, Remote Desktop, Secure Boot and update age.
+
+  Findings are ranked high/medium/low/info and come with one-click **Fix** buttons where one exists: firewall on, real-time protection on, SMBv1 off, Remote Desktop off, UAC back to default, SmartScreen on, update definitions, remove threats, proxy off.
+- **Threat history** from Defender.
+- **Protection settings.** Switches for real-time protection, firewall, SmartScreen and admin prompts (UAC "never notify"). Each change runs a fixed script through the Windows administrator prompt and is checked afterwards.
+  - **Keep my choices** re-applies your choices at start if Windows changed them back. This happens silently only when admin prompts are already off; otherwise the page shows a button.
+  - **Don't ask me to confirm** skips Deism Studio's own "are you sure?".
+  - **Tamper Protection:** Deism Studio never works around it. While it's on, Windows blocks every app from turning real-time protection off, so the app explains how to turn Tamper Protection off in Windows Security instead.
 ## Gaming Boost
 
 One switch (Dashboard and System page) that turns on every recommended gaming switch:
@@ -344,6 +377,7 @@ If nothing changes audibly while the badge says *Connected*:
 | --- | --- |
 | `DEISM_STUDIO_APO_CONFIG_DIR` | Redirects all integration to this folder instead of the real APO install. A visible "Test mode" banner is shown, and elevation is never offered. |
 | `DEISM_STUDIO_USER_DATA` | Uses this folder (absolute path) as the profile instead of `%APPDATA%\Deism Studio`. |
+| `DEISM_STUDIO_CLEAN_ROOT` | Test mode only: cleanup runs inside this folder (a fixture). In test mode without it, cleanup is simulated (counted, nothing deleted). Security changes and scans are always simulated in test mode. |
 | `DEISM_STUDIO_LHM_PORT` | Test mode only: reads and writes fans through a fake LibreHardwareMonitor server on this port. In test mode without this variable, fan speed changes are never sent. |
 
 Automated tests always set both, so they never touch the real Equalizer APO config or your real profile.
@@ -355,7 +389,10 @@ What was run on the development PC (Windows 10 Pro 19045, Node 24.15, Electron 4
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | passes |
-| `npm test`: 212 Vitest tests in 15 files | all pass |
+| `npm test`: 230 Vitest tests in 16 files | all pass |
+| Security status and deep check, read-only on the development PC | Defender on, Tamper Protection on, firewall on, UAC default, 0 threats; deep check reviewed 60 programs and 14 startup entries |
+| Junk measurement, read-only on the development PC | about 28 GB found (16 GB temp, 8 GB shader caches, 2.4 GB browser caches); admin-only folders that can't be listed show as unknown, not 0 |
+| Home / Optimize / Security e2e (test mode) | name shown in the welcome; widgets hidden and added; cleanup deleted the fixture junk while keeping a fresh temp file and the browser's Login Data; firewall switch and its Fix were simulated, and the real firewall state was identical before and after |
 | Fans against a fake LibreHardwareMonitor server (unit + e2e) | readings parsed (comma and dot locales, older trees without `Type`), fans paired with their controls, slider/preset/Auto sent the right requests, non-control IDs refused without a request |
 | Audio page e2e (test mode: real device list, simulated changes) | mute flips on screen within 250 ms of the click; mic filter; a turned-off device can be turned on (simulated) |
 | `npm run test:e2e`: 5 Playwright tests driving the real Electron app against a temp fixture and a local HTTP test server (no internet) | all pass (dev build) |
@@ -424,6 +461,8 @@ The main e2e tests cover:
 - **Race window:** hash checks happen immediately before each atomic rename. A program writing in that tiny window could still race us.
 - **Threat model:** UAC is not a security boundary against malware already running as you. The hash checks raise the bar but can't make it one.
 - **System changes not exercised live:** automated tests use a dry-run backend, so the switches, screen colour, vibrance and power plan were never applied to the development PC. Their Windows APIs were verified read-only, and the logic with the dry-run backend.
+- **Security changes and scans not run live:** the protection switches, fixes, admin cleanup and Defender scans were run only in test mode (simulated). Their fixed scripts are unit-tested, and status reading was verified on the real PC. Real cleanup was verified only inside a temp fixture folder.
+- **Windows update age** comes from `Get-HotFix`, which doesn't list every kind of update, so "overdue" can be a false alarm.
 - **Fan control** is verified against a fake LibreHardwareMonitor server built from its web API, not a real install: LibreHardwareMonitor isn't installed on the development PC, and its fans are on a Lian Li hub. Whether a given motherboard chip accepts software fan control depends on LibreHardwareMonitor's support for it.
 - **Turning audio devices on/off** uses Windows' undocumented `IPolicyConfig` interface (the same one Sound settings and common tools use). It was exercised in test mode only, never on the real devices.
 - **OpenRGB** is verified against a fake SDK server built from the protocol (version 0), not a real OpenRGB install. Effects other than a static colour aren't supported.

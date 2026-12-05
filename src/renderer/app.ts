@@ -51,6 +51,18 @@ import {
   type TweakId,
   type UpdateStatus,
   type FanSnapshot,
+  type SecurityView,
+  type SecuritySnapshot,
+  type OptimizeSnapshot,
+  type DeepCheck,
+  type ScanState,
+  type CleanResult,
+  type UsageSample,
+  type ProtectionId,
+  type FixId,
+  type WidgetId,
+  WIDGETS,
+  DEFAULT_WIDGETS,
 } from '../shared/types';
 
 type R<T> = Promise<IpcResult<T>>;
@@ -99,6 +111,23 @@ interface Api {
     network(refresh: boolean): R<NetworkSnapshot>;
     boost(on: boolean): R<{ system: SystemSnapshot; state: AppSnapshot }>;
     latency(host: string | null): R<NetworkSnapshot>;
+    usage(): R<UsageSample>;
+  };
+  security: {
+    state(): R<SecurityView>;
+    set(id: ProtectionId, on: boolean): R<SecurityView>;
+    fix(id: FixId): R<SecurityView>;
+    scan(kind: 'quick' | 'full' | 'custom'): R<ScanState>;
+    scanState(): R<ScanState>;
+    cancelScan(): R<ScanState>;
+    deep(force: boolean): R<DeepCheck>;
+    open(page: 'threats' | 'virus' | 'firewall' | 'apps' | 'update'): R<boolean>;
+  };
+  optimize: {
+    state(): R<OptimizeSnapshot>;
+    analyze(): R<OptimizeSnapshot>;
+    clean(ids: string[]): R<{ snapshot: OptimizeSnapshot; result: CleanResult }>;
+    startup(id: string, enabled: boolean): R<OptimizeSnapshot>;
   };
   audio: {
     state(rescan?: boolean): R<AudioSnapshot>;
@@ -209,6 +238,8 @@ function applySnapshot(s: AppSnapshot, opts: { keepLocalCurve?: boolean } = {}):
   if (!opts.keepLocalCurve || !curve) curve = cloneCurve(s.curve);
   applyLook(s.settings.accent, s.settings.background, s.settings.motion === 'reduced', s.settings.introAnimation);
   render();
+  if (page === 'dashboard') renderWidgets();
+  if (page === 'security' && secView) renderSecurity();
 }
 
 // ---------------------------------------------------------------- look ---
@@ -288,6 +319,9 @@ function navigate(to: string): void {
   }
   if (to === 'games') renderGames();
   if (to === 'audio') void loadAudio();
+  if (to === 'dashboard') void loadHome();
+  if (to === 'optimize') void loadOptimizePage();
+  if (to === 'security') void loadSecurityPage();
   document.querySelectorAll('.nav-group').forEach((g) => g.classList.toggle('open', (g as HTMLElement).dataset.group === to || g.classList.contains('pinned')));
   $('content').scrollTop = 0;
   reportBrowserBounds();
@@ -296,7 +330,9 @@ let drawTimer: number | undefined;
 
 /** Sidebar dropdowns: sections inside each page. */
 const NAV_SECTIONS: Record<string, [string, string][]> = {
-  dashboard: [['Equalizer APO', 'h-conn'], ['Current sound', 'h-sound'], ['Processing check', 'h-check']],
+  dashboard: [['Widgets', 'home-widgets'], ['Current sound', 'h-sound'], ['Equalizer APO', 'h-conn'], ['Processing check', 'h-check']],
+  optimize: [['PC health', 'opt-overview'], ['Junk files', 'opt-clean'], ['Startup apps', 'opt-startup'], ['Storage', 'opt-storage']],
+  security: [['Status', 'sec-title'], ['Scans', 'sec-scans'], ['Findings', 'sec-findings'], ['Threat history', 'sec-threats'], ['Protection settings', 'sec-protection']],
   audio: [['Devices', 'aud-devices'], ['Mixer', 'aud-mixer'], ['Off & unplugged', 'aud-other'], ['Mixer apps', 'aud-apps']],
   games: [['Profiles', 'games-list'], ['Find my games', 'games-detect']],
   system: [['Gaming Boost', 'sys-boost'], ['Overview', 'sys-overview'], ['Performance', 'sys-performance'], ['Display', 'sys-display'], ['Lighting', 'sys-lighting'], ['Fans', 'sys-fans'], ['Fan & RGB apps', 'sys-apps'], ['Network', 'sys-network']],
@@ -1148,6 +1184,8 @@ function renderSettings(): void {
     $<HTMLInputElement>(`set-${k}`).checked = s[k];
   }
   $<HTMLSelectElement>('set-searchEngine').value = s.searchEngine;
+  const nameBox = $<HTMLInputElement>('set-userName');
+  if (document.activeElement !== nameBox) nameBox.value = s.userName;
   $<HTMLInputElement>('set-motion').checked = s.motion === 'reduced';
   document.querySelectorAll<HTMLButtonElement>('#set-background .bg-opt').forEach((b) => {
     b.setAttribute('aria-checked', String(b.dataset.bg === s.background));
@@ -1595,7 +1633,7 @@ interface Command {
   run: () => void;
 }
 
-const PAGES = ['dashboard', 'equalizer', 'presets', 'audio', 'games', 'system', 'browser', 'settings'] as const;
+const PAGES = ['dashboard', 'equalizer', 'presets', 'audio', 'games', 'optimize', 'security', 'system', 'browser', 'settings'] as const;
 let paletteItems: Command[] = [];
 let paletteIndex = 0;
 
@@ -1796,6 +1834,10 @@ function formatKeyInput(raw: string): { text: string; filled: number } {
   return { text: s ? `DS-${groups.join('-')}` : '', filled: s.length };
 }
 
+/** Name typed on the lock screen, saved once settings are loaded. */
+let pendingName = '';
+let lockShown = false;
+
 function showLock(): Promise<void> {
   const lock = $('lock');
   const card = $('lock-form');
@@ -1822,6 +1864,8 @@ function showLock(): Promise<void> {
       submit.disabled = false;
       if (r.ok && r.data.ok) {
         accessStatus = r.data.status;
+        pendingName = $<HTMLInputElement>('lock-name').value;
+        lockShown = true;
         form.removeEventListener('submit', onSubmit);
         lock.classList.add('success');
         window.setTimeout(() => {
@@ -1874,15 +1918,25 @@ async function runOnboarding(): Promise<void> {
     };
     skip.onclick = () => void finish();
 
+    const nameInput = el('input', { type: 'text', id: 'onb-name', maxlength: 24, placeholder: 'Your name (optional)', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Your name' });
+    nameInput.value = snap?.settings.userName ?? '';
     const step0 = () => {
       show(0, [
         el('p', { class: 'eyebrow', text: 'First-time setup' }),
-        el('h1', { id: 'onb-title', text: 'Welcome to Deism Studio' }),
+        el('h1', { id: 'onb-title', text: snap?.settings.userName ? `Welcome, ${snap.settings.userName}` : 'Welcome to Deism Studio' }),
         el('p', { class: 'muted', text: "Let's scan this PC and set things up for you. It takes a few seconds and nothing changes until you choose." }),
-        el('div', { class: 'chips' }, ...['Equalizer', 'Game profiles', 'Screen colour', 'RGB', 'Network', 'PC tuning'].map((t) => el('span', { class: 'chip', text: t }))),
+        el('label', { class: 'onb-field' }, el('span', { text: 'What should we call you?' }), nameInput),
+        el('div', { class: 'chips' }, ...['Equalizer', 'Optimizer', 'Security', 'Game profiles', 'RGB & fans', 'Browser'].map((t) => el('span', { class: 'chip', text: t }))),
       ]);
+      nameInput.addEventListener('input', () => {
+        const v = nameInput.value.trim();
+        $('onb-title').textContent = v ? `Welcome, ${v}` : 'Welcome to Deism Studio';
+      });
       next.textContent = 'Get started';
-      next.onclick = () => void stepDevices();
+      next.onclick = () => {
+        if (nameInput.value.trim() !== (snap?.settings.userName ?? '')) void act(api.updateSettings({ userName: nameInput.value }));
+        void stepDevices();
+      };
     };
 
     const stepDevices = async () => {
@@ -1892,7 +1946,7 @@ async function runOnboarding(): Promise<void> {
       const eps = ar.ok ? ar.data.endpoints : [];
       const label = (e: AudioEndpoint) => `${e.name}${e.adapter ? ` (${e.adapter})` : ''}${e.flow === 'output' && e.apoEnabled ? ' · EQ ready' : ''}`;
       const select = (flow: 'output' | 'input', id: string) => {
-        const list = eps.filter((e) => e.flow === flow);
+        const list = eps.filter((e) => e.flow === flow && e.state === 'active');
         const s = el('select', { id, 'aria-label': flow === 'output' ? 'Headphones or speakers' : 'Microphone' }, ...list.map((e) => el('option', { value: e.id, text: label(e) })));
         s.value = list.find((e) => e.isDefault)?.id ?? list[0]?.id ?? '';
         s.disabled = list.length === 0;
@@ -3033,6 +3087,960 @@ function wireBoost(): void {
   }
 }
 
+// --------------------------------------------------------------- helpers ---
+
+function fmtBytes(n: number | null | undefined): string {
+  if (n === null || n === undefined || !Number.isFinite(n)) return '—';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  let v = n;
+  while (v >= 1024 && i < u.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)} ${u[i]}`;
+}
+
+/** Circular score gauge (numbers only go into the SVG). */
+function scoreRing(host: HTMLElement, score: number | null, label = 'score'): void {
+  const r = 42;
+  const c = 2 * Math.PI * r;
+  const s = score === null ? 0 : Math.max(0, Math.min(100, Math.round(score)));
+  const cls = score === null ? '' : s >= 80 ? 'good' : s >= 55 ? 'warn' : 'bad';
+  host.className = `${host.className.replace(/\b(good|warn|bad)\b/g, '').trim()} ${cls}`.trim();
+  host.innerHTML = `<svg viewBox="0 0 100 100" aria-hidden="true"><circle class="ring-bg" cx="50" cy="50" r="${r}"/><circle class="ring-fg" cx="50" cy="50" r="${r}" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${(c * (1 - s / 100)).toFixed(1)}"/></svg>`;
+  host.append(el('div', { class: 'ring-num' }, el('b', { text: score === null ? '…' : String(s) }), el('span', { text: label })));
+  host.setAttribute('role', 'img');
+  host.setAttribute('aria-label', score === null ? 'Score not ready' : `${label} ${s} out of 100`);
+}
+
+// ---------------------------------------------------------------- health ---
+
+let secView: SecurityView | null = null;
+let secAt = 0;
+let optSnap: OptimizeSnapshot | null = null;
+let deepRes: DeepCheck | null = null;
+let lastUsage: UsageSample | null = null;
+
+interface HealthIssue {
+  text: string;
+  sev: 'bad' | 'warn' | 'info';
+  nav: string;
+}
+
+function healthReport(): { score: number | null; issues: HealthIssue[] } {
+  if (!secView && !optSnap) return { score: null, issues: [] };
+  let score = 100;
+  const issues: HealthIssue[] = [];
+  const add = (pts: number, text: string, sev: HealthIssue['sev'], nav: string) => {
+    score -= pts;
+    issues.push({ text, sev, nav });
+  };
+  const s = secView?.status;
+  if (s && !s.error) {
+    const otherAv = s.defender.otherAv.length > 0;
+    if (s.defender.realtime === false && !otherAv) add(25, 'Real-time protection is off', 'bad', 'security');
+    if ([s.firewall.domain, s.firewall.private, s.firewall.public].includes(false)) add(20, 'Firewall is off', 'bad', 'security');
+    if (s.threats.some((t) => t.status === 'detected')) add(25, 'Threats need attention', 'bad', 'security');
+    if ((s.defender.signatureAgeDays ?? 0) > 3 && !otherAv) add(10, 'Virus definitions are out of date', 'warn', 'security');
+    if (s.uac === 'never' || s.uac === 'off') add(10, 'Admin prompts are off', 'warn', 'security');
+    if (s.smartscreen === false) add(5, 'SmartScreen is off', 'warn', 'security');
+    if (s.smb1) add(10, 'SMBv1 is on', 'bad', 'security');
+    if ((s.lastUpdate?.ageDays ?? 0) > 45) add(8, 'Windows updates look overdue', 'warn', 'security');
+  }
+  if (deepRes) {
+    const high = deepRes.findings.filter((f) => f.severity === 'high' && !['realtime', 'firewall', 'threats', 'smb1'].includes(f.id)).length;
+    const med = deepRes.findings.filter((f) => f.severity === 'medium' && !['signatures', 'uac', 'updates'].includes(f.id)).length;
+    if (high) add(Math.min(20, high * 10), `${high} serious finding${high === 1 ? '' : 's'} in the deep check`, 'bad', 'security');
+    if (med) add(Math.min(10, med * 3), `${med} finding${med === 1 ? '' : 's'} to review`, 'warn', 'security');
+  }
+  if (optSnap?.analyzedAt) {
+    const junk = optSnap.categories.filter((c) => c.safe).reduce((n, c) => n + (c.bytes ?? 0), 0);
+    if (junk > 5 * 1024 ** 3) add(15, `${fmtBytes(junk)} of junk files`, 'warn', 'optimize');
+    else if (junk > 1024 ** 3) add(8, `${fmtBytes(junk)} of junk files`, 'warn', 'optimize');
+    else if (junk > 200 * 1024 ** 2) add(3, `${fmtBytes(junk)} of junk files`, 'info', 'optimize');
+  }
+  if (optSnap) {
+    const on = optSnap.startup.filter((x) => x.enabled).length;
+    if (on > 12) add(6, `${on} apps start with Windows`, 'warn', 'optimize');
+    else if (on > 7) add(3, `${on} apps start with Windows`, 'info', 'optimize');
+    const sysDrive = optSnap.drives.find((d) => d.letter.toUpperCase() === 'C:') ?? optSnap.drives[0];
+    if (sysDrive && sysDrive.sizeBytes > 0 && sysDrive.freeBytes / sysDrive.sizeBytes < 0.1) add(10, `${sysDrive.letter} is almost full`, 'bad', 'optimize');
+  }
+  if (lastUsage && lastUsage.ramUsedBytes / lastUsage.ramTotalBytes > 0.9) add(4, 'Memory is nearly full right now', 'info', 'optimize');
+  if (snap && !snap.settings.gamingBoost) issues.push({ text: 'Gaming Boost is off', sev: 'info', nav: 'system' });
+  return { score: Math.max(0, score), issues };
+}
+
+async function refreshSecurity(force = false): Promise<void> {
+  if (!force && secView && Date.now() - secAt < 60_000) return;
+  const r = await api.security.state();
+  if (r.ok) {
+    secView = r.data;
+    secAt = Date.now();
+  }
+}
+
+async function refreshOptimize(analyze = false): Promise<void> {
+  const r = analyze ? await api.optimize.analyze() : await api.optimize.state();
+  if (r.ok) optSnap = r.data;
+}
+
+// ------------------------------------------------------------------ home ---
+
+const WIDGET_NAMES: Record<WidgetId, string> = {
+  health: 'PC health',
+  usage: 'Live usage',
+  boost: 'Gaming Boost',
+  sound: 'Current sound',
+  apo: 'Equalizer APO',
+  storage: 'Storage',
+  links: 'Quick links',
+  notes: 'Notes',
+  security: 'Protection',
+  fans: 'Fans',
+  network: 'Network',
+  game: 'Game profile',
+  check: 'Processing check',
+  info: 'About this app',
+};
+let homeEdit = false;
+let clockTimer: number | undefined;
+let usageTimer: number | undefined;
+const usageHist: { cpu: number; ram: number }[] = [];
+let notesTimer: number | undefined;
+let homeBooted = false;
+
+const widgetOrder = (): WidgetId[] => snap?.settings.dashWidgets ?? [...DEFAULT_WIDGETS];
+
+function greeting(d = new Date()): string {
+  const h = d.getHours();
+  return h < 5 ? 'Good night' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
+}
+
+function tickClock(): void {
+  const d = new Date();
+  const h24 = snap?.settings.clock24 === true;
+  $('home-time').textContent = d.toLocaleTimeString([], { hour: h24 ? '2-digit' : 'numeric', minute: '2-digit', hour12: !h24 });
+  $('home-date').textContent = d.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
+  $('home-greet').textContent = greeting(d);
+}
+
+function renderHero(): void {
+  const name = snap?.settings.userName ?? '';
+  document.querySelector('#h-dashboard .hero-hello')!.textContent = name ? 'Welcome, ' : 'Welcome';
+  $('home-name').textContent = name;
+  $('home-name-add').hidden = Boolean(name);
+  const ENG: Record<string, string> = { duckduckgo: 'DuckDuckGo', google: 'Google', bing: 'Bing', brave: 'Brave' };
+  $('home-engine').textContent = ENG[snap?.settings.searchEngine ?? ''] ?? '';
+  const bits: string[] = [];
+  const hr = healthReport();
+  if (hr.score !== null) bits.push(`Health ${hr.score}/100`);
+  const s = secView?.status;
+  if (s && !s.error) bits.push(s.defender.realtime === false && !s.defender.otherAv.length ? 'Real-time protection off' : 'Protected');
+  if (optSnap?.analyzedAt) {
+    const junk = optSnap.categories.filter((c) => c.safe).reduce((n, c) => n + (c.bytes ?? 0), 0);
+    if (junk > 50 * 1024 ** 2) bits.push(`${fmtBytes(junk)} to clean`);
+  }
+  if (snap?.settings.gamingBoost) bits.push('Gaming Boost on');
+  $('home-sub').textContent = bits.length ? bits.join(' · ') : 'Your studio is ready.';
+  tickClock();
+}
+
+function layoutWidgets(): void {
+  const host = $('home-widgets');
+  const order = widgetOrder();
+  const all = [...host.querySelectorAll<HTMLElement>(':scope > .widget')];
+  const byId = new Map(all.map((w) => [w.dataset.widget as WidgetId, w]));
+  for (const id of order) {
+    const w = byId.get(id);
+    if (w) host.append(w);
+  }
+  for (const w of all) {
+    const id = w.dataset.widget as WidgetId;
+    w.hidden = !order.includes(id);
+    if (!order.includes(id)) host.append(w);
+    w.draggable = homeEdit;
+  }
+  host.classList.toggle('editing', homeEdit);
+  $('widget-tray').hidden = !homeEdit;
+  $('home-customize').setAttribute('aria-pressed', String(homeEdit));
+  const hidden = WIDGETS.filter((id) => !order.includes(id));
+  $('widget-add').replaceChildren(
+    ...(hidden.length
+      ? hidden.map((id) => {
+          const b = el('button', { type: 'button', class: 'chip add', 'data-add': id, text: `+ ${WIDGET_NAMES[id]}` });
+          b.addEventListener('click', () => saveWidgets([...widgetOrder(), id]));
+          return b;
+        })
+      : [el('span', { class: 'muted small', text: 'Every widget is on your home screen.' })]),
+  );
+  $<HTMLInputElement>('home-clock24').checked = snap?.settings.clock24 === true;
+}
+
+function saveWidgets(order: WidgetId[]): void {
+  if (!snap) return;
+  const added = order.filter((id) => !snap!.settings.dashWidgets.includes(id));
+  snap.settings.dashWidgets = order;
+  layoutWidgets();
+  renderWidgets();
+  // Newly added widgets load their data straight away.
+  if (added.includes('fans')) void loadFanWidget();
+  if (added.includes('usage')) void pollUsage();
+  if (added.includes('network') && !netSnap) void loadNetwork(false).then(renderNetWidget);
+  void act(api.updateSettings({ dashWidgets: order }));
+}
+
+function moveWidget(id: WidgetId, dir: -1 | 1): void {
+  const o = [...widgetOrder()];
+  const i = o.indexOf(id);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= o.length) return;
+  [o[i], o[j]] = [o[j]!, o[i]!];
+  saveWidgets(o);
+  window.setTimeout(() => document.querySelector<HTMLElement>(`.widget[data-widget="${id}"] .w-tools [data-move="${dir}"]`)?.focus(), 30);
+}
+
+function renderWidgets(): void {
+  if (page !== 'dashboard') return;
+  const on = new Set(widgetOrder());
+  const hr = healthReport();
+  if (on.has('health')) {
+    scoreRing($('w-health-ring'), hr.score, 'health');
+    const b = $('w-health-badge');
+    b.className = `badge ${hr.score === null ? '' : hr.score >= 80 ? 'ok' : hr.score >= 55 ? 'warn' : 'bad'}`;
+    b.textContent = hr.score === null ? 'Checking…' : hr.score >= 80 ? 'Good' : hr.score >= 55 ? 'Fair' : 'Needs work';
+    $('w-health-issues').replaceChildren(
+      ...(hr.issues.length
+        ? hr.issues.slice(0, 4).map((i) => {
+            const li = el('li', { class: i.sev }, el('span', { class: 'dot', 'aria-hidden': 'true' }), el('span', { text: i.text }));
+            li.addEventListener('click', () => navigate(i.nav));
+            return li;
+          })
+        : [el('li', { class: 'good' }, el('span', { class: 'dot', 'aria-hidden': 'true' }), el('span', { text: hr.score === null ? 'Checking your PC…' : 'Everything looks good' }))]),
+    );
+  }
+  if (on.has('security')) {
+    const s = secView?.status;
+    const b = $('w-security-badge');
+    const rows: [string, boolean | null, string][] = s && !s.error
+      ? [
+          ['Real-time protection', s.defender.otherAv.length ? true : s.defender.realtime, s.defender.otherAv.length ? s.defender.otherAv[0]! : s.defender.realtime ? 'On' : 'Off'],
+          ['Firewall', [s.firewall.domain, s.firewall.private, s.firewall.public].includes(false) ? false : s.firewall.public, [s.firewall.domain, s.firewall.private, s.firewall.public].includes(false) ? 'Off' : 'On'],
+          ['Definitions', s.defender.signatureAgeDays === null ? null : s.defender.signatureAgeDays <= 3, s.defender.signatureAgeDays === null ? '—' : s.defender.signatureAgeDays === 0 ? 'Today' : `${s.defender.signatureAgeDays} days old`],
+          ['Last quick scan', s.defender.quickScanAgeDays === null ? null : s.defender.quickScanAgeDays <= 7, s.defender.quickScanAgeDays === null ? 'Never' : s.defender.quickScanAgeDays === 0 ? 'Today' : `${s.defender.quickScanAgeDays} days ago`],
+        ]
+      : [];
+    const bad = rows.filter((r) => r[1] === false).length;
+    b.className = `badge ${!s ? '' : s.error ? 'warn' : bad ? 'bad' : 'ok'}`;
+    b.textContent = !s ? 'Checking…' : s.error ? 'Unavailable' : bad ? `${bad} issue${bad === 1 ? '' : 's'}` : 'Protected';
+    $('w-security-list').replaceChildren(
+      ...(s?.error ? [el('li', { text: s.error })] : rows.map(([k, ok, v]) => el('li', { class: ok === null ? '' : ok ? 'good' : 'bad' }, el('span', { class: 'dot', 'aria-hidden': 'true' }), el('span', { text: k }), el('b', { text: v })))),
+    );
+    $<HTMLButtonElement>('w-security-scan').disabled = secView?.scan.running === true;
+    $('w-security-scan').textContent = secView?.scan.running ? 'Scanning…' : 'Quick scan';
+  }
+  if (on.has('storage')) {
+    const drives = optSnap?.drives ?? [];
+    $('w-storage-badge').textContent = drives.length ? `${fmtBytes(drives.reduce((n, d) => n + d.freeBytes, 0))} free` : '';
+    $('w-storage-list').replaceChildren(...(drives.length ? drives.map(driveRow) : [el('p', { class: 'muted small', text: 'Reading drives…' })]));
+  }
+  if (on.has('notes')) {
+    const ta = $<HTMLTextAreaElement>('w-notes-text');
+    if (document.activeElement !== ta) ta.value = snap?.settings.notes ?? '';
+  }
+  if (on.has('network')) renderNetWidget();
+  if (on.has('game')) {
+    const g = gamesSnap;
+    const active = g?.profiles.find((p) => p.id === g.activeProfileId);
+    $('w-game-badge').className = `badge ${active ? 'accent' : ''}`;
+    $('w-game-badge').textContent = active ? 'Active' : g?.autoSwitch ? 'Auto-switch on' : 'Auto-switch off';
+    $('w-game-body').replaceChildren(
+      active
+        ? el('div', { class: 'big-line' }, el('b', { text: active.name }), el('span', { class: 'muted small', text: g!.runningGame ? `Running: ${g!.runningGame}` : 'Applied manually' }))
+        : el('p', { class: 'muted small', text: g?.profiles.length ? `${g.profiles.length} profile${g.profiles.length === 1 ? '' : 's'} ready. One switches on when its game starts.` : 'No game profiles yet.' }),
+    );
+  }
+  renderHero();
+}
+
+function driveRow(d: OptimizeSnapshot['drives'][number]): HTMLElement {
+  const used = d.sizeBytes > 0 ? (d.sizeBytes - d.freeBytes) / d.sizeBytes : 0;
+  const bar = el('span', { class: 'fill' });
+  bar.style.width = `${Math.round(used * 100)}%`;
+  return el(
+    'div',
+    { class: `drive ${used > 0.9 ? 'bad' : used > 0.8 ? 'warn' : ''}` },
+    el('div', { class: 'drive-top' }, el('strong', { text: `${d.letter} ${d.label}`.trim() }), el('span', { class: 'muted small', text: `${fmtBytes(d.freeBytes)} free of ${fmtBytes(d.sizeBytes)}` })),
+    el('div', { class: 'bar' }, bar),
+  );
+}
+
+function renderNetWidget(): void {
+  const n = netSnap;
+  const main = n?.info?.adapters.find((a) => a.gateway) ?? n?.info?.adapters[0];
+  const best = n?.pings.filter((p) => p.avgMs !== null).sort((a, b) => a.avgMs! - b.avgMs!)[0];
+  $('w-network-badge').textContent = main ? (main.kind === 'wifi' ? 'Wi-Fi' : 'Ethernet') : '';
+  $('w-network-body').replaceChildren(
+    el(
+      'div',
+      { class: 'big-line' },
+      el('b', { text: best ? `${Math.round(best.avgMs!)} ms` : '—' }),
+      el('span', { class: 'muted small', text: best ? `to ${best.label}${best.lossPct ? ` · ${best.lossPct}% loss` : ''}` : main ? `${main.name}${main.linkMbps ? ` · ${main.linkMbps} Mbps` : ''}` : 'Not tested yet' }),
+    ),
+  );
+}
+
+async function pollUsage(): Promise<void> {
+  if (page !== 'dashboard' || document.hidden || !widgetOrder().includes('usage')) return;
+  const r = await api.system.usage();
+  if (!r.ok) return;
+  lastUsage = r.data;
+  const ram = Math.round((r.data.ramUsedBytes / r.data.ramTotalBytes) * 100);
+  usageHist.push({ cpu: r.data.cpu, ram });
+  if (usageHist.length > 40) usageHist.shift();
+  const row = (k: string, pct: number, v: string, cls: string) => {
+    const fill = el('span', { class: `fill ${cls}` });
+    fill.style.width = `${pct}%`;
+    return el('div', { class: 'usage-row' }, el('span', { class: 'k', text: k }), el('div', { class: 'bar' }, fill), el('b', { text: v }));
+  };
+  $('w-usage-rows').replaceChildren(row('CPU', r.data.cpu, `${r.data.cpu}%`, 'cpu'), row('Memory', ram, `${fmtBytes(r.data.ramUsedBytes)} / ${fmtBytes(r.data.ramTotalBytes)}`, 'ram'));
+  const up = r.data.uptimeSec;
+  $('w-usage-badge').textContent = `Up ${up >= 86400 ? `${Math.floor(up / 86400)}d ` : ''}${Math.floor((up % 86400) / 3600)}h ${Math.floor((up % 3600) / 60)}m`;
+  // Newest sample at the right edge; the line grows leftwards as history fills.
+  const pts = (key: 'cpu' | 'ram') => usageHist.map((h, i) => `${(120 - (usageHist.length - 1 - i) * (120 / 39)).toFixed(1)},${(31 - (h[key] / 100) * 30).toFixed(1)}`).join(' ');
+  document.querySelector('#w-usage-spark .cpu')!.setAttribute('points', pts('cpu'));
+  document.querySelector('#w-usage-spark .ram')!.setAttribute('points', pts('ram'));
+}
+
+async function loadFanWidget(): Promise<void> {
+  if (!widgetOrder().includes('fans')) return;
+  const r = await api.fans.state();
+  if (!r.ok) return;
+  const s = r.data;
+  const b = $('w-fans-badge');
+  if (!s.connected) {
+    b.className = 'badge';
+    b.textContent = 'Not connected';
+    const go = button('Set up', 'small', () => goToSection('system', 'sys-fans'));
+    $('w-fans-body').replaceChildren(el('p', { class: 'muted small', text: 'Fan speeds come from LibreHardwareMonitor.' }), go);
+    return;
+  }
+  const spinning = s.fans.filter((f) => (f.rpm ?? 0) > 0);
+  const hottest = [...s.temps].filter((t) => t.celsius !== null).sort((a, c) => c.celsius! - a.celsius!)[0];
+  b.className = 'badge ok';
+  b.textContent = `${spinning.length}/${s.fans.length} spinning`;
+  $('w-fans-body').replaceChildren(
+    el('div', { class: 'big-line' }, el('b', { text: spinning.length ? `${Math.round(spinning.reduce((n, f) => n + f.rpm!, 0) / spinning.length)} RPM` : '—' }), el('span', { class: 'muted small', text: 'average' })),
+    hottest ? el('p', { class: 'muted small', text: `Hottest: ${hottest.name} ${Math.round(hottest.celsius!)}°C` }) : '',
+  );
+}
+
+async function loadHome(): Promise<void> {
+  layoutWidgets();
+  renderWidgets();
+  window.clearInterval(clockTimer);
+  clockTimer = window.setInterval(() => (page === 'dashboard' ? tickClock() : window.clearInterval(clockTimer)), 1000);
+  window.clearInterval(usageTimer);
+  usageTimer = window.setInterval(() => (page === 'dashboard' ? void pollUsage() : window.clearInterval(usageTimer)), 2000);
+  void pollUsage();
+  void loadFanWidget();
+  if (widgetOrder().includes('network') && !netSnap) void loadNetwork(false).then(renderNetWidget);
+  await Promise.all([refreshSecurity(), refreshOptimize(false)]);
+  renderWidgets();
+  // Measure junk once per session in the background so the health score is real.
+  if (!homeBooted) {
+    homeBooted = true;
+    if (!optSnap?.analyzedAt) {
+      await refreshOptimize(true);
+      renderWidgets();
+    }
+  }
+}
+
+async function askName(): Promise<void> {
+  const input = el('input', { type: 'text', id: 'name-input', maxlength: 24, placeholder: 'Your name', 'aria-label': 'Your name', autocomplete: 'off', spellcheck: 'false' });
+  input.value = snap?.settings.userName ?? '';
+  const r = await openDialog('What should we call you?', [el('p', { class: 'muted', text: 'Shown on your home screen. Stored only on this PC.' }), input], [
+    { label: 'Save', kind: 'primary', value: 'ok', id: 'dialog-ok' },
+    { label: 'Cancel', value: 'cancel' },
+  ], input);
+  if (r === 'ok') await act(api.updateSettings({ userName: input.value }), input.value.trim() ? `Hi, ${input.value.trim()}` : undefined);
+}
+
+function wireHome(): void {
+  $<HTMLFormElement>('home-search-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const i = $<HTMLInputElement>('home-search');
+    if (!i.value.trim()) return;
+    openInBrowser(i.value);
+    i.value = '';
+  });
+  $('home-name-add').addEventListener('click', () => void askName());
+  $('home-customize').addEventListener('click', () => {
+    homeEdit = !homeEdit;
+    layoutWidgets();
+  });
+  $('widget-done').addEventListener('click', () => {
+    homeEdit = false;
+    layoutWidgets();
+  });
+  $('widget-reset').addEventListener('click', () => saveWidgets([...DEFAULT_WIDGETS]));
+  $('home-clock24').addEventListener('change', (e) => {
+    const v = (e.target as HTMLInputElement).checked;
+    if (snap) snap.settings.clock24 = v;
+    tickClock();
+    void act(api.updateSettings({ clock24: v }));
+  });
+  $('w-links-list').replaceChildren(
+    ...QUICK_LINKS.slice(0, 8).map((q) => {
+      const b = el('button', { type: 'button', class: 'link-tile' }, el('span', { class: 'link-initial', text: q.title.slice(0, 1) }), el('span', { text: q.title }));
+      b.addEventListener('click', () => openInBrowser(q.url));
+      return b;
+    }),
+  );
+  const ta = $<HTMLTextAreaElement>('w-notes-text');
+  ta.addEventListener('input', () => {
+    $('w-notes-badge').textContent = 'Typing…';
+    window.clearTimeout(notesTimer);
+    notesTimer = window.setTimeout(async () => {
+      const r = await api.updateSettings({ notes: ta.value });
+      if (r.ok) {
+        snap = { ...snap!, settings: { ...snap!.settings, notes: r.data.settings.notes } };
+        $('w-notes-badge').textContent = 'Saved';
+      } else toast(r.error.message, 'error');
+    }, 600);
+  });
+  $('w-security-scan').addEventListener('click', () => void startScan('quick'));
+  $('w-network-test').addEventListener('click', async () => {
+    $<HTMLButtonElement>('w-network-test').disabled = true;
+    $('w-network-badge').textContent = 'Testing…';
+    const r = await run(api.system.latency(null));
+    $<HTMLButtonElement>('w-network-test').disabled = false;
+    if (r) netSnap = r;
+    renderNetWidget();
+  });
+  // Edit-mode tools on every widget: move, hide, drag.
+  const host = $('home-widgets');
+  for (const w of host.querySelectorAll<HTMLElement>(':scope > .widget')) {
+    const id = w.dataset.widget as WidgetId;
+    const tools = el('div', { class: 'w-tools' });
+    const mk = (label: string, text: string, fn: () => void, extra: Record<string, string> = {}) => {
+      const b = el('button', { type: 'button', class: 'w-tool', 'aria-label': `${label} ${WIDGET_NAMES[id]}`, title: label, text, ...extra });
+      b.addEventListener('click', fn);
+      return b;
+    };
+    tools.append(
+      el('span', { class: 'w-grip', 'aria-hidden': 'true', text: WIDGET_NAMES[id] }),
+      mk('Move earlier', '←', () => moveWidget(id, -1), { 'data-move': '-1' }),
+      mk('Move later', '→', () => moveWidget(id, 1), { 'data-move': '1' }),
+      mk('Hide', '×', () => saveWidgets(widgetOrder().filter((x) => x !== id)), { 'data-hide': id }),
+    );
+    w.prepend(tools);
+    w.addEventListener('dragstart', (e) => {
+      if (!homeEdit) return e.preventDefault();
+      e.dataTransfer?.setData('text/plain', id);
+      w.classList.add('dragging');
+    });
+    w.addEventListener('dragend', () => w.classList.remove('dragging'));
+    w.addEventListener('dragover', (e) => {
+      if (!homeEdit) return;
+      e.preventDefault();
+      w.classList.add('drop');
+    });
+    w.addEventListener('dragleave', () => w.classList.remove('drop'));
+    w.addEventListener('drop', (e) => {
+      e.preventDefault();
+      w.classList.remove('drop');
+      const from = e.dataTransfer?.getData('text/plain') as WidgetId | undefined;
+      if (!from || from === id) return;
+      const o = widgetOrder().filter((x) => x !== from);
+      const at = o.indexOf(id);
+      const rect = w.getBoundingClientRect();
+      o.splice(e.clientX > rect.left + rect.width / 2 ? at + 1 : at, 0, from);
+      saveWidgets(o);
+    });
+  }
+  const nameForm = $<HTMLFormElement>('set-name-form');
+  nameForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const v = $<HTMLInputElement>('set-userName').value;
+    void act(api.updateSettings({ userName: v }), v.trim() ? `Hi, ${v.trim()}` : 'Name removed');
+  });
+}
+
+/** Short "Welcome back, name" greeting after the intro / unlock. */
+function showWelcome(name: string, firstTime: boolean): void {
+  const w = $('welcome');
+  $('welcome-greet').textContent = greeting();
+  $('welcome-text').textContent = name ? `${firstTime ? 'Welcome' : 'Welcome back'}, ${name}` : firstTime ? 'Welcome to Deism Studio' : 'Welcome back';
+  w.hidden = false;
+  w.classList.remove('out');
+  void w.offsetWidth;
+  w.classList.add('in');
+  window.setTimeout(() => w.classList.add('out'), document.body.classList.contains('reduced') ? 900 : 1900);
+  window.setTimeout(() => {
+    w.hidden = true;
+    w.classList.remove('in', 'out');
+  }, document.body.classList.contains('reduced') ? 1200 : 2500);
+}
+
+// -------------------------------------------------------------- optimize ---
+
+const cleanSel = new Set<string>();
+let cleanSelInit = false;
+let optBusy = false;
+
+async function loadOptimizePage(): Promise<void> {
+  if (!optSnap) await refreshOptimize(false);
+  renderOptimize();
+  void refreshSecurity().then(renderOptimize);
+  if (!optSnap?.analyzedAt) {
+    $('opt-summary').textContent = 'Analyzing your PC…';
+    await refreshOptimize(true);
+    renderOptimize();
+  }
+}
+
+function renderOptimize(): void {
+  const o = optSnap;
+  if (!o) return;
+  if (!cleanSelInit && o.analyzedAt) {
+    cleanSelInit = true;
+    for (const c of o.categories) if (c.safe) cleanSel.add(c.id);
+  }
+  const hr = healthReport();
+  scoreRing($('opt-ring'), o.analyzedAt ? hr.score : null, 'health');
+  const junk = o.categories.filter((c) => c.safe).reduce((n, c) => n + (c.bytes ?? 0), 0);
+  $('opt-summary').textContent = !o.analyzedAt
+    ? 'Analyzing your PC…'
+    : `${fmtBytes(junk)} of safe-to-clean junk · ${o.startup.filter((s) => s.enabled).length} startup apps${o.lastClean ? ` · last clean freed ${fmtBytes(o.lastClean.freedBytes)}` : ''}${o.dryRun ? ' · test mode: nothing is deleted' : ''}`;
+  $('opt-issues').replaceChildren(
+    ...hr.issues.slice(0, 5).map((i) => {
+      const li = el('li', { class: i.sev }, el('span', { class: 'dot', 'aria-hidden': 'true' }), el('span', { text: i.text }));
+      if (i.nav !== 'optimize') li.addEventListener('click', () => navigate(i.nav));
+      return li;
+    }),
+  );
+  // Categories
+  $('opt-cats').replaceChildren(
+    ...o.categories.map((c) => {
+      const box = el('input', { type: 'checkbox', 'data-cat': c.id, 'aria-label': `Clean ${c.title}` });
+      box.checked = cleanSel.has(c.id);
+      box.addEventListener('change', () => {
+        if (box.checked) cleanSel.add(c.id);
+        else cleanSel.delete(c.id);
+        updateCleanTotal();
+      });
+      return el(
+        'label',
+        { class: `clean-row${c.admin ? ' admin' : ''}` },
+        box,
+        el('div', { class: 'body' }, el('strong', { text: c.title }, c.admin ? el('span', { class: 'tag', text: 'Admin' }) : null), el('span', { class: 'muted small', text: c.detail })),
+        el('div', { class: 'size' }, el('b', { text: c.bytes === null ? (o.analyzedAt ? '—' : '…') : fmtBytes(c.bytes) }), el('span', { class: 'muted small', text: c.files === null ? '' : `${c.files.toLocaleString()} file${c.files === 1 ? '' : 's'}` })),
+      );
+    }),
+  );
+  updateCleanTotal();
+  // Startup
+  const on = o.startup.filter((s) => s.enabled).length;
+  $('opt-startup-badge').textContent = o.startup.length ? `${on} of ${o.startup.length} on` : '';
+  const machine = o.startup.some((s) => !s.canToggle);
+  $('opt-startup-list').replaceChildren(
+    ...(o.startup.length
+      ? o.startup.map((s) => {
+          const sw = el('input', { type: 'checkbox', role: 'switch', class: 'switch', 'data-startup': s.id, 'aria-label': `${s.name} starts with Windows` });
+          sw.checked = s.enabled;
+          sw.disabled = !s.canToggle;
+          sw.addEventListener('change', async () => {
+            sw.disabled = true;
+            const r = await run(api.optimize.startup(s.id, sw.checked), `${s.name} ${sw.checked ? 'will start' : "won't start"} with Windows`);
+            if (r) optSnap = r;
+            renderOptimize();
+          });
+          return el(
+            'div',
+            { class: `startup-row${s.enabled ? '' : ' off'}` },
+            el('div', { class: 'body' }, el('strong', { text: s.name }), el('span', { class: 'muted small', text: s.command, title: s.command })),
+            s.canToggle ? null : el('span', { class: 'tag', text: 'All users' }),
+            sw,
+          );
+        })
+      : [el('p', { class: 'muted small', text: o.analyzedAt ? 'Nothing starts with Windows from the usual places.' : 'Reading…' })]),
+    machine ? el('div', { class: 'actions' }, button('Open Task Manager for all-user apps', 'small', () => void run(api.system.open('taskmgr')))) : '',
+  );
+  $('opt-drives').replaceChildren(...(o.drives.length ? o.drives.map(driveRow) : [el('p', { class: 'muted small', text: 'Reading drives…' })]));
+  $<HTMLButtonElement>('opt-go').disabled = optBusy;
+  $<HTMLButtonElement>('opt-analyze').disabled = optBusy;
+}
+
+function updateCleanTotal(): void {
+  const o = optSnap;
+  if (!o) return;
+  const sel = o.categories.filter((c) => cleanSel.has(c.id));
+  const total = sel.reduce((n, c) => n + (c.bytes ?? 0), 0);
+  $('opt-clean-badge').textContent = o.analyzedAt ? `${fmtBytes(total)} selected` : 'Analyzing…';
+  const btn = $<HTMLButtonElement>('opt-clean-btn');
+  btn.disabled = optBusy || sel.length === 0 || !o.analyzedAt;
+  btn.textContent = sel.length ? `Clean ${fmtBytes(total)}` : 'Clean selected';
+  $('opt-clean-note').textContent = sel.some((c) => c.admin) ? 'Items marked Admin show the Windows administrator prompt.' : '';
+}
+
+async function doClean(ids: string[], confirm = true): Promise<CleanResult | null> {
+  const o = optSnap!;
+  const cats = o.categories.filter((c) => ids.includes(c.id));
+  if (confirm) {
+    const r = await openDialog('Clean these files?', [
+      el('p', { class: 'muted', text: `About ${fmtBytes(cats.reduce((n, c) => n + (c.bytes ?? 0), 0))} will be permanently deleted. Files in use are skipped.` }),
+      el('ul', { class: 'plain-list' }, ...cats.map((c) => el('li', { text: `${c.title}: ${fmtBytes(c.bytes)}` }))),
+    ], [
+      { label: 'Clean', kind: 'primary', value: 'ok', id: 'dialog-ok' },
+      { label: 'Cancel', value: 'cancel' },
+    ]);
+    if (r !== 'ok') return null;
+  }
+  optBusy = true;
+  renderOptimize();
+  $('opt-clean-btn').textContent = 'Cleaning…';
+  const r = await run(api.optimize.clean(ids));
+  optBusy = false;
+  if (r) optSnap = r.snapshot;
+  renderOptimize();
+  if (r) toast(`${r.result.dryRun ? 'Test mode: would free' : 'Freed'} ${fmtBytes(r.result.freedBytes)} (${r.result.removedFiles.toLocaleString()} files${r.result.skippedFiles ? `, ${r.result.skippedFiles} in use skipped` : ''})`, 'success');
+  return r?.result ?? null;
+}
+
+async function optimizeAll(): Promise<void> {
+  if (!optSnap) return;
+  const boost = $<HTMLInputElement>('opt-include-boost').checked;
+  const deep = $<HTMLInputElement>('opt-include-deep').checked;
+  const safe = optSnap.categories.filter((c) => c.safe && !c.admin);
+  const steps = [`Clean ${safe.map((c) => c.title.toLowerCase()).join(', ')}`, boost ? 'Turn on Gaming Boost' : null, deep ? 'Run a security check' : null].filter(Boolean) as string[];
+  const ok = await openDialog('Optimize my PC', [el('p', { class: 'muted', text: 'Deism Studio will:' }), el('ul', { class: 'plain-list' }, ...steps.map((s) => el('li', { text: s })))], [
+    { label: 'Optimize', kind: 'primary', value: 'ok', id: 'dialog-ok' },
+    { label: 'Cancel', value: 'cancel' },
+  ]);
+  if (ok !== 'ok') return;
+  optBusy = true;
+  const go = $('opt-go');
+  go.classList.add('working');
+  go.querySelector('span')!.textContent = 'Analyzing…';
+  const report: string[] = [];
+  await refreshOptimize(true);
+  go.querySelector('span')!.textContent = 'Cleaning…';
+  const res = await doClean(optSnap.categories.filter((c) => c.safe && !c.admin).map((c) => c.id), false);
+  optBusy = true;
+  if (res) report.push(`${res.dryRun ? 'Would free' : 'Freed'} ${fmtBytes(res.freedBytes)} of junk`);
+  if (boost && !snap?.settings.gamingBoost) {
+    go.querySelector('span')!.textContent = 'Boosting…';
+    await setBoost(true);
+    if (snap?.settings.gamingBoost) report.push('Gaming Boost is on');
+  }
+  if (deep) {
+    go.querySelector('span')!.textContent = 'Checking security…';
+    const d = await run(api.security.deep(true));
+    if (d) {
+      deepRes = d;
+      const serious = d.findings.filter((f) => f.severity === 'high' || f.severity === 'medium').length;
+      report.push(serious ? `${serious} security finding${serious === 1 ? '' : 's'} to review` : 'No security problems found');
+    }
+    await refreshSecurity(true);
+  }
+  optBusy = false;
+  go.classList.remove('working');
+  go.querySelector('span')!.textContent = 'Optimize my PC';
+  renderOptimize();
+  const actions: DialogAction[] = [{ label: 'Done', kind: 'primary', value: 'ok', id: 'dialog-ok' }];
+  if (deepRes?.findings.some((f) => f.severity === 'high' || f.severity === 'medium')) actions.push({ label: 'Review findings', value: 'sec' });
+  const r = await openDialog('All done', [el('ul', { class: 'plain-list done' }, ...report.map((s) => el('li', { text: s })))], actions);
+  if (r === 'sec') goToSection('security', 'sec-findings');
+}
+
+function wireOptimize(): void {
+  $('opt-analyze').addEventListener('click', async () => {
+    optBusy = true;
+    renderOptimize();
+    $('opt-summary').textContent = 'Analyzing your PC…';
+    await refreshOptimize(true);
+    optBusy = false;
+    renderOptimize();
+  });
+  $('opt-clean-btn').addEventListener('click', () => void doClean([...cleanSel]));
+  $('opt-go').addEventListener('click', () => void optimizeAll());
+}
+
+// -------------------------------------------------------------- security ---
+
+let scanPoll: number | undefined;
+
+const PROT: { id: ProtectionId; title: string; offWarn: string; isOn: (s: SecuritySnapshot) => boolean | null }[] = [
+  { id: 'realtime', title: 'Real-time protection', offWarn: 'Microsoft Defender stops scanning files as they are opened or downloaded.', isOn: (s) => s.defender.realtime },
+  { id: 'firewall', title: 'Firewall', offWarn: 'Programs and other devices on your network can connect to this PC freely.', isOn: (s) => (s.firewall.public === null ? null : Boolean(s.firewall.public && s.firewall.private && s.firewall.domain)) },
+  { id: 'smartscreen', title: 'SmartScreen for apps', offWarn: 'Windows stops warning you about unrecognised apps and downloads.', isOn: (s) => s.smartscreen },
+  { id: 'uac', title: 'Admin prompts (UAC)', offWarn: 'Any program you run as an administrator can change Windows without asking you. Deism Studio itself will also stop asking.', isOn: (s) => (s.uac === null ? null : s.uac !== 'never' && s.uac !== 'off') },
+];
+
+async function loadSecurityPage(force = false): Promise<void> {
+  if (!secView || force) $('sec-title').textContent = 'Checking your protection…';
+  await refreshSecurity(force);
+  renderSecurity();
+  if (secView?.scan.running) watchScan();
+  if (!deepRes) {
+    const d = await api.security.deep(false);
+    if (d.ok) deepRes = d.data;
+    renderSecurity();
+  }
+}
+
+function tile(label: string, value: string, state: 'good' | 'warn' | 'bad' | '', sub = '', action: HTMLElement | null = null): HTMLElement {
+  return el('div', { class: `sec-tile ${state}` }, el('span', { class: 'k', text: label }), el('b', { text: value }), sub ? el('span', { class: 'muted small', text: sub }) : null, action);
+}
+
+function renderSecurity(): void {
+  const v = secView;
+  if (!v) return;
+  const s = v.status;
+  const hr = healthReport();
+  const problems = (deepRes?.findings ?? []).filter((f) => f.severity === 'high' || f.severity === 'medium');
+  const shield = $('sec-shield');
+  const bad = s.error ? 'warn' : problems.some((f) => f.severity === 'high') ? 'bad' : problems.length ? 'warn' : 'good';
+  shield.className = `shield ${bad}`;
+  $('sec-hero').className = `card sec-hero ${bad}`;
+  $('sec-title').textContent = s.error ? 'Windows security status is unavailable' : bad === 'good' ? "You're protected" : `${problems.length || 'Some'} thing${problems.length === 1 ? '' : 's'} need${problems.length === 1 ? 's' : ''} attention`;
+  $('sec-summary').textContent = s.error ?? `${s.defender.otherAv.length ? `${s.defender.otherAv.join(', ')} is your antivirus. ` : ''}Checked ${new Date(s.checkedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}${hr.score !== null ? ` · PC health ${hr.score}/100` : ''}${s.dryRun ? ' · test mode: changes and scans are simulated' : ''}`;
+  const drift = $('sec-drift');
+  drift.hidden = v.drift.length === 0;
+  if (v.drift.length) {
+    const names = v.drift.map((d) => PROT.find((p) => p.id === d)!.title.toLowerCase());
+    const b = button('Apply my choices again', 'small', async () => {
+      for (const id of v.drift) {
+        const r = await run(api.security.set(id, s.choices[id]!));
+        if (r) secView = r;
+      }
+      renderSecurity();
+    });
+    drift.replaceChildren(el('span', { text: `Windows changed ${names.join(', ')} back since you chose otherwise.` }), b);
+  }
+  // Tiles
+  const fwOn = [s.firewall.domain, s.firewall.private, s.firewall.public];
+  const age = (d: number | null, never = 'Never') => (d === null ? never : d === 0 ? 'Today' : d === 1 ? 'Yesterday' : `${d} days ago`);
+  $('sec-tiles').replaceChildren(
+    tile('Antivirus', s.defender.otherAv.length ? s.defender.otherAv[0]! : s.defender.realtime === null ? '—' : s.defender.realtime ? 'On' : 'Off', s.defender.otherAv.length ? 'good' : s.defender.realtime ? 'good' : s.defender.realtime === false ? 'bad' : '', s.defender.otherAv.length ? 'Registered with Windows' : `Microsoft Defender · definitions ${age(s.defender.signatureAgeDays, 'unknown').toLowerCase()}`),
+    tile('Firewall', fwOn.includes(false) ? 'Off' : fwOn.includes(null) ? '—' : 'On', fwOn.includes(false) ? 'bad' : fwOn.includes(null) ? '' : 'good', fwOn.includes(false) ? `Off for ${(['domain', 'private', 'public'] as const).filter((k) => s.firewall[k] === false).join(', ')}` : 'All networks'),
+    tile('Admin prompts', { default: 'On', always: 'Always ask', never: 'Off', off: 'Disabled', custom: 'Custom' }[s.uac ?? 'custom'] ?? '—', s.uac === 'never' || s.uac === 'off' ? 'warn' : s.uac ? 'good' : '', 'User Account Control'),
+    tile('SmartScreen', s.smartscreen === null ? '—' : s.smartscreen ? 'On' : 'Off', s.smartscreen === false ? 'warn' : s.smartscreen ? 'good' : '', 'Warns about unknown apps'),
+    tile('Tamper Protection', s.defender.tamperProtected === null ? '—' : s.defender.tamperProtected ? 'On' : 'Off', s.defender.tamperProtected ? 'good' : s.defender.tamperProtected === false ? 'warn' : '', 'Stops apps changing Defender'),
+    tile('Secure Boot', s.secureBoot === null ? '—' : s.secureBoot ? 'On' : 'Off', s.secureBoot ? 'good' : s.secureBoot === false ? 'warn' : '', 'Set in BIOS/UEFI'),
+    tile('Windows Update', s.lastUpdate ? age(s.lastUpdate.ageDays) : '—', s.lastUpdate?.ageDays == null ? '' : s.lastUpdate.ageDays > 45 ? 'warn' : 'good', s.lastUpdate ? `Newest: ${s.lastUpdate.id}` : '', button('Open', 'small ghost', () => void run(api.security.open('update')))),
+    tile('Last quick scan', age(s.defender.quickScanAgeDays), s.defender.quickScanAgeDays === null ? 'warn' : s.defender.quickScanAgeDays > 14 ? 'warn' : 'good', s.defender.fullScanAgeDays === null ? 'No full scan yet' : `Full scan ${age(s.defender.fullScanAgeDays).toLowerCase()}`),
+  );
+  // Scan state
+  renderScan(v.scan);
+  // Findings
+  const fl = $('sec-findings-list');
+  const fb = $('sec-findings-badge');
+  if (!deepRes) {
+    fb.className = 'badge';
+    fb.textContent = 'Checking…';
+    fl.replaceChildren(el('li', { class: 'muted small', text: 'Running a deep check of programs, startup entries and settings…' }));
+  } else {
+    const n = deepRes.findings.filter((f) => f.severity !== 'info').length;
+    fb.className = `badge ${deepRes.findings.some((f) => f.severity === 'high') ? 'bad' : n ? 'warn' : 'ok'}`;
+    fb.textContent = n ? `${n} to review` : 'All clear';
+    fl.replaceChildren(
+      ...(deepRes.findings.length
+        ? deepRes.findings.map((f) => {
+            const fix = f.fix ? button(f.fix === 'remove-threats' ? 'Remove' : f.fix === 'update-signatures' ? 'Update' : 'Fix', 'small primary', () => void runFix(f.fix!)) : null;
+            return el('li', { class: `finding ${f.severity}` }, el('span', { class: 'sev', text: f.severity }), el('div', { class: 'body' }, el('strong', { text: f.title }), el('span', { class: 'muted small', text: f.detail })), fix);
+          })
+        : [el('li', { class: 'finding good' }, el('span', { class: 'sev', text: 'ok' }), el('div', { class: 'body' }, el('strong', { text: 'Nothing suspicious found' }), el('span', { class: 'muted small', text: `${deepRes.processesChecked} running programs and ${deepRes.startupChecked} startup entries checked.` })))]),
+      el('li', { class: 'muted small foot', text: `Checked ${new Date(deepRes.checkedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}: ${deepRes.processesChecked} programs, ${deepRes.startupChecked} startup entries, hosts file, proxy and Windows settings.` }),
+    );
+  }
+  // Threats
+  $('sec-threats-badge').textContent = s.threats.length ? `${s.threats.length}` : 'None';
+  $('sec-threats-list').replaceChildren(
+    s.threats.length
+      ? el('ul', { class: 'threat-list' }, ...s.threats.map((t) => el('li', { class: t.status === 'detected' ? 'bad' : '' }, el('strong', { text: t.name }), el('span', { class: 'muted small', text: [t.severity, t.status, t.detected ? new Date(t.detected).toLocaleDateString() : null, t.path].filter(Boolean).join(' · ') }))))
+      : el('p', { class: 'muted small', text: 'Microsoft Defender has no threats on record for this PC.' }),
+  );
+  // Protection switches
+  const allow = snap?.settings.allowSystemChanges === true;
+  let reduced = false;
+  $('sec-prot-list').replaceChildren(
+    ...PROT.map((p) => {
+      const on = p.isOn(s);
+      if (on === false) reduced = true;
+      const sw = el('input', { type: 'checkbox', role: 'switch', class: 'switch', id: `prot-${p.id}`, 'aria-label': p.title });
+      sw.checked = on !== false;
+      sw.disabled = on === null || !allow || (p.id === 'realtime' && s.defender.otherAv.length > 0);
+      sw.addEventListener('change', () => void setProtection(p.id, sw.checked, sw));
+      const chosenOff = s.choices[p.id] === false;
+      return el(
+        'div',
+        { class: `prot-row${on === false ? ' off' : ''}` },
+        el('div', { class: 'body' }, el('strong', { text: p.title }), el('span', { class: 'muted small', text: on === false ? (chosenOff ? 'Off: you turned this off' : 'Off') : on === null ? 'Unavailable on this PC' : p.id === 'realtime' && s.defender.otherAv.length ? `Managed by ${s.defender.otherAv[0]}` : 'On' })),
+        sw,
+      );
+    }),
+  );
+  $('sec-prot-badge').hidden = !reduced;
+  $('sec-tamper-note').textContent = !allow
+    ? 'Turn on "Allow changes to this PC" on the System page to use these switches.'
+    : s.defender.tamperProtected
+      ? 'Tamper Protection is on, so Windows blocks every app (including this one) from turning real-time protection off. To allow it, turn Tamper Protection off in Windows Security → Virus & threat protection settings.'
+      : 'Windows may turn real-time protection back on by itself after a while or a restart; "Keep my choices" handles that.';
+  $<HTMLInputElement>('set-keepSecurityChoices').checked = snap?.settings.keepSecurityChoices === true;
+  $<HTMLInputElement>('set-skipSecurityConfirm').checked = snap?.settings.skipSecurityConfirm === true;
+}
+
+async function setProtection(id: ProtectionId, on: boolean, sw: HTMLInputElement): Promise<void> {
+  const p = PROT.find((x) => x.id === id)!;
+  const s = secView?.status;
+  if (!on && id === 'realtime' && s?.defender.tamperProtected) {
+    sw.checked = true;
+    const r = await openDialog('Tamper Protection is on', [
+      el('p', { text: 'Windows protects Microsoft Defender from being turned off by apps, including Deism Studio. This is on purpose and Deism Studio does not work around it.' }),
+      el('p', { class: 'muted', text: 'To allow it: Windows Security → Virus & threat protection → Manage settings → turn Tamper Protection off. Then come back and flip this switch again.' }),
+    ], [
+      { label: 'Open Windows Security', kind: 'primary', value: 'open', id: 'dialog-ok' },
+      { label: 'Cancel', value: 'cancel' },
+    ]);
+    if (r === 'open') void run(api.security.open('virus'));
+    return;
+  }
+  if (!on && !snap?.settings.skipSecurityConfirm) {
+    const dont = el('input', { type: 'checkbox', id: 'sec-dont-ask' });
+    const r = await openDialog(`Turn off ${p.title.toLowerCase()}?`, [
+      el('p', { text: p.offWarn }),
+      el('p', { class: 'muted small', text: 'Windows shows its administrator prompt next. You can turn it back on here at any time.' }),
+      el('label', { class: 'check-row' }, dont, el('span', { text: "Don't ask me again" })),
+    ], [
+      { label: 'Turn off', kind: 'danger', value: 'ok', id: 'dialog-ok' },
+      { label: 'Cancel', value: 'cancel' },
+    ]);
+    if (r !== 'ok') {
+      sw.checked = true;
+      return;
+    }
+    if (dont.checked) void act(api.updateSettings({ skipSecurityConfirm: true }));
+  }
+  sw.disabled = true;
+  const r = await run(api.security.set(id, on), `${p.title} is ${on ? 'on' : 'off'}`);
+  if (r) {
+    secView = r;
+    secAt = Date.now();
+  }
+  deepRes = null;
+  renderSecurity();
+  void api.security.deep(true).then((d) => {
+    if (d.ok) deepRes = d.data;
+    renderSecurity();
+  });
+}
+
+async function runFix(id: FixId): Promise<void> {
+  const r = await run(api.security.fix(id), 'Fixed');
+  if (r) {
+    secView = r;
+    secAt = Date.now();
+  }
+  const d = await run(api.security.deep(true));
+  if (d) deepRes = d;
+  renderSecurity();
+}
+
+function renderScan(st: ScanState): void {
+  const box = $('sec-scan-status');
+  const badge = $('sec-scan-badge');
+  for (const id of ['sec-quick', 'sec-full', 'sec-custom']) $<HTMLButtonElement>(id).disabled = st.running;
+  if (!st.kind) {
+    box.hidden = true;
+    badge.textContent = '';
+    return;
+  }
+  box.hidden = false;
+  const name = { quick: 'Quick scan', full: 'Full scan', custom: 'Folder scan', deep: 'Deep check' }[st.kind];
+  if (st.running) {
+    const secs = Math.round((Date.now() - Date.parse(st.startedAt!)) / 1000);
+    badge.className = 'badge accent';
+    badge.textContent = 'Scanning';
+    const cancel = button('Cancel', 'small', async () => {
+      const r = await run(api.security.cancelScan());
+      if (r) renderScan(r);
+    });
+    box.className = 'scan-status running';
+    box.replaceChildren(el('span', { class: 'spinner', 'aria-hidden': 'true' }), el('div', { class: 'body' }, el('strong', { text: `${name} running…` }), el('span', { class: 'muted small', text: `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')} elapsed${st.target ? ` · ${st.target}` : ''}. Microsoft Defender is doing the scan; you can keep using the app.` })), cancel);
+  } else {
+    badge.className = `badge ${st.ok ? (st.threatsFound ? 'bad' : 'ok') : 'warn'}`;
+    badge.textContent = st.ok ? (st.threatsFound ? 'Threats found' : 'Clean') : 'Stopped';
+    box.className = `scan-status ${st.ok ? (st.threatsFound ? 'bad' : 'good') : 'warn'}`;
+    box.replaceChildren(el('div', { class: 'body' }, el('strong', { text: `${name}: ${st.result ?? ''}` }), el('span', { class: 'muted small', text: st.finishedAt ? `Finished ${new Date(st.finishedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}${st.target ? ` · ${st.target}` : ''}` : '' })));
+  }
+}
+
+function watchScan(): void {
+  window.clearInterval(scanPoll);
+  scanPoll = window.setInterval(async () => {
+    const r = await api.security.scanState();
+    if (!r.ok) return;
+    if (secView) secView = { ...secView, scan: r.data };
+    if (page === 'security') renderScan(r.data);
+    if (page === 'dashboard') renderWidgets();
+    if (!r.data.running) {
+      window.clearInterval(scanPoll);
+      toast(`${r.data.kind === 'full' ? 'Full' : r.data.kind === 'custom' ? 'Folder' : 'Quick'} scan: ${r.data.result ?? 'finished'}`, r.data.ok ? (r.data.threatsFound ? 'warning' : 'success') : 'warning');
+      await refreshSecurity(true);
+      if (page === 'security') renderSecurity();
+      if (page === 'dashboard') renderWidgets();
+    }
+  }, 1000);
+}
+
+async function startScan(kind: 'quick' | 'full' | 'custom'): Promise<void> {
+  const r = await run(api.security.scan(kind));
+  if (!r) return;
+  if (secView) secView = { ...secView, scan: r };
+  if (page === 'security') renderScan(r);
+  if (page === 'dashboard') renderWidgets();
+  if (r.running) watchScan();
+}
+
+function wireSecurity(): void {
+  $('sec-refresh').addEventListener('click', async () => {
+    deepRes = null;
+    await loadSecurityPage(true);
+  });
+  $('sec-quick').addEventListener('click', () => void startScan('quick'));
+  $('sec-full').addEventListener('click', () => void startScan('full'));
+  $('sec-custom').addEventListener('click', () => void startScan('custom'));
+  $('sec-deep').addEventListener('click', async () => {
+    const b = $<HTMLButtonElement>('sec-deep');
+    b.disabled = true;
+    b.classList.add('working');
+    const d = await run(api.security.deep(true));
+    b.disabled = false;
+    b.classList.remove('working');
+    if (d) {
+      deepRes = d;
+      toast(d.findings.filter((f) => f.severity !== 'info').length ? 'Deep check finished: see Findings' : 'Deep check: nothing suspicious found', 'success');
+    }
+    renderSecurity();
+  });
+  $('sec-update').addEventListener('click', async () => {
+    const b = $<HTMLButtonElement>('sec-update');
+    b.disabled = true;
+    b.textContent = 'Updating…';
+    await runFix('update-signatures');
+    b.disabled = false;
+    b.textContent = 'Update virus definitions';
+  });
+  $('sec-open-defender').addEventListener('click', () => void run(api.security.open('threats')));
+  for (const k of ['keepSecurityChoices', 'skipSecurityConfirm'] as const) {
+    $<HTMLInputElement>(`set-${k}`).addEventListener('change', (e) => void act(api.updateSettings({ [k]: (e.target as HTMLInputElement).checked })));
+  }
+}
+
 // ----------------------------------------------------------------- boot ---
 
 async function boot(): Promise<void> {
@@ -3052,6 +4060,9 @@ async function boot(): Promise<void> {
   wireNetwork();
   wireAudio();
   wireFans();
+  wireHome();
+  wireOptimize();
+  wireSecurity();
   wireBoost();
   buildEqualizer();
   wireCurveDrag();
@@ -3081,9 +4092,11 @@ async function boot(): Promise<void> {
     return;
   }
   applySnapshot(r.data);
+  if (pendingName.trim() && !r.data.settings.userName) await act(api.updateSettings({ userName: pendingName }));
   const g = await api.games.state();
   if (g.ok) gamesSnap = g.data;
   navigate('dashboard');
+  if (snap?.settings.onboarded) showWelcome(snap.settings.userName, lockShown);
   const onboarding = runOnboarding(); // shows synchronously on first run
   document.body.dataset.ready = 'true';
   await onboarding;

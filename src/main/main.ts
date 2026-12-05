@@ -1,4 +1,5 @@
-import { BrowserWindow, Menu, Tray, app, globalShortcut, nativeImage, safeStorage, session, shell } from 'electron';
+import { BrowserWindow, Menu, Tray, app, dialog, globalShortcut, nativeImage, safeStorage, session, shell } from 'electron';
+import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -31,6 +32,8 @@ import { SystemService } from './system/service';
 import { collectSpecs } from './system/specs';
 import { Store } from './store';
 import { Updater } from './updater';
+import { DryRunSecurity, RealSecurity, SecurityService } from './security/security';
+import { Optimizer, defaultCategories } from './optimize/optimizer';
 
 const CLEANUP_FLAG = '--uninstall-cleanup';
 const isCleanup = process.argv.includes(CLEANUP_FLAG);
@@ -292,6 +295,12 @@ if (isCleanup) {
 
     const audio = new AudioService(testMode ? new DryRunAudio(new CoreAudio()) : new CoreAudio(), { installed: listInstalled, processes: listProcesses });
     const updater = new Updater((s) => send(IPC.updateChanged, s), testMode);
+    // Test mode: real read-only status, every change and scan simulated.
+    const security = new SecurityService(testMode ? new DryRunSecurity(new RealSecurity()) : new RealSecurity(), path.join(dataDir, 'security-state.json'));
+    // Test mode: cleanup runs inside DEISM_STUDIO_CLEAN_ROOT if given, otherwise it is simulated.
+    const cleanRootEnv = process.env.DEISM_STUDIO_CLEAN_ROOT;
+    const cleanRoot = testMode && cleanRootEnv && path.isAbsolute(cleanRootEnv) ? cleanRootEnv : null;
+    const optimizer = new Optimizer(defaultCategories(process.env, cleanRoot), { dryRun: testMode && !cleanRoot, fixture: cleanRoot !== null });
 
     const onUnlocked = () => {
       if (access.isUnlocked) {
@@ -299,6 +308,8 @@ if (isCleanup) {
         void system.getSpecs();
         // Re-apply what the user turned on last time (Boost, screen colour, RGB).
         void system.startup(store.get().settings.gamingBoost).catch(() => undefined);
+        // Keep the user's security choices (only re-applied when it needs no prompt).
+        if (store.get().settings.keepSecurityChoices) void security.reapply().catch(() => undefined);
         applyHotkeys(ctrl, access);
       } else {
         games.stopWatching();
@@ -337,6 +348,8 @@ if (isCleanup) {
           if (err) throw new AppError('IO_ERROR', err);
         } else if (t === 'openrgb-site') {
           await shell.openExternal('https://openrgb.org/');
+        } else if (t === 'taskmgr') {
+          spawn('taskmgr.exe', ['/0', '/startup'], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
         } else if (t === 'lhm-site') {
           await shell.openExternal('https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases');
         } else if (t === 'equalizerapo-site') {
@@ -350,6 +363,17 @@ if (isCleanup) {
       onSettings: () => {
         applyHotkeys(ctrl, access);
         void games.poll();
+      },
+      security,
+      optimizer,
+      pickScanTarget: async () => {
+        if (!mainWindow) return null;
+        const r = await dialog.showOpenDialog(mainWindow, { title: 'Choose a folder to scan', properties: ['openDirectory', 'dontAddToRecent'] });
+        return r.canceled || !r.filePaths[0] ? null : r.filePaths[0];
+      },
+      openSecurityPage: async (pg) => {
+        const uri = { threats: 'windowsdefender://threat', virus: 'windowsdefender://threatsettings', firewall: 'windowsdefender://network', apps: 'windowsdefender://appbrowser', update: 'ms-settings:windowsupdate' }[pg];
+        await shell.openExternal(uri);
       },
     });
 

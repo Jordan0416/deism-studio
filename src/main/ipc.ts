@@ -20,6 +20,13 @@ import {
   vAudioVolume,
   vFanPreset,
   vFanSet,
+  vProtectionSet,
+  vFix,
+  vScanKind,
+  vCleanIds,
+  vStartupToggle,
+  vSecurityPage,
+  type SECURITY_PAGES,
   vEndpoint,
   vHexColor,
   vLatency,
@@ -45,6 +52,9 @@ import type { BrowserManager } from './browser';
 import type { GameManager } from './games/manager';
 import type { SystemService } from './system/service';
 import type { Updater } from './updater';
+import type { SecurityService } from './security/security';
+import type { Optimizer } from './optimize/optimizer';
+import type { SecurityView } from '../shared/types';
 
 const OPEN_WHILE_LOCKED = new Set<string>([IPC.accessStatus, IPC.accessUnlock, IPC.windowAction]);
 import type { Controller } from './controller';
@@ -74,6 +84,11 @@ export interface IpcHooks {
   afterChange: () => void;
   /** After settings change (e.g. to re-register hotkeys). */
   onSettings: () => void;
+  security: SecurityService;
+  optimizer: Optimizer;
+  /** Folder/file picker for a custom scan (main-process dialog; the renderer never sends paths). */
+  pickScanTarget: () => Promise<string | null>;
+  openSecurityPage: (page: (typeof SECURITY_PAGES)[number]) => Promise<void>;
 }
 
 export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | null, rendererUrlPrefix: string, hooks: IpcHooks): void {
@@ -172,6 +187,61 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
     if (hooks.fanWrites) for (const f of s.fans) if (f.controlId) await hooks.fans.set(f.controlId, FAN_PRESETS[name]!);
     return hooks.fans.snapshot();
   });
+  // ----- security --------------------------------------------------------------
+  const sec = hooks.security;
+  const view = async (): Promise<SecurityView> => {
+    const status = await sec.snapshot();
+    return { status, drift: sec.drift(status), scan: sec.scan() };
+  };
+  handle(IPC.securityState, (a) => (vNone(a), view()), true);
+  handle(IPC.securitySet, async (a) => {
+    const r = vProtectionSet(a);
+    requireAllow();
+    await sec.setProtection(r.id, r.on);
+    return view();
+  });
+  handle(IPC.securityFix, async (a) => {
+    const id = vFix(a);
+    requireAllow();
+    await sec.fix(id);
+    return view();
+  });
+  handle(IPC.securityScan, async (a) => {
+    const kind = vScanKind(a);
+    let target: string | null = null;
+    if (kind === 'custom') {
+      target = await hooks.pickScanTarget();
+      if (!target) return sec.scan();
+    }
+    return sec.startScan(kind, target);
+  });
+  handle(IPC.securityScanState, (a) => (vNone(a), sec.scan()), true);
+  handle(IPC.securityScanCancel, (a) => (vNone(a), sec.cancelScan()));
+  handle(IPC.securityDeep, (a) => sec.deep(a === true));
+  handle(IPC.securityOpen, async (a) => (await hooks.openSecurityPage(vSecurityPage(a)), true), true);
+
+  // ----- clean & optimize --------------------------------------------------------
+  const opt = hooks.optimizer;
+  handle(IPC.optimizeState, async (a) => {
+    vNone(a);
+    const s = opt.snapshot();
+    if (!s.startup.length && !s.drives.length) await opt.refreshStartup();
+    return opt.snapshot();
+  }, true);
+  handle(IPC.optimizeAnalyze, (a) => (vNone(a), opt.analyze()));
+  handle(IPC.optimizeClean, async (a) => {
+    const ids = vCleanIds(a);
+    const admin = opt.snapshot().categories.filter((c) => c.admin && ids.includes(c.id));
+    if (admin.length) requireAllow();
+    return opt.clean(ids);
+  });
+  handle(IPC.optimizeStartup, async (a) => {
+    const r = vStartupToggle(a);
+    requireAllow();
+    return opt.setStartup(r.id, r.enabled);
+  });
+  handle(IPC.systemUsage, (a) => (vNone(a), opt.usage()), true);
+
   handle(IPC.audioState, (a) => hooks.audio.snapshot(a === true));
   handle(IPC.audioQuick, (a) => (vNone(a), hooks.audio.quick()), true);
   handle(IPC.audioSetEnabled, async (a) => {

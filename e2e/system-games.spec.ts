@@ -4,7 +4,7 @@
  */
 import { type ElectronApplication, type Page, _electron as electron, expect, test } from '@playwright/test';
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -36,7 +36,7 @@ const lhmData = () => ({
 
 function env(): Record<string, string> {
   const { ELECTRON_RUN_AS_NODE: _d, ...base } = process.env;
-  return { ...base, DEISM_STUDIO_APO_CONFIG_DIR: path.join(tmp, 'apo'), DEISM_STUDIO_USER_DATA: path.join(tmp, 'profile'), DEISM_STUDIO_LHM_PORT: String(lhmPort) } as Record<string, string>;
+  return { ...base, DEISM_STUDIO_APO_CONFIG_DIR: path.join(tmp, 'apo'), DEISM_STUDIO_USER_DATA: path.join(tmp, 'profile'), DEISM_STUDIO_LHM_PORT: String(lhmPort), DEISM_STUDIO_CLEAN_ROOT: path.join(tmp, 'clean') } as Record<string, string>;
 }
 
 async function launch(): Promise<void> {
@@ -51,6 +51,7 @@ const shot = async (n: string) => {
   await page.screenshot({ path: path.join(ART, `${n}.png`) });
 };
 const nav = (n: string) => page.locator(`.nav-item[data-nav="${n}"]`);
+const firewallState = () => execFileSync('powershell.exe', ['-NoProfile', '-Command', '(Get-NetFirewallProfile | ForEach-Object { $_.Name + "=" + $_.Enabled }) -join ","'], { encoding: 'utf8' }).trim();
 const regValue = () => {
   try {
     return execFileSync('reg.exe', ['query', 'HKCU\\System\\GameConfigStore', '/v', 'GameDVR_Enabled'], { encoding: 'utf8' }).trim();
@@ -77,6 +78,19 @@ test.beforeAll(async () => {
   tmp = mkdtempSync(path.join(tmpdir(), 'deism-e2e3-'));
   mkdirSync(path.join(tmp, 'apo'), { recursive: true });
   writeFileSync(path.join(tmp, 'apo', 'config.txt'), 'Preamp: -6 dB\r\n');
+  // Cleanup fixture: old junk that may go, a fresh temp file and browser logins that must stay.
+  const junk = (rel: string, age = 3) => {
+    const f = path.join(tmp, 'clean', rel);
+    mkdirSync(path.dirname(f), { recursive: true });
+    writeFileSync(f, 'x'.repeat(4096));
+    const t = Date.now() / 1000 - age * 86400;
+    utimesSync(f, t, t);
+  };
+  junk('user-temp/0/old1.tmp');
+  junk('user-temp/0/old2.tmp');
+  junk('user-temp/0/fresh.tmp', 0);
+  junk('browser-cache/0/Default/Cache/Cache_Data/f_1');
+  junk('browser-cache/0/Default/Login Data');
 });
 test.afterAll(async () => {
   fakeGame?.kill();
@@ -101,6 +115,8 @@ test('access key, System page, game profile auto-switching, rounded window', asy
 
   // ---- First-run setup (scan + quick setup) -----------------------------
   await expect(page.locator('#onboard')).toBeVisible();
+  await page.locator('#onb-name').fill('Tester');
+  await expect(page.locator('#onb-title')).toHaveText('Welcome, Tester');
   await shot('24-onboarding-welcome');
   await page.locator('#onb-next').click(); // Get started
   await expect(page.locator('#onb-title')).toHaveText('Your headphones and mic');
@@ -153,6 +169,59 @@ test('access key, System page, game profile auto-switching, rounded window', asy
     await expect(page.locator(`#aud-mixer-strips .strip[data-endpoint="${id}"]`)).toBeVisible({ timeout: 5000 });
   }
   await shot('28-audio');
+
+  // ---- Home: welcome, widgets, customize ------------------------------------
+  await nav('dashboard').click();
+  await expect(page.locator('#home-name')).toHaveText('Tester');
+  await expect(page.locator('#home-time')).not.toHaveText('--:--');
+  await expect(page.locator('#w-health-ring .ring-num b')).toHaveText(/^\d+$/, { timeout: 60_000 });
+  await expect(page.locator('#w-usage-rows .usage-row')).toHaveCount(2, { timeout: 10_000 });
+  await page.locator('#home-customize').click();
+  await expect(page.locator('#widget-tray')).toBeVisible();
+  await page.locator('.widget[data-widget="notes"] [data-hide="notes"]').click();
+  await expect(page.locator('.widget[data-widget="notes"]')).toBeHidden();
+  await page.locator('#widget-add [data-add="fans"]').click();
+  await expect(page.locator('.widget[data-widget="fans"]')).toBeVisible();
+  await page.locator('#widget-done').click();
+  await expect(page.locator('#w-fans-badge')).toHaveText('2/2 spinning', { timeout: 10_000 });
+  await shot('31-home');
+
+  // ---- Optimize: analyze + clean inside the fixture folder ------------------
+  await nav('optimize').click();
+  await expect(page.locator('#opt-cats .clean-row').first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('#opt-clean-badge')).toContainText('selected', { timeout: 60_000 });
+  await shot('32-optimize');
+  await page.locator('#opt-clean-btn').click();
+  await page.locator('#dialog-ok').click();
+  await expect(page.locator('.toast', { hasText: 'Freed' })).toBeVisible({ timeout: 30_000 });
+  expect(existsSync(path.join(tmp, 'clean', 'user-temp/0/old1.tmp'))).toBe(false);
+  expect(existsSync(path.join(tmp, 'clean', 'browser-cache/0/Default/Cache/Cache_Data/f_1'))).toBe(false);
+  expect(existsSync(path.join(tmp, 'clean', 'user-temp/0/fresh.tmp'))).toBe(true);
+  expect(existsSync(path.join(tmp, 'clean', 'browser-cache/0/Default/Login Data'))).toBe(true);
+
+  // ---- Security: real read-only status, simulated changes and scans ---------
+  const fwBefore = firewallState();
+  await nav('security').click();
+  await expect(page.locator('#sec-tiles .sec-tile').first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('#sec-findings-badge')).not.toHaveText('Checking…', { timeout: 120_000 });
+  await page.locator('#sec-quick').click();
+  await expect(page.locator('#sec-scan-status')).toContainText('No threats found', { timeout: 15_000 });
+  // Protection switches need "Allow changes to this PC" (System page).
+  await expect(page.locator('#prot-firewall')).toBeDisabled();
+  await nav('system').click();
+  await page.locator('#set-allowSystemChanges').check();
+  await nav('security').click();
+  const fw = page.locator('#prot-firewall');
+  await expect(fw).toBeChecked({ timeout: 30_000 });
+  await fw.click();
+  await page.locator('#dialog-ok').click(); // confirm "Turn off"
+  await expect(page.locator('#prot-firewall')).not.toBeChecked({ timeout: 30_000 });
+  await expect(page.locator('#sec-prot-badge')).toBeVisible();
+  await expect(page.locator('.finding', { hasText: 'Firewall is off' })).toBeVisible({ timeout: 120_000 });
+  await shot('33-security');
+  await page.locator('.finding', { hasText: 'Firewall is off' }).locator('button').click();
+  await expect(page.locator('#prot-firewall')).toBeChecked({ timeout: 30_000 });
+  expect(firewallState()).toBe(fwBefore); // simulated: the real firewall never changed
 
   // ---- Gaming Boost (simulated in test mode) -------------------------------
   const dvrBefore = regValue();

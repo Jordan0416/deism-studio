@@ -65,6 +65,23 @@ const api = {
     network: (refresh: boolean) => call(IPC.systemNetwork, refresh),
     boost: (on: boolean) => call(IPC.systemBoost, on),
     latency: (host: string | null) => call(IPC.systemLatency, { host }),
+    usage: () => call(IPC.systemUsage),
+  },
+  security: {
+    state: () => call(IPC.securityState),
+    set: (id: string, on: boolean) => call(IPC.securitySet, { id, on }),
+    fix: (id: string) => call(IPC.securityFix, id),
+    scan: (kind: string) => call(IPC.securityScan, kind),
+    scanState: () => call(IPC.securityScanState),
+    cancelScan: () => call(IPC.securityScanCancel),
+    deep: (force: boolean) => call(IPC.securityDeep, force),
+    open: (page: string) => call(IPC.securityOpen, page),
+  },
+  optimize: {
+    state: () => call(IPC.optimizeState),
+    analyze: () => call(IPC.optimizeAnalyze),
+    clean: (ids: string[]) => call(IPC.optimizeClean, ids),
+    startup: (id: string, enabled: boolean) => call(IPC.optimizeStartup, { id, enabled }),
   },
   audio: {
     state: (rescan?: boolean) => call(IPC.audioState, rescan === true),

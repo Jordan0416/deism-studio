@@ -18,6 +18,7 @@
       <div class="intro-word"><span class="w1">DEISM</span><span class="w2">STUDIO</span></div>
       <div class="intro-meta"><span>sound</span><i></i><span>games</span><i></i><span>system</span></div>
     </div>
+    <div class="welcome" id="welcome" hidden aria-live="polite"><span class="welcome-greet" id="welcome-greet"></span><strong id="welcome-text"></strong></div>
     <header class="titlebar">
       <div class="titlebar-brand">
         <svg class="brand-mark sm" viewBox="0 0 32 32" aria-hidden="true">
@@ -56,6 +57,10 @@
           <input id="lock-input" type="text" spellcheck="false" autocomplete="off" placeholder="DS-XXXXX-XXXXX-XXXXX-XXXXX" aria-label="Access key" maxlength="40" />
         </label>
         <div class="key-progress" aria-hidden="true"><span id="lock-progress"></span></div>
+        <label class="key-field name-field" id="lock-name-row">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4" /><path d="M4.5 20a7.5 7.5 0 0 1 15 0" /></svg>
+          <input id="lock-name" type="text" spellcheck="false" autocomplete="off" placeholder="Your name (optional)" aria-label="Your name" maxlength="24" />
+        </label>
         <button type="submit" class="btn primary wide" id="lock-submit"><span>Unlock</span></button>
         <p class="lock-error" id="lock-error" role="alert"></p>
         <p class="muted small lock-foot">No key? Ask the person who sent you Deism Studio.</p>
@@ -77,7 +82,7 @@
         <nav class="nav">
           <button class="nav-item" data-nav="dashboard" type="button">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13h7V4H4zm9 7h7V11h-7zM4 20h7v-5H4zm9-11h7V4h-7z" /></svg>
-            <span>Dashboard</span>
+            <span>Home</span>
           </button>
           <button class="nav-item" data-nav="equalizer" type="button">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v6M6 14v6M12 4v2M12 10v10M18 4v10M18 18v2M3.5 12h5M9.5 8h5M15.5 16h5" /></svg>
@@ -94,6 +99,14 @@
           <button class="nav-item" data-nav="games" type="button">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8h10a5 5 0 0 1 4.8 6.4l-.6 2A3 3 0 0 1 16 17.6L14.6 16H9.4L8 17.6a3 3 0 0 1-5.2-1.2l-.6-2A5 5 0 0 1 7 8zM7.5 11v3M6 12.5h3M15.5 12h.01M17.5 13.5h.01" /></svg>
             <span>Games</span>
+          </button>
+          <button class="nav-item" data-nav="optimize" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12z" /></svg>
+            <span>Optimize</span>
+          </button>
+          <button class="nav-item" data-nav="security" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5.5c0 4.6 3 8 7 9.5 4-1.5 7-4.9 7-9.5V6z" /><path d="m9 12 2.2 2.2L15.5 10" /></svg>
+            <span>Security</span>
           </button>
           <button class="nav-item" data-nav="system" type="button">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" /><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4" /></svg>
@@ -122,28 +135,68 @@
 
         <!-- Dashboard -->
         <section class="page" data-page="dashboard" aria-labelledby="h-dashboard">
-          <header class="page-head">
-            <p class="eyebrow">Overview</p>
-            <h1 id="h-dashboard">Dashboard</h1>
-            <p class="lede">Connection state and the sound settings Deism Studio would write.</p>
-          </header>
-          <article class="card boost-card mini">
-            <div class="boost-main">
-              <div><h2 class="boost-title">Gaming Boost</h2><p class="muted small" id="dash-boost-text">Every recommended gaming setting, one switch.</p></div>
-              <label class="big-switch"><input type="checkbox" role="switch" id="dash-boost" aria-label="Gaming Boost" /><span class="track"><span class="knob"></span></span></label>
+          <header class="home-hero">
+            <div class="hero-text">
+              <p class="eyebrow" id="home-greet">Welcome</p>
+              <h1 id="h-dashboard"><span class="hero-hello">Welcome</span><span class="hero-name" id="home-name"></span></h1>
+              <p class="hero-sub" id="home-sub">Your studio is ready.</p>
+              <button type="button" class="btn small" id="home-name-add" hidden>Add your name</button>
             </div>
-          </article>          <div class="grid-2">
-            <article class="card" aria-labelledby="h-conn">
-              <div class="card-head">
-                <h2 id="h-conn">Equalizer APO</h2>
-                <span class="badge" id="dash-badge">…</span>
+            <div class="hero-clock" aria-label="Current time"><span id="home-time">--:--</span><span id="home-date"></span></div>
+            <form class="home-search" id="home-search-form" role="search">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4 4" /></svg>
+              <input type="text" id="home-search" placeholder="Search the web or type an address" spellcheck="false" autocomplete="off" aria-label="Search the web or type an address" maxlength="2000" />
+              <span class="home-search-engine" id="home-engine"></span>
+            </form>
+            <div class="home-tools">
+              <button type="button" class="btn" id="home-customize" aria-pressed="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8M14 4v6M8 14v6" /></svg>
+                <span>Customize</span>
+              </button>
+            </div>
+          </header>
+
+          <div class="widget-tray" id="widget-tray" hidden>
+            <div>
+              <strong>Customize your home</strong>
+              <p class="muted small">Drag widgets to reorder, or use the arrows. Hidden widgets are listed here; click one to add it back.</p>
+            </div>
+            <div class="tray-add" id="widget-add"></div>
+            <label class="switch-row"><span>24-hour clock</span><input type="checkbox" role="switch" class="switch" id="home-clock24" /></label>
+            <button type="button" class="btn small" id="widget-reset">Reset layout</button>
+            <button type="button" class="btn primary small" id="widget-done">Done</button>
+          </div>
+
+          <div class="widgets" id="home-widgets">
+            <article class="card widget" data-widget="health" aria-labelledby="w-health">
+              <div class="card-head"><h2 id="w-health">PC health</h2><span class="badge" id="w-health-badge">Checking…</span></div>
+              <div class="health-body">
+                <div class="score-ring sm" id="w-health-ring"></div>
+                <ul class="mini-issues" id="w-health-issues"></ul>
               </div>
-              <p class="muted" id="dash-conn-text"></p>
-              <ul class="problems" id="dash-problems"></ul>
-              <dl class="kv" id="dash-paths"></dl>
-              <div class="actions" id="dash-actions"></div>
+              <div class="actions"><button type="button" class="btn primary small" data-nav="optimize">Optimize</button><button type="button" class="btn small" data-nav="security">Security</button></div>
             </article>
-            <article class="card" aria-labelledby="h-sound">
+
+            <article class="card widget" data-widget="usage" aria-labelledby="w-usage">
+              <div class="card-head"><h2 id="w-usage">Live usage</h2><span class="badge" id="w-usage-badge"></span></div>
+              <div class="usage-rows" id="w-usage-rows"></div>
+              <svg class="spark" id="w-usage-spark" viewBox="0 0 120 32" preserveAspectRatio="none" aria-hidden="true"><polyline class="cpu" points="" /><polyline class="ram" points="" /></svg>
+            </article>
+
+            <article class="card boost-card mini widget" data-widget="boost">
+              <div class="boost-main">
+                <div><h2 class="boost-title">Gaming Boost</h2><p class="muted small" id="dash-boost-text">Every recommended gaming setting, one switch.</p></div>
+                <label class="big-switch"><input type="checkbox" role="switch" id="dash-boost" aria-label="Gaming Boost" /><span class="track"><span class="knob"></span></span></label>
+              </div>
+            </article>
+
+            <article class="card widget" data-widget="security" aria-labelledby="w-security">
+              <div class="card-head"><h2 id="w-security">Protection</h2><span class="badge" id="w-security-badge">Checking…</span></div>
+              <ul class="mini-status" id="w-security-list"></ul>
+              <div class="actions"><button type="button" class="btn small" id="w-security-scan">Quick scan</button><button type="button" class="btn small" data-nav="security">Open Security</button></div>
+            </article>
+
+            <article class="card widget" data-widget="sound" aria-labelledby="h-sound">
               <div class="card-head">
                 <h2 id="h-sound">Current sound</h2>
                 <span class="badge" id="dash-preset-badge"></span>
@@ -155,34 +208,179 @@
                 <button type="button" class="btn" data-nav="presets">Browse presets</button>
               </div>
             </article>
+
+            <article class="card widget" data-widget="storage" aria-labelledby="w-storage">
+              <div class="card-head"><h2 id="w-storage">Storage</h2><span class="badge" id="w-storage-badge"></span></div>
+              <div class="drive-list" id="w-storage-list"></div>
+            </article>
+
+            <article class="card widget" data-widget="links" aria-labelledby="w-links">
+              <div class="card-head"><h2 id="w-links">Quick links</h2></div>
+              <div class="link-grid" id="w-links-list"></div>
+            </article>
+
+            <article class="card widget" data-widget="notes" aria-labelledby="w-notes">
+              <div class="card-head"><h2 id="w-notes">Notes</h2><span class="badge" id="w-notes-badge"></span></div>
+              <textarea id="w-notes-text" class="notes" rows="5" maxlength="5000" placeholder="Jot something down. It's saved on this PC." aria-label="Notes"></textarea>
+            </article>
+
+            <article class="card widget" data-widget="apo" aria-labelledby="h-conn">
+              <div class="card-head">
+                <h2 id="h-conn">Equalizer APO</h2>
+                <span class="badge" id="dash-badge">…</span>
+              </div>
+              <p class="muted" id="dash-conn-text"></p>
+              <ul class="problems" id="dash-problems"></ul>
+              <dl class="kv" id="dash-paths"></dl>
+              <div class="actions" id="dash-actions"></div>
+            </article>
+
+            <article class="card widget" data-widget="fans" aria-labelledby="w-fans">
+              <div class="card-head"><h2 id="w-fans">Fans</h2><span class="badge" id="w-fans-badge"></span></div>
+              <div id="w-fans-body" class="mini-fans"></div>
+            </article>
+
+            <article class="card widget" data-widget="network" aria-labelledby="w-network">
+              <div class="card-head"><h2 id="w-network">Network</h2><span class="badge" id="w-network-badge"></span></div>
+              <div id="w-network-body"></div>
+              <div class="actions"><button type="button" class="btn small" id="w-network-test">Test latency</button></div>
+            </article>
+
+            <article class="card widget" data-widget="game" aria-labelledby="w-game">
+              <div class="card-head"><h2 id="w-game">Game profile</h2><span class="badge" id="w-game-badge"></span></div>
+              <div id="w-game-body"></div>
+              <div class="actions"><button type="button" class="btn small" data-nav="games">Game profiles</button></div>
+            </article>
+
+            <article class="card widget wide" data-widget="check" aria-labelledby="h-check">
+              <div class="card-head">
+                <h2 id="h-check">Processing check</h2>
+                <span class="badge" id="check-badge">Not measured</span>
+              </div>
+              <div>
+                <h3 class="subhead">Playback devices with Equalizer APO</h3>
+                <p class="muted small">Read from the Windows audio registry entries that Equalizer APO's Configurator writes. Changes in the Configurator take effect after a restart.</p>
+                <ul class="device-list" id="check-devices"></ul>
+              </div>
+              <div class="measure-row">
+                <label class="field-inline">
+                  <span>Measure as</span>
+                  <select id="check-device" aria-label="Device to evaluate the configuration for"></select>
+                </label>
+                <button type="button" class="btn primary" id="btn-measure">Measure through Equalizer APO</button>
+              </div>
+              <p class="muted small">Runs Equalizer APO's own Benchmark.exe offline on a test impulse using its current configuration, then measures the result. Nothing is played, recorded or changed. Measure once with Bypass on and once with it off: the difference is exactly what Deism Studio adds.</p>
+              <div id="check-result" class="check-result"></div>
+            </article>
+
+            <article class="card note widget" data-widget="info" aria-labelledby="h-honest">
+              <h2 id="h-honest">What this app can and cannot see</h2>
+              <ul>
+                <li>Deism Studio writes Equalizer APO configuration text. It does not capture, meter or analyse live audio, so there are no level meters.</li>
+                <li>Which playback devices Equalizer APO processes is chosen in Equalizer APO's own Configurator. Deism Studio reads that registration above, but cannot tell which device Windows is currently playing through.</li>
+                <li>"Connected" means config.txt includes Deism Studio's file and that file is intact on disk, checked again every time this window gains focus.</li>
+              </ul>
+            </article>
           </div>
-          <article class="card" aria-labelledby="h-check">
-            <div class="card-head">
-              <h2 id="h-check">Processing check</h2>
-              <span class="badge" id="check-badge">Not measured</span>
+        </section>
+
+        <!-- Optimize -->
+        <section class="page" data-page="optimize" aria-labelledby="h-optimize">
+          <header class="page-head row">
+            <div>
+              <p class="eyebrow">Clean &amp; speed up</p>
+              <h1 id="h-optimize">Optimize</h1>
+              <p class="lede">Find junk, clean it safely, and choose what starts with Windows. Cookies, passwords and your own files are never touched.</p>
+            </div>
+            <div class="toolbar"><button type="button" class="btn" id="opt-analyze">Analyze again</button></div>
+          </header>
+          <article class="card opt-hero" aria-labelledby="opt-overview">
+            <div class="score-ring" id="opt-ring"></div>
+            <div class="opt-hero-text">
+              <h2 id="opt-overview">PC health</h2>
+              <p class="muted" id="opt-summary">Analyzing…</p>
+              <ul class="mini-issues" id="opt-issues"></ul>
+            </div>
+            <div class="opt-cta">
+              <button type="button" class="btn primary big" id="opt-go">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12z" /></svg>
+                <span>Optimize my PC</span>
+              </button>
+              <label class="check-row"><input type="checkbox" id="opt-include-boost" /><span>Also turn on Gaming Boost</span></label>
+              <label class="check-row"><input type="checkbox" id="opt-include-deep" checked /><span>Run a security check</span></label>
+            </div>
+          </article>
+          <article class="card" aria-labelledby="opt-clean">
+            <div class="card-head"><h2 id="opt-clean">Junk files</h2><span class="badge" id="opt-clean-badge"></span></div>
+            <div class="clean-list" id="opt-cats"></div>
+            <div class="actions"><button type="button" class="btn primary" id="opt-clean-btn">Clean selected</button><span class="muted small" id="opt-clean-note"></span></div>
+          </article>
+          <div class="grid-2">
+            <article class="card" aria-labelledby="opt-startup">
+              <div class="card-head"><h2 id="opt-startup">Startup apps</h2><span class="badge" id="opt-startup-badge"></span></div>
+              <p class="muted small">Fewer apps starting with Windows means a faster sign-in and more free memory for games. Switching one off doesn't uninstall it.</p>
+              <div class="startup-list" id="opt-startup-list"></div>
+            </article>
+            <article class="card" aria-labelledby="opt-storage">
+              <div class="card-head"><h2 id="opt-storage">Storage</h2></div>
+              <div class="drive-list" id="opt-drives"></div>
+            </article>
+          </div>
+        </section>
+
+        <!-- Security -->
+        <section class="page" data-page="security" aria-labelledby="h-security">
+          <header class="page-head row">
+            <div>
+              <p class="eyebrow">Protect</p>
+              <h1 id="h-security">Security</h1>
+              <p class="lede">Your PC's protection at a glance, real Microsoft Defender scans, a deeper check for things antivirus misses, and one-click fixes.</p>
+            </div>
+            <div class="toolbar"><button type="button" class="btn" id="sec-refresh">Refresh</button></div>
+          </header>
+          <article class="card sec-hero" id="sec-hero" aria-labelledby="sec-title">
+            <div class="shield" id="sec-shield" aria-hidden="true">
+              <svg viewBox="0 0 48 48"><path class="shield-body" d="M24 4 7 10v12c0 11 7.3 18.6 17 22 9.7-3.4 17-11 17-22V10z" /><path class="shield-mark" d="m16 24 6 6 11-12" /></svg>
             </div>
             <div>
-              <h3 class="subhead">Playback devices with Equalizer APO</h3>
-              <p class="muted small">Read from the Windows audio registry entries that Equalizer APO's Configurator writes. Changes in the Configurator take effect after a restart.</p>
-              <ul class="device-list" id="check-devices"></ul>
+              <h2 id="sec-title">Checking your protection…</h2>
+              <p class="muted" id="sec-summary"></p>
+              <div class="sec-drift" id="sec-drift" hidden></div>
             </div>
-            <div class="measure-row">
-              <label class="field-inline">
-                <span>Measure as</span>
-                <select id="check-device" aria-label="Device to evaluate the configuration for"></select>
-              </label>
-              <button type="button" class="btn primary" id="btn-measure">Measure through Equalizer APO</button>
-            </div>
-            <p class="muted small">Runs Equalizer APO's own Benchmark.exe offline on a test impulse using its current configuration, then measures the result. Nothing is played, recorded or changed. Measure once with Bypass on and once with it off: the difference is exactly what Deism Studio adds.</p>
-            <div id="check-result" class="check-result"></div>
           </article>
-          <article class="card note" aria-labelledby="h-honest">
-            <h2 id="h-honest">What this app can and cannot see</h2>
-            <ul>
-              <li>Deism Studio writes Equalizer APO configuration text. It does not capture, meter or analyse live audio, so there are no level meters.</li>
-              <li>Which playback devices Equalizer APO processes is chosen in Equalizer APO's own Configurator. Deism Studio reads that registration above, but cannot tell which device Windows is currently playing through.</li>
-              <li>"Connected" means config.txt includes Deism Studio's file and that file is intact on disk, checked again every time this window gains focus.</li>
-            </ul>
+          <div class="sec-tiles" id="sec-tiles"></div>
+          <article class="card" aria-labelledby="sec-scans">
+            <div class="card-head"><h2 id="sec-scans">Scans</h2><span class="badge" id="sec-scan-badge"></span></div>
+            <div class="scan-grid">
+              <button type="button" class="scan-opt" id="sec-quick"><strong>Quick scan</strong><span>Places malware usually hides. A few minutes.</span></button>
+              <button type="button" class="scan-opt" id="sec-full"><strong>Full scan</strong><span>Every file on every drive. Can take an hour or more.</span></button>
+              <button type="button" class="scan-opt" id="sec-custom"><strong>Scan a folder</strong><span>Pick a folder, e.g. Downloads.</span></button>
+              <button type="button" class="scan-opt" id="sec-deep"><strong>Deep check</strong><span>Running programs, startup entries, hosts file, proxy and settings.</span></button>
+            </div>
+            <div class="scan-status" id="sec-scan-status" hidden></div>
+            <div class="actions"><button type="button" class="btn small" id="sec-update">Update virus definitions</button><button type="button" class="btn small" id="sec-open-defender">Open Windows Security</button></div>
+          </article>
+          <article class="card" aria-labelledby="sec-findings">
+            <div class="card-head"><h2 id="sec-findings">Findings</h2><span class="badge" id="sec-findings-badge">Not checked</span></div>
+            <ul class="finding-list" id="sec-findings-list"></ul>
+          </article>
+          <article class="card" aria-labelledby="sec-threats">
+            <div class="card-head"><h2 id="sec-threats">Threat history</h2><span class="badge" id="sec-threats-badge"></span></div>
+            <div id="sec-threats-list"></div>
+          </article>
+          <article class="card" aria-labelledby="sec-protection">
+            <div class="card-head"><h2 id="sec-protection">Protection settings</h2><span class="badge warn" id="sec-prot-badge" hidden>Reduced</span></div>
+            <p class="muted small">Turning these off can make games or tools easier to run, but leaves this PC less protected. Each change shows the Windows administrator prompt, unless admin prompts are switched off below. Everything can be switched back here.</p>
+            <div class="prot-list" id="sec-prot-list"></div>
+            <label class="setting">
+              <input type="checkbox" role="switch" class="switch" id="set-keepSecurityChoices" />
+              <span><strong>Keep my choices</strong><span class="muted">If Windows turns a setting back on, put it back the way you chose when Deism Studio starts. This happens silently only when admin prompts are off; otherwise you get a button here.</span></span>
+            </label>
+            <label class="setting">
+              <input type="checkbox" role="switch" class="switch" id="set-skipSecurityConfirm" />
+              <span><strong>Don't ask me to confirm</strong><span class="muted">Skip Deism Studio's own "are you sure?" before changing a protection setting.</span></span>
+            </label>
+            <p class="muted small" id="sec-tamper-note"></p>
           </article>
         </section>
 
@@ -477,6 +675,10 @@
             </article>
             <article class="card">
               <h2 id="sec-appearance">Appearance</h2>
+              <div class="setting-block">
+                <strong>Your name</strong>
+                <form class="name-row" id="set-name-form"><input type="text" id="set-userName" maxlength="24" placeholder="Shown on your home screen" aria-label="Your name" autocomplete="off" spellcheck="false" /><button type="submit" class="btn small">Save</button></form>
+              </div>
               <div class="setting-block">
                 <strong>Accent</strong>
                 <div class="accent-picker" role="radiogroup" aria-label="Accent colour" id="set-accent"></div>

@@ -37,12 +37,28 @@ export interface Settings {
   preferredOutput: string | null;
   /** Microphone chosen in setup (Core Audio endpoint id). */
   preferredInput: string | null;
+  /** Name shown on the home screen ("Welcome, <name>"). */
+  userName: string;
+  /** Home-screen widgets, in order. Unknown ids are dropped on load. */
+  dashWidgets: WidgetId[];
+  /** 24-hour clock on the home screen. */
+  clock24: boolean;
+  /** Notes widget text. */
+  notes: string;
+  /** Skip the confirmation before changing a Windows security setting. */
+  skipSecurityConfirm: boolean;
+  /** Re-apply the user's security choices (e.g. real-time protection off) when the app starts. */
+  keepSecurityChoices: boolean;
 }
+
+export const WIDGETS = ['health', 'usage', 'boost', 'sound', 'apo', 'storage', 'links', 'notes', 'security', 'fans', 'network', 'game', 'check', 'info'] as const;
+export type WidgetId = (typeof WIDGETS)[number];
+export const DEFAULT_WIDGETS: readonly WidgetId[] = ['health', 'usage', 'boost', 'security', 'sound', 'storage', 'links', 'notes', 'apo'];
 
 export type BackgroundStyle = 'topo' | 'dots' | 'ridges' | 'grain' | 'static';
 export const BACKGROUNDS: readonly BackgroundStyle[] = ['topo', 'dots', 'ridges', 'grain', 'static'];
 
-export const BOOLEAN_SETTINGS = ['autoHeadroom', 'liveApply', 'curveIncludesPreamp', 'globalHotkeys', 'closeToTray', 'allowSystemChanges', 'autoProfiles', 'introAnimation', 'onboarded', 'gamingBoost'] as const;
+export const BOOLEAN_SETTINGS = ['autoHeadroom', 'liveApply', 'curveIncludesPreamp', 'globalHotkeys', 'closeToTray', 'allowSystemChanges', 'autoProfiles', 'introAnimation', 'onboarded', 'gamingBoost', 'clock24', 'skipSecurityConfirm', 'keepSecurityChoices'] as const;
 
 export const DEFAULT_SETTINGS: Settings = Object.freeze({
   autoHeadroom: true,
@@ -61,6 +77,12 @@ export const DEFAULT_SETTINGS: Settings = Object.freeze({
   gamingBoost: false,
   preferredOutput: null,
   preferredInput: null,
+  userName: '',
+  dashWidgets: [...DEFAULT_WIDGETS],
+  clock24: false,
+  notes: '',
+  skipSecurityConfirm: false,
+  keepSecurityChoices: false,
 });
 
 export interface UpdateStatus {
@@ -404,3 +426,118 @@ export interface ErrorInfo {
 export type IpcResult<T> = { ok: true; data: T } | { ok: false; error: ErrorInfo };
 
 export type FolderKind = 'data' | 'backups' | 'apoConfig';
+
+// ------------------------------------------------------------- security ---
+
+export type ProtectionId = 'realtime' | 'firewall' | 'smartscreen' | 'uac';
+
+export interface SecuritySnapshot {
+  dryRun: boolean;
+  checkedAt: string;
+  error: string | null;
+  defender: {
+    available: boolean;
+    realtime: boolean | null;
+    tamperProtected: boolean | null;
+    signatureUpdated: string | null;
+    signatureAgeDays: number | null;
+    quickScanAgeDays: number | null;
+    fullScanAgeDays: number | null;
+    /** Third-party antivirus registered with Windows Security Center, if any. */
+    otherAv: string[];
+  };
+  firewall: { domain: boolean | null; private: boolean | null; public: boolean | null };
+  /** 'default' = asks before admin changes, 'never' = elevates without asking, 'off' = UAC disabled entirely. */
+  uac: 'default' | 'always' | 'never' | 'off' | 'custom' | null;
+  smartscreen: boolean | null;
+  secureBoot: boolean | null;
+  rdp: boolean | null;
+  smb1: boolean | null;
+  lastUpdate: { id: string; date: string | null; ageDays: number | null } | null;
+  threats: { name: string; severity: string; detected: string | null; status: string; path: string | null }[];
+  /** What the user chose in Deism Studio (re-applied at start when "keep my choices" is on). */
+  choices: Partial<Record<ProtectionId, boolean>>;
+}
+
+export interface ScanState {
+  kind: 'quick' | 'full' | 'custom' | 'deep' | null;
+  running: boolean;
+  startedAt: string | null;
+  finishedAt: string | null;
+  target: string | null;
+  result: string | null;
+  ok: boolean | null;
+  threatsFound: number | null;
+}
+
+export interface DeepFinding {
+  id: string;
+  severity: 'high' | 'medium' | 'low' | 'info';
+  title: string;
+  detail: string;
+  /** Something Deism Studio can fix for you. */
+  fix: FixId | null;
+}
+
+export type FixId = 'firewall-on' | 'realtime-on' | 'rdp-off' | 'smb1-off' | 'uac-default' | 'smartscreen-on' | 'update-signatures' | 'proxy-off' | 'remove-threats';
+
+export interface DeepCheck {
+  checkedAt: string;
+  findings: DeepFinding[];
+  processesChecked: number;
+  startupChecked: number;
+}
+
+// ------------------------------------------------------------- optimize ---
+
+export interface CleanCategory {
+  id: string;
+  title: string;
+  detail: string;
+  /** Needs the Windows administrator prompt. */
+  admin: boolean;
+  /** Ticked by default and included in one-click Optimize. */
+  safe: boolean;
+  bytes: number | null;
+  files: number | null;
+}
+
+export interface CleanResult {
+  dryRun: boolean;
+  freedBytes: number;
+  removedFiles: number;
+  skippedFiles: number;
+  perCategory: { id: string; freedBytes: number; removedFiles: number; skippedFiles: number }[];
+}
+
+export interface StartupItem {
+  id: string;
+  name: string;
+  command: string;
+  location: 'user-run' | 'user-folder' | 'machine-run' | 'machine-folder';
+  enabled: boolean;
+  /** Only per-user entries can be switched without an administrator prompt. */
+  canToggle: boolean;
+}
+
+export interface OptimizeSnapshot {
+  dryRun: boolean;
+  categories: CleanCategory[];
+  analyzedAt: string | null;
+  startup: StartupItem[];
+  drives: { letter: string; label: string; sizeBytes: number; freeBytes: number }[];
+  lastClean: (CleanResult & { at: string }) | null;
+}
+
+export interface UsageSample {
+  cpu: number;
+  ramUsedBytes: number;
+  ramTotalBytes: number;
+  uptimeSec: number;
+}
+export interface SecurityView {
+  status: SecuritySnapshot;
+  /** Settings Windows turned back since the user chose otherwise. */
+  drift: ProtectionId[];
+  scan: ScanState;
+}

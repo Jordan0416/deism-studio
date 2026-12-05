@@ -5,7 +5,7 @@
 import { ValidationError, parseCurve, type EqCurve } from './eq';
 import { isPresetId, isUserPresetId, sanitizePresetName } from './presets';
 import { MAX_URL_INPUT, SEARCH_ENGINES, type SearchEngine } from './browser-url';
-import { ACCENTS, type Accent, BACKGROUNDS, type BackgroundStyle, BOOLEAN_SETTINGS, type FolderKind, type Settings, type TweakId } from './types';
+import { ACCENTS, type Accent, BACKGROUNDS, type BackgroundStyle, BOOLEAN_SETTINGS, type FixId, type FolderKind, type ProtectionId, type Settings, type TweakId, WIDGETS, type WidgetId } from './types';
 
 export const IPC = {
   getState: 'ds:get-state',
@@ -74,6 +74,19 @@ export const IPC = {
   fansState: 'ds:fans-state',
   fansSet: 'ds:fans-set',
   fansPreset: 'ds:fans-preset',
+  securityState: 'ds:security-state',
+  securitySet: 'ds:security-set',
+  securityFix: 'ds:security-fix',
+  securityScan: 'ds:security-scan',
+  securityScanState: 'ds:security-scan-state',
+  securityScanCancel: 'ds:security-scan-cancel',
+  securityDeep: 'ds:security-deep',
+  securityOpen: 'ds:security-open',
+  optimizeState: 'ds:optimize-state',
+  optimizeAnalyze: 'ds:optimize-analyze',
+  optimizeClean: 'ds:optimize-clean',
+  optimizeStartup: 'ds:optimize-startup',
+  systemUsage: 'ds:system-usage',
   systemNetwork: 'ds:system-network',
   systemLatency: 'ds:system-latency',
   // games
@@ -143,10 +156,42 @@ export function vExportPresets(v: unknown): { ids: string[] } {
   return { ids: o.ids.map(vPresetId) };
 }
 
+/** Ranges as [from, to] code points, built at runtime so the source stays plain ASCII. */
+const rangeClass = (ranges: [number, number][]) => new RegExp(`[${ranges.map(([a, b]) => `\\u${a.toString(16).padStart(4, '0')}-\\u${b.toString(16).padStart(4, '0')}`).join('')}]`, 'g');
+// Control characters, zero-width and bidirectional overrides, line/paragraph separators.
+const NAME_STRIP = rangeClass([[0x0, 0x1f], [0x7f, 0x9f], [0x200b, 0x200f], [0x2028, 0x202e], [0x2066, 0x2069], [0xfeff, 0xfeff]]);
+const NOTES_STRIP = rangeClass([[0x0, 0x8], [0xb, 0xc], [0xe, 0x1f], [0x7f, 0x7f], [0x202a, 0x202e], [0x2066, 0x2069]]);
+
+/** Display name: trimmed, no control characters, at most 24 characters. */
+export function cleanName(v: string): string {
+  return [...v.replace(NAME_STRIP, '').replace(/\s+/g, ' ').trim()].slice(0, 24).join('');
+}
+
+export function cleanNotes(v: string): string {
+  return v.replace(NOTES_STRIP, '').slice(0, 5000);
+}
+export function cleanWidgets(v: unknown[]): WidgetId[] {
+  const out: WidgetId[] = [];
+  for (const w of v) if (WIDGETS.includes(w as WidgetId) && !out.includes(w as WidgetId)) out.push(w as WidgetId);
+  return out;
+}
+
 export function vSettingsPatch(v: unknown): Partial<Settings> {
   const o = obj(v, 'settings');
-  onlyKeys(o, [...BOOLEAN_SETTINGS, 'accent', 'searchEngine', 'background', 'motion', 'preferredOutput', 'preferredInput'], 'settings');
+  onlyKeys(o, [...BOOLEAN_SETTINGS, 'accent', 'searchEngine', 'background', 'motion', 'preferredOutput', 'preferredInput', 'userName', 'dashWidgets', 'notes'], 'settings');
   const out: Partial<Settings> = {};
+  if ('userName' in o) {
+    if (typeof o.userName !== 'string' || o.userName.length > 200) throw new ValidationError('Name must be text');
+    out.userName = cleanName(o.userName);
+  }
+  if ('notes' in o) {
+    if (typeof o.notes !== 'string' || o.notes.length > 20_000) throw new ValidationError('Notes are too long');
+    out.notes = cleanNotes(o.notes);
+  }
+  if ('dashWidgets' in o) {
+    if (!Array.isArray(o.dashWidgets) || o.dashWidgets.length > 40) throw new ValidationError('Unknown widgets');
+    out.dashWidgets = cleanWidgets(o.dashWidgets);
+  }
   for (const k of ['preferredOutput', 'preferredInput'] as const) {
     if (!(k in o)) continue;
     if (o[k] !== null && !isEndpointIdShared(o[k])) throw new ValidationError('Unknown audio device');
@@ -193,7 +238,7 @@ export function vHexColor(v: unknown): string {
 }
 
 /** Windows Settings pages / web pages the renderer may ask main to open, plus detected vendor apps ("vendor:<id>"). */
-export const OPEN_TARGETS = ['ms-settings:display-advanced', 'ms-settings:display-advancedgraphics', 'ms-settings:gaming-gamemode', 'ms-settings:sound', 'openrgb-site', 'equalizerapo-site', 'lhm-site'] as const;
+export const OPEN_TARGETS = ['ms-settings:display-advanced', 'ms-settings:display-advancedgraphics', 'ms-settings:gaming-gamemode', 'ms-settings:sound', 'openrgb-site', 'equalizerapo-site', 'lhm-site', 'taskmgr'] as const;
 export type OpenTarget = (typeof OPEN_TARGETS)[number] | `vendor:${string}` | `mixer:${string}`;
 
 export function vOpenTarget(v: unknown): OpenTarget {
@@ -331,4 +376,48 @@ export function vMeasure(v: unknown): { deviceGuid: string | null } {
 export function vFolder(v: unknown): FolderKind {
   if (v === 'data' || v === 'backups' || v === 'apoConfig') return v;
   throw new ValidationError('Unknown folder');
+}
+
+export const PROTECTIONS: readonly ProtectionId[] = ['realtime', 'firewall', 'smartscreen', 'uac'];
+export const FIXES: readonly FixId[] = ['firewall-on', 'realtime-on', 'rdp-off', 'smb1-off', 'uac-default', 'smartscreen-on', 'update-signatures', 'proxy-off', 'remove-threats'];
+
+export function vProtectionSet(v: unknown): { id: ProtectionId; on: boolean } {
+  const o = obj(v, 'request');
+  onlyKeys(o, ['id', 'on'], 'protection');
+  if (!PROTECTIONS.includes(o.id as ProtectionId)) throw new ValidationError('Unknown security setting');
+  return { id: o.id as ProtectionId, on: vBool(o.on, 'on') };
+}
+
+export function vFix(v: unknown): FixId {
+  if (!FIXES.includes(v as FixId)) throw new ValidationError('Unknown fix');
+  return v as FixId;
+}
+
+export function vScanKind(v: unknown): 'quick' | 'full' | 'custom' {
+  if (v === 'quick' || v === 'full' || v === 'custom') return v;
+  throw new ValidationError('Unknown scan type');
+}
+
+/** Cleanup categories are fixed ids; the renderer never sends paths. */
+export function vCleanIds(v: unknown): string[] {
+  if (!Array.isArray(v) || v.length === 0 || v.length > 40) throw new ValidationError('Choose what to clean');
+  const out: string[] = [];
+  for (const id of v) {
+    if (typeof id !== 'string' || !/^[a-z0-9-]{1,40}$/.test(id)) throw new ValidationError('Unknown cleanup category');
+    if (!out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
+export function vStartupToggle(v: unknown): { id: string; enabled: boolean } {
+  const o = obj(v, 'request');
+  onlyKeys(o, ['id', 'enabled'], 'startup');
+  if (typeof o.id !== 'string' || !/^[a-z-]{4,20}:[0-9a-f]{16}$/.test(o.id)) throw new ValidationError('Unknown startup item');
+  return { id: o.id, enabled: vBool(o.enabled, 'enabled') };
+}
+
+export const SECURITY_PAGES = ['threats', 'virus', 'firewall', 'apps', 'update'] as const;
+export function vSecurityPage(v: unknown): (typeof SECURITY_PAGES)[number] {
+  if (SECURITY_PAGES.includes(v as (typeof SECURITY_PAGES)[number])) return v as (typeof SECURITY_PAGES)[number];
+  throw new ValidationError('Unknown page');
 }

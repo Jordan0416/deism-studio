@@ -10,6 +10,7 @@ import { MAX_USER_PRESETS, type Preset, isPresetId, parseStoredPreset } from '..
 import { SEARCH_ENGINES, type SearchEngine } from '../shared/browser-url';
 import { parseGameProfile } from '../shared/system';
 import { ACCENTS, type Accent, BACKGROUNDS, type BackgroundStyle, BOOLEAN_SETTINGS, DEFAULT_SETTINGS, type GameProfile, type Notice, type Settings } from '../shared/types';
+import { cleanName, cleanNotes, cleanWidgets } from '../shared/ipc';
 import { type FsLike, atomicWrite, nodeFs, readOptional } from './apo/fsops';
 
 export interface PersistedData {
@@ -29,7 +30,7 @@ export function defaultData(): PersistedData {
     bypass: false,
     activePresetId: 'builtin:flat',
     userPresets: [],
-    settings: { ...DEFAULT_SETTINGS },
+    settings: { ...DEFAULT_SETTINGS, dashWidgets: [...DEFAULT_SETTINGS.dashWidgets] },
     gameProfiles: [],
   };
 }
@@ -79,6 +80,9 @@ export function sanitizeData(raw: unknown, notices: Notice[]): PersistedData {
     for (const k of ['preferredOutput', 'preferredInput'] as const) {
       if (typeof s[k] === 'string' && /^\{0\.0\.[01]\.00000000\}\.\{[0-9a-f-]{36}\}$/.test(s[k] as string)) d.settings[k] = s[k] as string;
     }
+    if (typeof s.userName === 'string') d.settings.userName = cleanName(s.userName);
+    if (typeof s.notes === 'string') d.settings.notes = cleanNotes(s.notes);
+    if (Array.isArray(s.dashWidgets)) d.settings.dashWidgets = cleanWidgets(s.dashWidgets);
   }
   if (Array.isArray(o.gameProfiles)) {
     for (const g of o.gameProfiles.slice(0, 100)) {
@@ -141,7 +145,7 @@ export class Store {
       ...this.data,
       curve: cloneCurve(this.data.curve),
       userPresets: this.data.userPresets.map((p) => ({ ...p, curve: cloneCurve(p.curve) })),
-      settings: { ...this.data.settings },
+      settings: { ...this.data.settings, dashWidgets: [...this.data.settings.dashWidgets] },
       gameProfiles: this.data.gameProfiles.map((g) => ({ ...g, exes: [...g.exes], rgb: { ...g.rgb }, display: { ...g.display } })),
     };
   }
