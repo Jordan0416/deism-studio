@@ -1,0 +1,394 @@
+import type { SearchEngine } from './browser-url';
+import type { DiffLine } from './config-block';
+import type { EqCurve } from './eq';
+import type { Preset } from './presets';
+
+export type Accent = 'cyan' | 'violet' | 'mint' | 'amber';
+export const ACCENTS: readonly Accent[] = ['cyan', 'violet', 'mint', 'amber'];
+
+export interface Settings {
+  /** Lower the preamp by the largest positive band gain. */
+  autoHeadroom: boolean;
+  /** While connected, write changes to the generated file automatically. */
+  liveApply: boolean;
+  /** Include the effective preamp in the drawn response curve. */
+  curveIncludesPreamp: boolean;
+  /** Ctrl+Alt+B toggles bypass and Ctrl+Alt+P cycles presets, system-wide. */
+  globalHotkeys: boolean;
+  /** Closing the window keeps the app running in the system tray. */
+  closeToTray: boolean;
+  accent: Accent;
+  searchEngine: SearchEngine;
+  /** Master switch: Deism Studio may change Windows settings, display colour, RGB and power plan. */
+  allowSystemChanges: boolean;
+  /** Apply game profiles automatically when a game starts. */
+  autoProfiles: boolean;
+  /** Animated background style. */
+  background: BackgroundStyle;
+  /** Play the opening animation on launch. */
+  introAnimation: boolean;
+  /** 'full' animations, or 'reduced' (also forced by Windows "show animations" off). */
+  motion: 'full' | 'reduced';
+  /** First-run setup completed. */
+  onboarded: boolean;
+  /** Gaming Boost: every recommended Windows gaming setting on (re-checked at start). */
+  gamingBoost: boolean;
+  /** Headphones/speakers chosen in setup (Core Audio endpoint id). */
+  preferredOutput: string | null;
+  /** Microphone chosen in setup (Core Audio endpoint id). */
+  preferredInput: string | null;
+}
+
+export type BackgroundStyle = 'topo' | 'dots' | 'ridges' | 'grain' | 'static';
+export const BACKGROUNDS: readonly BackgroundStyle[] = ['topo', 'dots', 'ridges', 'grain', 'static'];
+
+export const BOOLEAN_SETTINGS = ['autoHeadroom', 'liveApply', 'curveIncludesPreamp', 'globalHotkeys', 'closeToTray', 'allowSystemChanges', 'autoProfiles', 'introAnimation', 'onboarded', 'gamingBoost'] as const;
+
+export const DEFAULT_SETTINGS: Settings = Object.freeze({
+  autoHeadroom: true,
+  liveApply: true,
+  curveIncludesPreamp: false,
+  globalHotkeys: false,
+  closeToTray: false,
+  accent: 'cyan',
+  searchEngine: 'duckduckgo',
+  allowSystemChanges: false,
+  autoProfiles: true,
+  background: 'topo',
+  introAnimation: true,
+  motion: 'full',
+  onboarded: false,
+  gamingBoost: false,
+  preferredOutput: null,
+  preferredInput: null,
+});
+
+export interface UpdateStatus {
+  state: 'disabled' | 'idle' | 'checking' | 'up-to-date' | 'downloading' | 'ready' | 'error';
+  currentVersion: string;
+  /** Why updates are disabled. */
+  reason: string | null;
+  version: string | null;
+  progress: number | null;
+  error: string | null;
+  checkedAt: string | null;
+}
+
+// ----- system -----------------------------------------------------------
+
+export interface PcSpecs {
+  cpu: { name: string; cores: number; threads: number; maxMhz: number; microcode: string | null } | null;
+  gpus: { name: string; driverVersion: string; driverDate: string | null; vramGb: number | null }[];
+  memory: { totalGb: number; modules: { capacityGb: number; ratedMhz: number; configuredMhz: number; part: string }[] };
+  board: { maker: string; model: string; bios: string; biosDate: string | null } | null;
+  os: { name: string; version: string; build: string } | null;
+  disks: { name: string; type: string; sizeGb: number }[];
+  systemDrive: { letter: string; freeGb: number; sizeGb: number } | null;
+  displays: DisplayInfo[];
+  /** Windows hardware-error (WHEA) events in the last 30 days, null if unreadable. */
+  wheaLast30Days: number | null;
+  hags: boolean | null;
+  collectedAt: string;
+}
+
+export interface DisplayInfo {
+  device: string;
+  name: string;
+  primary: boolean;
+  width: number;
+  height: number;
+  refreshHz: number;
+  maxRefreshHz: number;
+}
+
+export type TweakId = 'gameMode' | 'gameDvr' | 'mouseAccel' | 'highPerformance';
+
+export interface TweakState {
+  id: TweakId;
+  title: string;
+  description: string;
+  /** What we recommend for gaming; null = depends / optional. */
+  recommended: boolean | null;
+  recommendNote: string;
+  /** Current state read from Windows; null if unknown/unavailable. */
+  on: boolean | null;
+  available: boolean;
+  /** Value before Deism Studio first changed it, if it did. */
+  original: boolean | null;
+}
+
+export interface Recommendation {
+  id: string;
+  level: 'good' | 'suggest' | 'warn' | 'info';
+  title: string;
+  detail: string;
+  action: { kind: 'tweak'; tweak: TweakId; on: boolean } | { kind: 'openSettings'; uri: string; label: string } | null;
+}
+
+export interface DisplayColor {
+  /** -50..50 */
+  brightness: number;
+  /** -50..50 */
+  contrast: number;
+  /** 50..200 (percent; 100 = neutral) */
+  gamma: number;
+  /** -50 (warmer) .. 50 (cooler) */
+  temperature: number;
+  /** NVIDIA digital vibrance 50..100 (%), null = leave unchanged */
+  vibrance: number | null;
+}
+
+export const NEUTRAL_COLOR: DisplayColor = Object.freeze({ brightness: 0, contrast: 0, gamma: 100, temperature: 0, vibrance: null });
+
+export interface RgbDevice {
+  index: number;
+  name: string;
+  type: string;
+  leds: number;
+}
+
+export interface RgbStatus {
+  connected: boolean;
+  error: string | null;
+  devices: RgbDevice[];
+  serverVersion: number | null;
+}
+
+/** A Windows playback or recording device (Core Audio endpoint). */
+export interface AudioEndpoint {
+  id: string;
+  flow: 'output' | 'input';
+  name: string;
+  adapter: string;
+  isDefault: boolean;
+  /** 0..100, null if unreadable */
+  volume: number | null;
+  muted: boolean | null;
+  /** Equalizer APO is registered on this endpoint (outputs). */
+  apoEnabled: boolean;
+}
+
+export interface AudioSnapshot {
+  endpoints: AudioEndpoint[];
+  dryRun: boolean;
+  /** Mixer/audio apps found (GoXLR App, Voicemeeter, Wave Link, ...). */
+  mixerApps: VendorApp[];
+  error: string | null;
+}
+
+/** Fan/RGB control software found on this PC. */
+export interface VendorApp {
+  id: string;
+  name: string;
+  kind: 'fans' | 'RGB' | 'fans + RGB';
+  running: boolean;
+  canOpen: boolean;
+}
+
+export interface NetworkInfo {
+  adapters: { name: string; description: string; kind: 'ethernet' | 'wifi'; linkMbps: number | null; ipv4: string | null; gateway: string | null; dns: string[] }[];
+  wifi: { ssid: string | null; signalPct: number | null; radio: string | null; channel: string | null; rxMbps: number | null } | null;
+  collectedAt: string;
+}
+
+export interface NetworkSnapshot {
+  info: NetworkInfo | null;
+  pings: PingResult[];
+  recommendations: Recommendation[];
+}
+
+export interface PingResult {
+  host: string;
+  label: string;
+  sent: number;
+  received: number;
+  lossPct: number;
+  avgMs: number | null;
+  minMs: number | null;
+  maxMs: number | null;
+  jitterMs: number | null;
+}
+
+export interface SystemSnapshot {
+  allowChanges: boolean;
+  dryRun: boolean;
+  specs: PcSpecs | null;
+  tweaks: TweakState[];
+  recommendations: Recommendation[];
+  color: DisplayColor;
+  vibranceSupported: boolean;
+  rgb: RgbStatus;
+  vendors: VendorApp[];
+}
+
+// ----- games ------------------------------------------------------------
+
+export type PowerPlanChoice = 'unchanged' | 'high' | 'balanced';
+
+export interface GameProfile {
+  id: string;
+  name: string;
+  /** Process image names that activate this profile, e.g. "VALORANT-Win64-Shipping.exe". */
+  exes: string[];
+  enabled: boolean;
+  /** EQ preset to apply, or null to leave the EQ alone. */
+  eqPresetId: string | null;
+  rgb: { enabled: boolean; color: string };
+  display: { enabled: boolean } & DisplayColor;
+  powerPlan: PowerPlanChoice;
+}
+
+export interface DetectedGame {
+  id: string;
+  name: string;
+  source: 'Steam' | 'Epic' | 'Ubisoft' | 'Riot' | 'Known';
+  exes: string[];
+}
+
+export interface GamesSnapshot {
+  profiles: GameProfile[];
+  autoSwitch: boolean;
+  /** Profile currently applied (by auto-switch or "Test"), if any. */
+  activeProfileId: string | null;
+  activeReason: 'game' | 'manual' | null;
+  runningGame: string | null;
+}
+
+export interface BrowserTab {
+  id: number;
+  title: string;
+  url: string;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+}
+
+export interface BrowserState {
+  tabs: BrowserTab[];
+  activeId: number | null;
+}
+
+export type ApoStatusKind = 'not-installed' | 'disconnected' | 'connected' | 'conflict' | 'error';
+
+export interface Problem {
+  code: string;
+  message: string;
+}
+
+export interface ApoStatus {
+  kind: ApoStatusKind;
+  /** Where the install location came from. */
+  source: 'registry' | 'default-path' | 'override' | null;
+  configDir: string | null;
+  configFile: string | null;
+  generatedFile: string | null;
+  /** Generated file currently contains the bypass (no filters) content. */
+  bypassActive: boolean;
+  /** Generated file on disk matches what the current settings would write. */
+  inSync: boolean;
+  connectedAt: string | null;
+  lastAppliedAt: string | null;
+  problems: Problem[];
+  checkedAt: string;
+}
+
+/** A Windows playback endpoint, read from the MMDevices registry (read-only). */
+export interface AudioDevice {
+  guid: string;
+  /** Endpoint name, e.g. "Speakers". Equalizer APO calls this the connection name. */
+  name: string;
+  /** Adapter name, e.g. "Realtek USB2.0 Audio". Equalizer APO calls this the device name. */
+  adapter: string;
+  state: 'active' | 'disabled' | 'not present' | 'unplugged' | 'unknown';
+  /** Equalizer APO's Configurator has registered its APO on this endpoint. */
+  apoEnabled: boolean;
+}
+
+export interface MeasuredBand {
+  freq: number;
+  /** Measured magnitude of the whole Equalizer APO chain (dB). */
+  measuredDb: number;
+  /** What Deism Studio's file should contribute (dB, incl. effective preamp; 0 when bypassed). */
+  expectedDb: number;
+}
+
+export interface Measurement {
+  at: string;
+  device: { guid: string; name: string; adapter: string } | null;
+  sampleRate: number;
+  bypass: boolean;
+  bands: MeasuredBand[];
+  /** Config files Equalizer APO's engine loaded, in order. */
+  loadedFiles: string[];
+  /** True if the engine loaded Deism Studio's generated file. */
+  ourFileLoaded: boolean;
+  /** Engine trace lines produced while loading Deism Studio's file. */
+  ourFileTrace: string[];
+  /** Error/warning lines from the engine. */
+  engineErrors: string[];
+  /** Comparison with the previous measurement, if one exists for the same device. */
+  comparison: {
+    previousAt: string;
+    /** Per band: measured change vs. expected change (dB). */
+    bands: { freq: number; measuredDelta: number; expectedDelta: number }[];
+    maxErrorDb: number;
+    /** False when the expected change is too small to judge (< 1 dB everywhere). */
+    meaningful: boolean;
+  } | null;
+}
+
+export interface Notice {
+  level: 'info' | 'warning' | 'error';
+  message: string;
+}
+
+export interface AppSnapshot {
+  appVersion: string;
+  curve: EqCurve;
+  bypass: boolean;
+  activePresetId: string | null;
+  activePresetModified: boolean;
+  presets: Preset[];
+  settings: Settings;
+  derived: {
+    headroomDb: number;
+    effectivePreampDb: number;
+    peakGainDb: number;
+  };
+  apo: ApoStatus;
+  /** Playback devices, or null if they could not be read. */
+  devices: AudioDevice[] | null;
+  lastMeasurement: Measurement | null;
+  /** Measuring and the administrator test act on the real install, so they are off in test mode. */
+  liveToolsAvailable: boolean;
+  backupDir: string;
+  dataDir: string;
+  /** Set when DEISM_STUDIO_APO_CONFIG_DIR redirects integration to a test folder. */
+  testOverrideDir: string | null;
+  notices: Notice[];
+}
+
+export interface ConnectPreview {
+  token: string;
+  action: 'connect' | 'disconnect';
+  configFile: string;
+  generatedFile: string;
+  configChanges: boolean;
+  configDiff: DiffLine[];
+  generatedContent: string | null;
+  generatedAction: 'create' | 'update' | 'unchanged' | 'delete' | 'none';
+  backupPlanned: boolean;
+  backupDir: string;
+  existingIncludes: string[];
+  warnings: string[];
+}
+
+export interface ErrorInfo {
+  code: string;
+  message: string;
+  canElevate?: boolean;
+}
+
+export type IpcResult<T> = { ok: true; data: T } | { ok: false; error: ErrorInfo };
+
+export type FolderKind = 'data' | 'backups' | 'apoConfig';

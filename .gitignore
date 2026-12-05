@@ -1,0 +1,12 @@
+node_modules/
+dist/
+release/
+test-results/
+playwright-report/
+e2e/.artifacts/
+*.log
+.env
+.env.*
+.install-test/
+.vscode/
+release-web/

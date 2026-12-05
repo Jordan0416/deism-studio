@@ -1,0 +1,37 @@
+{
+  "name": "deism-studio",
+  "productName": "Deism Studio",
+  "version": "0.1.0",
+  "description": "Deism Studio - a personal 10-band equalizer front end for Equalizer APO",
+  "author": "Deism Studio (personal project)",
+  "license": "UNLICENSED",
+  "private": true,
+  "main": "dist/main/main.js",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "npm run typecheck && node scripts/build.mjs",
+    "dev": "node scripts/build.mjs && node scripts/run-electron.mjs",
+    "start": "node scripts/run-electron.mjs",
+    "test": "vitest run",
+    "test:e2e": "node scripts/build.mjs && playwright test",
+    "icons": "node scripts/make-icons.mjs",
+    "package": "npm run build && electron-builder --win nsis --x64",
+    "package:dir": "npm run build && electron-builder --win dir --x64",
+    "keygen": "node scripts/keygen.mjs",
+    "release": "npm version patch && git push --follow-tags",
+    "package:web-local": "npm run build && electron-builder --win nsis-web --x64 --config.nsisWeb.appPackageUrl=http://127.0.0.1:8977/deism-studio-0.1.0-x64.nsis.7z"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "@types/node": "^26.6.11",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11",
+    "koffi": "^3.4.0"
+  }
+}

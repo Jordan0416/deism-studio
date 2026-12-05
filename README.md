@@ -1,0 +1,441 @@
+# Deism Studio
+
+A Windows desktop equalizer front end for [Equalizer APO](https://sourceforge.net/projects/equalizerapo/), built with Electron + TypeScript. It's a personal project inspired by the earlier "Deism" app, written with original code and original artwork.
+
+> **No references were available.** No screenshots or official feature list of Deism existed when this was built. The UI is **not** a reproduction of Deism. It's a functional equivalent of the controls that were observed: preamp, a 25 Hz high-pass filter, and a 10-band GraphicEQ at 31 / 62 / 125 / 250 / 500 / 1k / 2k / 4k / 8k / 16k Hz. The old `deism.txt` is not used or recreated.
+
+## Features
+
+- Dark UI with a sidebar and four pages: **Dashboard**, **Equalizer**, **Presets**, **Settings**.
+- 10-band EQ (±20 dB, 0.5 dB slider steps, 0.1 dB typed values), preamp (−30…+20 dB, for quiet headphones), and a toggleable 2nd-order high-pass (10–250 Hz). Automatic headroom keeps boosts from clipping. Without it, the app warns whenever the peak goes above 0 dB.
+- Sliders work from the keyboard (arrows, Page Up/Down, Home/End). Each slider has a number box, and double-clicking a slider zeroes it.
+- The response curve redraws as you move a slider and resizes with the window.
+- **Automatic headroom compensation** (on by default). The preamp is lowered by the largest positive band gain, and the *effective* preamp and peak gain are shown. This is static gain compensation, **not a limiter**, and the UI says so.
+- **Bypass** really removes Deism Studio's processing: the generated file is rewritten with no filters.
+- **Reset to flat**.
+- **Presets:**
+  - Built-in starting presets: Flat, Music, Voice and Footstep Focus. They're described as adjustable starting points, not guaranteed advantages.
+  - Save, rename, update and delete your own presets.
+  - JSON import/export. Imports are strictly validated and clamped.
+- **Persistent settings**, saved to `%APPDATA%\Deism Studio\settings.json`.
+- **Real Equalizer APO integration:**
+  - A dry-run preview (diff) comes first. Nothing is written until you click **Apply to Equalizer APO**.
+  - Atomic writes, conflict detection, backups, and restoration of only what the app owns.
+- **Honest status.** The connection state is read from disk on every focus/re-check. There are no audio meters and no "processing active" claims the app cannot verify.
+- **Playback devices with Equalizer APO** (Dashboard). Lists which endpoints Equalizer APO's Configurator registered its APO on, read from Windows' audio registry entries.
+- **Processing check** (Dashboard). Runs Equalizer APO's own `Benchmark.exe` offline on a test impulse using the live configuration (read-only), then shows:
+  - which config files the engine loaded, and whether Deism Studio's file was one of them
+  - what the engine reported for that file
+  - the measured response of the whole chain at each band
+  
+  Measure with Bypass on, then off: the app compares the measured change with the expected change.
+- **Administrator test** (Settings). Opens the Windows permission prompt and runs the elevated helper with an empty plan, which changes nothing.
+- **Built-in browser** (sidebar → Browser). Tabs, an address bar that also searches (DuckDuckGo, Google, Bing or Brave), back/forward/reload, and a start page with quick links: Equalizer APO, its docs, AutoEq, and test-tone searches. Security model below.
+- **Command palette** (`Ctrl+K`). Jump to pages, apply presets, toggle bypass, connect, measure, open a tab, change accent, or type anything to search the web.
+- **Drag EQ points** directly on the response curve.
+- **A/B compare.** Two slots to flip between while listening.
+- **Undo/redo** (`Ctrl+Z` / `Ctrl+Shift+Z`) for every curve change, including preset switches.
+- **System tray** menu with Bypass, preset switching and Quit, plus optional **close to tray**.
+- **Optional global hotkeys:** `Ctrl+Alt+B` toggles bypass and `Ctrl+Alt+P` goes to the next preset, even in a game. Off by default.
+- **Accent themes:** Cyan, Violet, Mint, Amber.
+- **Measured overlay.** The latest Processing-check result is drawn over the curve.
+- **Restrained futuristic look:**
+  - custom dark title bar, frosted panels and a faint grid
+  - accent glows, sliders that fill from 0 dB, monospace readouts
+  - all animations respect Windows' "reduce motion" setting
+- No telemetry, accounts, microphone capture or drivers. The app itself makes no network requests; only pages you open in the built-in browser load.
+
+Defaults: flat EQ, preamp 0 dB, high-pass off, auto headroom on, never any automatic loudness boost.
+
+## Access key
+
+The first launch shows a lock screen. Enter a key like `DS-XXXXX-XXXXX-XXXXX-XXXXX`, and it's remembered for your Windows account (encrypted with DPAPI via Electron `safeStorage`). Settings → Access key → **Forget key on this PC** locks it again.
+
+- **Keys are random 100-bit codes.** The repo and the app contain only their SHA-256 hashes (`keys/access-keys.json`), so publishing the code reveals no usable key.
+- **New key:** `npm run keygen -- "Label"` prints a key once and adds its hash. It takes effect in the next release.
+- **Revoke a key:** delete its entry and release. A remembered revoked key stops working after the update.
+- **Lockout:** 5 wrong attempts lock input for 30 seconds.
+- **Every app function is gated.** The main process refuses all IPC except unlock and the window buttons until a valid key is entered.
+- **Dev builds:** unpackaged dev/test builds also accept `DS-TEST0-TEST0-TEST0-TEST0` so automated tests can run. Packaged builds never accept it.
+- **Honest limit:** this is a client-side lock that keeps casual users out. It is not DRM, and someone who modifies the program can bypass it.
+
+## Updates and releases (GitHub)
+
+The installed app checks GitHub Releases on start and every 6 hours (electron-updater). It downloads new versions in the background and installs them on the next restart, or when you click **Restart to update** (Settings → Updates).
+
+To ship an update:
+
+```powershell
+npm run release        # bumps the patch version, commits, tags vX.Y.Z and pushes
+```
+
+The tag triggers `.github/workflows/release.yml` on GitHub's Windows runners: install → typecheck → unit tests → build → `electron-builder --publish always`. Installed copies update themselves. `.github/workflows/ci.yml` typechecks and tests every push.
+
+Notes:
+- The repository must be **public**, so the app can download releases without embedding a token.
+- Installers are unsigned, so SmartScreen may warn on a fresh download (see Known limits).
+
+## System page
+
+- **Allow Deism Studio to make changes to this PC.** A master switch, off by default. Nothing below changes Windows until it's on.
+- **Recommended for gaming.** Computed only from real readings:
+  - monitors below their maximum refresh rate
+  - RAM below its kit rating (from the part number, since Windows only reports JEDEC)
+  - Intel 13th/14th Gen microcode older than the 0x12B fix
+  - Windows hardware errors (WHEA) in the last 30 days
+  - GPU driver age, GPU scheduling, low disk space
+  - switches not set to the recommended value
+
+  Each item has a one-click fix where one exists.
+- **Quick switches**, each marked Recommended or Optional:
+  - Game Mode
+  - Background recording (Game DVR)
+  - Enhance pointer precision (mouse acceleration)
+  - High performance power plan
+
+  All are per-user and need no admin rights: registry values under three allow-listed HKCU keys, `powercfg /setactive`, and `SystemParametersInfo`. The original value is saved before the first change, and **Restore originals** puts everything back.
+- **Your PC.** CPU (with microcode revision), GPUs (VRAM, driver), memory (modules, running vs. rated speed), motherboard/BIOS, displays (current vs. maximum refresh), storage, Windows build, WHEA count. Read-only.
+- **Screen colour.** Brightness, contrast, gamma and warm↔cool for all monitors via the Windows gamma ramp, plus **NVIDIA digital vibrance** (NVAPI) on NVIDIA GPUs. The previous ramps and vibrance are captured first. Reset, and quitting the app, restore them.
+- **RGB lighting.** Through **OpenRGB**: install it, open it, enable its SDK server (port 6742), then click Connect. Set every LED (fans, strips, RAM, …) to a colour; **Restore previous colours** puts back what OpenRGB reported before. Close L-Connect 3 while OpenRGB runs, since both talk to the same Lian Li hub.
+- **Fans.** Shows whether L-Connect 3 is installed and running, and opens it. Fan speed control stays in L-Connect: doing it from another app needs a low-level kernel driver, which is a security risk and is blocked by kernel anti-cheat.
+
+## Game profiles
+
+**Find my games** reads launcher data on disk:
+- Steam: `libraryfolders.vdf` and app manifests
+- Epic: manifests
+- Ubisoft Connect: registry install folders
+- Riot: VALORANT and League metadata
+
+Known competitive games use their real process names; other games' executables are found by scanning the install folder.
+
+Each profile has:
+- the programs that activate it
+- an EQ preset
+- an RGB colour
+- screen colour and vibrance
+- a power plan
+- an on/off switch
+
+With **Auto-switch** on, the app checks running processes every 3 seconds (`tasklist`). When a profiled game starts, the profile is applied. When it exits (or you press Stop/Restore), the previous EQ, power plan, screen colour and RGB are restored. **Test now** applies a profile manually. Screen colour, RGB and power plan only apply when "Allow changes" is on; the EQ preset always applies.
+
+## Audio & mixer
+
+The Audio page uses Windows Core Audio, so it works on any PC:
+- **Headphones & speakers / Microphone.** Pick the default device (the same "Set as default" Windows Sound settings uses) and set each device's volume and mute.
+- **Mixer.** One fader strip per device, grouped by hardware. A GoXLR shows up as its Windows channels (Game, Chat, Music, System, Sample and its mics), so each channel gets its own strip. The GoXLR's internal faders, routing, mic gain and effects stay in the GoXLR App: it has no public API, and the app says so.
+- **Mixer apps.** Detects GoXLR App / GoXLR Utility, Voicemeeter, Wave Link, BEACN and SteelSeries Sonar, with an Open button.
+- **EQ coverage.** Output devices show whether Equalizer APO is enabled on them ("EQ active").
+
+Windows itself remembers default devices, volume and mute after a restart. First-run setup asks for your headphones and mic and makes them the defaults. The Processing check then measures as those headphones.
+
+## Gaming Boost
+
+One switch (Dashboard and System page) that turns on every recommended gaming switch:
+- Game Mode on
+- background recording off
+- mouse acceleration off
+- High performance power plan
+
+Turning it on also turns on "Allow changes". The original values are saved first, and switching Boost off puts each one back. Boost is re-checked on every start, so if a Windows update resets something it's re-applied.
+
+## Settings that stay
+
+- **Screen colour and vibrance** chosen on the System page are saved and re-applied on every start. Reset forgets them.
+- **RGB** reconnects to OpenRGB automatically and re-applies your colour once you've connected.
+- **Game profiles** still apply temporarily and return to *your saved* colour/RGB when the game closes, not to neutral.
+- **EQ, presets, Boost and every setting** persist in `%APPDATA%\Deism Studio`.
+
+## Installers
+
+- `release\Deism-Studio-Setup-<version>.exe`: full offline installer (~117 MB). The user chooses the install folder; a `deism-studio` sub-folder is created unless the path already contains that name, so uninstalling only removes that folder.
+- `release\nsis-web\Deism-Studio-Web-Setup-<version>.exe`: small web installer (~0.7 MB). The user chooses a folder, then it downloads Deism Studio. Release builds download from your GitHub release (built by the Release workflow once `publish:` is set). `npm run package:web-local` builds one that downloads from `http://127.0.0.1:8977/` for testing.
+
+## Look
+
+- **Intro ("Signal").** A hairline draws out and bends into an EQ curve with a playhead, resolves into the logo mark, and the wordmark wipes in. Skip with a click or any key, or turn it off (Settings → Appearance).
+- **Backgrounds.** Topographic contours, Dot matrix, Ridgelines (animated, 24 fps cap, paused when hidden), Grain or Still.
+- **Motion.** Follows Windows' "Show animations" setting, and Settings → Reduce motion freezes everything.
+
+## Window
+
+The window is frameless and transparent, with rounded corners drawn by the app. It has its own minimize/maximize/close buttons; double-click the title bar to maximize. Corners go square while maximized.
+
+## Requirements
+
+- Windows 10/11 x64
+- Node.js 20+ (built with Node 24.15 / npm 11.12)
+- Equalizer APO installed and enabled for your playback device. Only needed for live integration; the app runs without it and reports "Not installed".
+
+## Commands
+
+```powershell
+npm install            # install dependencies (downloads Electron)
+npm run dev            # build bundles and launch the app
+npm start              # launch the last build
+npm run typecheck      # TypeScript, no emit
+npm test               # unit + integration tests (Vitest)
+npm run test:e2e       # build, then drive the real Electron app with Playwright
+npm run build          # typecheck + production bundles in dist/
+npm run package        # build + Windows NSIS installer in release/
+npm run package:dir    # build + unpacked app only (release/win-unpacked)
+npm run icons          # regenerate build/icon.png + build/icon.ico (original artwork, generated in code)
+```
+
+To run the e2e suite against the **packaged** app instead of the dev build:
+
+```powershell
+$env:DEISM_E2E_EXE = "release\win-unpacked\Deism Studio.exe"; npx playwright test
+```
+
+### "It won't open" (fixed)
+
+VS Code and other Electron-based hosts export `ELECTRON_RUN_AS_NODE=1` to processes they start. Electron apps that inherit it run as plain Node, exit with code 0 and never show a window. Fixes:
+- The packaged exe has the `runAsNode` Electron fuse turned off (`electron-builder.yml`), so it ignores that variable. Verified by launching it with the variable set.
+- `npm run dev` / `npm start` go through `scripts/run-electron.mjs`, which removes the variable before starting Electron.
+
+### Outputs
+
+| What | Where |
+| --- | --- |
+| Installer | `release\Deism-Studio-Setup-0.1.0.exe` |
+| Runnable unpacked app | `release\win-unpacked\Deism Studio.exe` |
+| Screenshots from the last e2e run | `e2e\.artifacts\*.png` |
+
+The installer is **unsigned**, so Windows SmartScreen will warn on first run.
+
+## Architecture
+
+```
+┌──────────── Renderer (sandboxed, contextIsolation, no Node) ────────────┐
+│ src/renderer/  index.html · styles.css · app.ts (plain TS, no framework) │
+│ strict CSP; all dynamic text via textContent                             │
+└───────────────┬──────────────────────────────────────────────────────────┘
+                │ window.deism.*  (src/preload/preload.ts: one method per channel)
+                ▼
+┌──────────── Main process (normal user, never elevated) ─────────────────┐
+│ ipc.ts        sender check + validators (src/shared/ipc.ts) on every call│
+│               import/export paths come only from native dialogs          │
+│ controller.ts state rules, live apply, presets, snapshots (no Electron)  │
+│ store.ts      settings.json: validated load, atomic save                 │
+│ apo/adapter.ts   status / preview / connect / apply / disconnect         │
+│ apo/fsops.ts     atomic write, hash checks, 3-path allow-list executor   │
+│ apo/locate.ts    registry (reg.exe, fixed args) → default path           │
+│ apo/elevate.ts   stage plan → UAC → resources/elevated-helper.ps1        │
+│ apo/devices.ts · apo/measure.ts   device list + Benchmark processing check│
+│ browser.ts    sandboxed WebContentsView tabs (separate session)          │
+└──────────────────────────────────────────────────────────────────────────┘
+       pure logic, shared by all layers and fully unit-tested:
+       src/shared/eq.ts (model, clamp/validate, headroom, APO serializer, curve math)
+       src/shared/config-block.ts (byte-exact block insert/remove, conflicts, diff)
+       src/shared/presets.ts (built-ins, name sanitizing, JSON import/export)
+```
+
+### Built-in browser security
+
+Each tab is a `WebContentsView` managed by `src/main/browser.ts`:
+- **Isolation.** A separate persistent session (`persist:deism-browser`), so cookies and cache never mix with the app. Pages run with `sandbox`, `contextIsolation` and no Node. There's no preload, so pages have no access to `window.deism` or the app's IPC (the e2e test checks this).
+- **URLs.** Only `http:`/`https:` load, including redirects and frame navigations. `file:`, `javascript:`, `data:` and similar are refused, both in the address bar and in pages. Popups open as tabs, and `<webview>` is blocked.
+- **Permissions.** All requests (camera, microphone, location, notifications, USB, MIDI) are denied, except fullscreen and copying to the clipboard.
+- **Clearing data.** Settings → Browser → Clear browsing data removes cookies, storage and cache.
+- **Shortcuts in pages.** `Ctrl+K`/`T`/`L` pressed inside a page are passed back to the app.
+
+The renderer only reports where the page area is and asks the main process to navigate; addresses are re-validated in main. Native views hide whenever a dialog or the palette is open, so they never cover them.
+
+Security settings:
+- `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, `webSecurity: true`. The e2e test asserts these at runtime.
+- All permission requests are denied.
+- Navigation, new windows and `<webview>` are blocked.
+- DevTools are disabled in packaged builds.
+- No shell strings are ever built from user input. External commands (`reg.exe`, `whoami.exe`, `powershell.exe`) run through `execFile` with fixed argument lists.
+
+## Equalizer APO integration
+
+### What the app owns
+
+| Resource | Purpose |
+| --- | --- |
+| `<APO config>\DeismStudio\` | Dedicated folder created by the app |
+| `<APO config>\DeismStudio\deism-studio.txt` | Generated filters (Preamp, optional `Filter: ON HP Fc N Hz`, `GraphicEQ:`) |
+| Three lines appended to `<APO config>\config.txt` | The only change to config.txt |
+| `%APPDATA%\Deism Studio\backups\` | config.txt backups, plus copies of externally edited generated files |
+| `%APPDATA%\Deism Studio\integration.json` | Records what the app changed (per config folder) |
+
+`<APO config>` is read from `HKLM\SOFTWARE\EqualizerAPO\ConfigPath`, falling back to `C:\Program Files\EqualizerAPO\config`. The generated file sits inside the APO config folder so the Equalizer APO service (running inside audiodg) can read it; a profile folder such as `%APPDATA%` usually isn't readable by that service.
+
+The block appended to config.txt:
+
+```
+# >>> Deism Studio managed block - do not edit between these markers >>>
+Include: DeismStudio\deism-studio.txt
+# <<< Deism Studio managed block <<<
+```
+
+### Flows
+
+- **Connect…** (Dashboard): a dry run computes the exact config.txt diff and the generated file content, and shows both along with existing includes, backup location and warnings (old `deism.txt` includes, `Device:`/`Channel:`/`Stage:` scoping). It writes nothing.
+- **Apply to Equalizer APO**:
+  1. The app re-reads both files and refuses with "preview stale" if either changed since the preview.
+  2. It backs up config.txt.
+  3. It writes the generated file, then the include block (so APO never includes a missing file).
+  4. Each write goes to a temp file in the same folder, is fsync'd, renamed over the target, and verified by hash.
+  5. The block is appended with the file's own line-ending style. All other bytes are untouched (BOM, encodings and missing trailing newline included).
+- **Repeat connect** is idempotent: the existing block is detected, config.txt is not rewritten, and no new backup is made.
+- **Live apply** (setting, on by default) only rewrites `deism-studio.txt` while connected. config.txt changes only on Connect/Disconnect. Turn it off to use **Apply now**.
+- **Conflict detection.** Nothing is overwritten silently. The app detects:
+  - a tampered, duplicated or partial block (it refuses to touch it; you fix it by hand)
+  - an externally edited or missing generated file (reported as "Needs attention" with an explicit **Overwrite** button)
+  - a foreign file at the generated path
+  - files that changed between preview and apply
+- **Disconnect…**: also previewed first. It removes only the marked block (plus the newline it added, if the block is still at the end of the file), deletes `deism-studio.txt`, and removes the `DeismStudio` folder only if it's empty. Edits you made elsewhere in config.txt are kept.
+- **Errors**: missing installation, missing config.txt, UTF-16/binary config.txt (refused), locked files and permission denials are reported in plain language.
+
+### Elevation (only if Windows denies the write)
+
+The app and renderer always run as the normal user. If a write fails with a permission error, the app offers **Retry with administrator permission** for that one operation:
+
+1. The exact bytes to write are staged in `%APPDATA%\Deism Studio\elevation-staging\`, together with a plan that lists the SHA-256 of each staged file.
+2. The bundled `resources/elevated-helper.ps1` runs through UAC. The main process first checks the helper's hash against one baked in at build time, and passes the plan's hash on the elevated command line.
+3. The helper reads `ConfigPath` from the registry itself. It can only touch `config.txt`, `DeismStudio\` and `DeismStudio\deism-studio.txt` under that folder, and it re-verifies every hash before writing atomically.
+4. On connect, it also grants your account Modify on the `DeismStudio` folder only, so later live updates need no elevation. Disconnect needs elevation again because it edits config.txt.
+
+On the development PC, `BUILTIN\Users` already has full control of the APO config folder, so no elevation was needed there.
+
+## Rollback
+
+1. **In the app:** Dashboard → **Disconnect…** → review → **Disconnect**.
+2. **By hand** (app unavailable): open config.txt in Equalizer APO's Editor or Notepad, delete the three lines from `# >>> Deism Studio managed block` through `# <<< Deism Studio managed block <<<`, then delete the `DeismStudio` folder next to config.txt.
+3. **Exact original:** copy the oldest `config-*.txt` from `%APPDATA%\Deism Studio\backups\` over config.txt. File names include a timestamp and a hash prefix.
+
+## Uninstalling
+
+- The NSIS installer is per-user (`%LOCALAPPDATA%\Programs\deism-studio`) and needs no admin rights.
+- The uninstaller first runs `"Deism Studio.exe" --uninstall-cleanup`. That command removes the app's include block and generated file only if they're intact, skips anything tampered, never deletes other files, and logs to `%APPDATA%\Deism Studio\uninstall-cleanup.log`. It is skipped during in-place updates.
+- Then the uninstaller removes the app's own install folder and shortcuts.
+- `%APPDATA%\Deism Studio` (presets, settings and config.txt backups) is **kept**. Delete it yourself if you don't want it.
+- If config.txt needs admin rights on your PC, the cleanup may fail because the uninstaller doesn't elevate. Disconnect in the app before uninstalling, or use the manual rollback above.
+
+## Manual audio verification
+
+Automated tests can't hear anything. To confirm the change is audible on your PC:
+
+1. In **Equalizer APO's Configurator**, make sure your playback device is ticked. Reboot if it asks.
+2. Play steady, familiar audio (music with bass, or pink noise) at a moderate volume.
+3. In Deism Studio, open the **Dashboard** → **Connect…** → read the diff → **Apply to Equalizer APO**. The badge should read *Connected*.
+4. Open **Equalizer APO's Editor** (`C:\Program Files\EqualizerAPO\Editor.exe`). config.txt should show the Deism Studio block and include. The Editor's analysis panel shows the combined response of the whole chain, including the stock `Preamp: -6 dB` and `example.txt` lines, which apply *before* our block.
+5. **Obvious A/B test:** on the Equalizer page, set 31 Hz and 62 Hz to −12 dB and enable the high-pass at 250 Hz. Bass should drop clearly within a second or two. Toggle **Bypass** on and off: the bass should return and disappear again.
+6. **Headroom check:** boost 4 kHz by +6 dB. The effective preamp should show −6.0 dB, and the overall level shouldn't jump louder.
+7. **Reset to flat**, then **Disconnect…** and confirm config.txt in the Editor is back to its original text.
+
+If nothing changes audibly while the badge says *Connected*:
+- Check **Playback devices with Equalizer APO** on the Dashboard. If the device you listen through isn't ticked there, enable it in Equalizer APO's Configurator and restart.
+- Make sure Windows is actually playing through that device. The app can't tell which endpoint is in use.
+- Run the **Processing check** (Bypass on, measure; Bypass off, measure). If it says the change matches, the configuration is being processed correctly, and any problem is in the device routing.
+
+## Environment variables (testing only)
+
+| Variable | Effect |
+| --- | --- |
+| `DEISM_STUDIO_APO_CONFIG_DIR` | Redirects all integration to this folder instead of the real APO install. A visible "Test mode" banner is shown, and elevation is never offered. |
+| `DEISM_STUDIO_USER_DATA` | Uses this folder (absolute path) as the profile instead of `%APPDATA%\Deism Studio`. |
+
+Automated tests always set both, so they never touch the real Equalizer APO config or your real profile.
+
+## Verification log
+
+What was run on the development PC (Windows 10 Pro 19045, Node 24.15, Electron 45.6.1):
+
+| Check | Result |
+| --- | --- |
+| `npm run typecheck` | passes |
+| `npm test`: 204 Vitest tests in 14 files | all pass |
+| `npm run test:e2e`: 5 Playwright tests driving the real Electron app against a temp fixture and a local HTTP test server (no internet) | all pass (dev build) |
+| Game auto-switch e2e: a renamed copy of `node.exe` started as `DeismFakeGame.exe` | profile applied (EQ → Voice) within seconds; restored to Flat after the process exited |
+| System page in test mode | real read-only scan; toggling a switch was simulated and the real registry value was unchanged |
+| Native bindings, read-only | displays and max refresh, gamma ramp, mouse setting and NVIDIA vibrance all read correctly |
+| Real screen capture of the browser with a local page loaded | page renders in the right place under the address bar; hidden while the palette is open |
+| Same e2e suite against `release\win-unpacked\Deism Studio.exe` | all pass |
+| `npm run package` | produced `release\Deism-Studio-Setup-0.1.0.exe` with fuses applied; asar contains only `dist/` and `package.json` |
+| Packaged exe launched with `ELECTRON_RUN_AS_NODE=1` set | opens its window (before the fuse it exited with code 0 and no window) |
+| Installer round trip in `.install-test\` (inside the project), with fixture overrides | silent install OK; shortcuts and HKCU uninstall entry created; installed app connected a fixture; silent uninstall ran the hook, which restored the fixture config.txt byte-for-byte and removed only the `DeismStudio` folder; install folder, shortcuts and uninstall entry removed; profile and backups kept |
+| Read-only run against the **real** install (temp profile, no override): Connect preview (cancelled) and Processing check | found via registry; correct diff; device list matched the registry; Benchmark measured the stock chain (−6 dB plus `example.txt` bass lift); correctly reported Deism Studio's file as not loaded; every file in the real config folder unchanged |
+| Real `Benchmark.exe` integration test (read-only) | passes; live config.txt hash unchanged |
+| Core Audio on the real PC | lists every device with volume/mute/default; re-applying the same values (no-op writes) succeeded |
+| Web installer round trip in `.install-test\` (local server standing in for GitHub) | downloaded the app package, installed into the chosen folder, launched, uninstalled with nothing left behind |
+
+The unit and integration tests cover:
+- EQ serialization: exact text, determinism, newline-injection resistance
+- rejection of malformed input and clamping of out-of-range numbers
+- headroom math
+- byte-exact preservation and restoration (CRLF/LF/mixed, BOM, non-UTF-8 bytes, missing trailing newline, empty file)
+- repeat-connect idempotency
+- atomic updates, including a simulated rename failure that leaves the old file intact and no temp files
+- conflicts: tampered, duplicated or partial blocks; external edits; stale previews; foreign files
+- disconnect restoration, including keeping your other edits and your files in our folder
+- missing install / missing config / UTF-16 config
+- simulated permission denial with no changes
+- the exact plan handed to the elevated executor
+- plan executor allow-list and path-traversal rejection
+- store recovery from corrupt or invalid data
+- IPC validators
+- import/export validation
+- the real PowerShell helper in non-elevated test mode: writes, hash conflicts, swapped plan or staged files rejected, allow-list, unknown operations
+
+The feature e2e test covers:
+- **Browser:** start page, navigation, the page's sandbox/no-Node/separate-session flags, microphone request denied, popups becoming tabs, `file:` navigation blocked, `javascript:` refused, back/forward, closing tabs.
+- **Palette:** command palette applying a preset.
+- **Editing:** undo/redo (including an edit still waiting to be saved), A/B slots, dragging a curve point.
+- **Settings:** accent and search engine persisting across a restart, global hotkeys registered only while enabled, close-to-tray hiding the window.
+
+The main e2e tests cover:
+- renderer security flags
+- keyboard slider input and typed-value clamping
+- reset, presets, bypass
+- save, rename, duplicate-name error, delete
+- export, import, and an invalid import showing an error
+- preview with nothing written, then connect
+- live apply and bypass changing the generated file
+- external-edit conflict and overwrite
+- disconnect restoring the original bytes
+- persistence across a restart
+- the not-installed state
+- the uninstaller's `--uninstall-cleanup` command
+
+### Not verified / known limits
+
+- **Appearance vs. Deism:** web searches found no public screenshots, docs or listings for a Deism audio app, so it can't be compared. The UI is original. Send screenshots to refine it.
+- **Audible effect:**
+  - What's verified: Benchmark proves Equalizer APO's engine loads and applies the configuration it would load for real playback.
+  - What's not: nobody has listened yet, and Deism Studio's file has not been measured *loaded* on this PC, because connecting the real config requires your click (CLAUDE.md). After you Connect, run the Processing check with Bypass on, then off.
+- **UAC elevation path:** the empty-plan administrator test and the real connect-with-elevation path need someone to answer the Windows permission prompt, so they haven't been run. This PC doesn't need elevation anyway. The helper is tested in non-elevated test mode, including the empty plan.
+- **Device in use:** the app can show which endpoints have Equalizer APO registered, but not which one Windows is currently playing through, and not whether a pending Configurator change has taken effect without a restart.
+- **Scoping:** if config.txt ends with a `Device:`, `Channel:` or `Stage:` selection, our appended block inherits it. The preview warns about this.
+- **Encoding:** UTF-16 config.txt files are refused rather than edited.
+- **Curve drawing:** the response curve models GraphicEQ as log-frequency interpolation and draws the high-pass at 48 kHz. It's a close visual guide, not a measurement.
+- **Race window:** hash checks happen immediately before each atomic rename. A program writing in that tiny window could still race us.
+- **Threat model:** UAC is not a security boundary against malware already running as you. The hash checks raise the bar but can't make it one.
+- **System changes not exercised live:** automated tests use a dry-run backend, so the switches, screen colour, vibrance and power plan were never applied to the development PC. Their Windows APIs were verified read-only, and the logic with the dry-run backend.
+- **OpenRGB** is verified against a fake SDK server built from the protocol (version 0), not a real OpenRGB install. Effects other than a static colour aren't supported.
+- **Gamma ramps:** Windows rejects extreme ramps (the app reports which monitor refused), and some games in exclusive fullscreen reset them.
+- **Vibrance:** uses NVAPI functions that NVIDIA doesn't document publicly (the same ones community tools use). A future driver could change them.
+- **Auto-update** needs the GitHub owner set in `electron-builder.yml` (`publish:`) and a published release; until then Settings → Updates says it isn't linked.
+- **Browser limits:** it is a lightweight Chromium shell, not a full browser. There are no extensions, password manager, bookmarks sync or download manager (downloads use Windows' save dialog), and no favicons, because the app's own CSP blocks remote images. Some sites may still detect a non-standard browser.
+- **Tray menu:** its items (Bypass, presets, Quit) have no automated test. Close-to-tray and hotkey registration do.
+- **Unsigned build:**
+  - SmartScreen only checks files carrying the "downloaded from the internet" mark (Zone.Identifier). The locally built installer has none, so it runs on this PC without a warning; a copy downloaded through a browser or chat app will warn.
+  - Removing the warning everywhere requires signing with a code-signing certificate from a public CA. That costs money and needs identity verification. Once you have one, set `win.certificateFile` / `CSC_LINK` for electron-builder.
+  - A self-signed certificate only helps on PCs where you install it as trusted.
+
+## Project layout
+
+```
+src/shared/    pure logic (eq, config-block, presets, ipc validators, types)
+src/main/      Electron main: main.ts, ipc.ts, controller.ts, store.ts, errors.ts, apo/*
+src/preload/   contextBridge API
+src/renderer/  UI
+resources/     elevated-helper.ps1 (shipped as an extra resource)
+build/         icon.png / icon.ico (generated), installer.nsh (uninstall hook)
+scripts/       build.mjs (esbuild), make-icons.mjs, run-electron.mjs
+test/          Vitest unit/integration tests (temp dirs, in-code fixtures)
+e2e/           Playwright Electron tests
+```

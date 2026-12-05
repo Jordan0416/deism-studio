@@ -1,0 +1,315 @@
+/**
+ * IPC contract: channel names and request validators. The main process runs
+ * every incoming payload through these before acting on it.
+ */
+import { ValidationError, parseCurve, type EqCurve } from './eq';
+import { isPresetId, isUserPresetId, sanitizePresetName } from './presets';
+import { MAX_URL_INPUT, SEARCH_ENGINES, type SearchEngine } from './browser-url';
+import { ACCENTS, type Accent, BACKGROUNDS, type BackgroundStyle, BOOLEAN_SETTINGS, type FolderKind, type Settings, type TweakId } from './types';
+
+export const IPC = {
+  getState: 'ds:get-state',
+  updateCurve: 'ds:update-curve',
+  setBypass: 'ds:set-bypass',
+  resetCurve: 'ds:reset-curve',
+  applyPreset: 'ds:apply-preset',
+  savePreset: 'ds:save-preset',
+  overwritePreset: 'ds:overwrite-preset',
+  renamePreset: 'ds:rename-preset',
+  deletePreset: 'ds:delete-preset',
+  importPresets: 'ds:import-presets',
+  exportPresets: 'ds:export-presets',
+  updateSettings: 'ds:update-settings',
+  refreshStatus: 'ds:refresh-status',
+  previewConnect: 'ds:preview-connect',
+  connect: 'ds:connect',
+  previewDisconnect: 'ds:preview-disconnect',
+  disconnect: 'ds:disconnect',
+  applyNow: 'ds:apply-now',
+  openFolder: 'ds:open-folder',
+  measure: 'ds:measure',
+  probeElevation: 'ds:probe-elevation',
+  cyclePreset: 'ds:cycle-preset',
+  browserState: 'ds:browser-state',
+  browserNewTab: 'ds:browser-new-tab',
+  browserCloseTab: 'ds:browser-close-tab',
+  browserActivate: 'ds:browser-activate',
+  browserNavigate: 'ds:browser-navigate',
+  browserAction: 'ds:browser-action',
+  browserBounds: 'ds:browser-bounds',
+  browserClearData: 'ds:browser-clear-data',
+  // main -> renderer
+  browserChanged: 'ds:browser-changed',
+  shortcut: 'ds:shortcut',
+  // access gate (allowed while locked)
+  accessStatus: 'ds:access-status',
+  accessUnlock: 'ds:access-unlock',
+  accessForget: 'ds:access-forget',
+  // window chrome (allowed while locked)
+  windowAction: 'ds:window-action',
+  windowChanged: 'ds:window-changed',
+  // updates
+  updateStatus: 'ds:update-status',
+  updateCheck: 'ds:update-check',
+  updateInstall: 'ds:update-install',
+  updateChanged: 'ds:update-changed',
+  // system
+  systemState: 'ds:system-state',
+  systemRefreshSpecs: 'ds:system-refresh-specs',
+  systemSetTweak: 'ds:system-set-tweak',
+  systemRestoreTweaks: 'ds:system-restore-tweaks',
+  systemSetColor: 'ds:system-set-color',
+  systemResetColor: 'ds:system-reset-color',
+  systemRgbConnect: 'ds:system-rgb-connect',
+  systemRgbSet: 'ds:system-rgb-set',
+  systemRgbRestore: 'ds:system-rgb-restore',
+  systemOpen: 'ds:system-open',
+  systemBoost: 'ds:system-boost',
+  audioState: 'ds:audio-state',
+  audioSetVolume: 'ds:audio-set-volume',
+  audioSetMute: 'ds:audio-set-mute',
+  audioSetDefault: 'ds:audio-set-default',
+  systemNetwork: 'ds:system-network',
+  systemLatency: 'ds:system-latency',
+  // games
+  gamesState: 'ds:games-state',
+  gamesDetect: 'ds:games-detect',
+  gamesSave: 'ds:games-save',
+  gamesDelete: 'ds:games-delete',
+  gamesTest: 'ds:games-test',
+  gamesStop: 'ds:games-stop',
+  gamesChanged: 'ds:games-changed',
+  // main -> renderer
+  stateChanged: 'ds:state-changed',
+} as const;
+
+function obj(v: unknown, what: string): Record<string, unknown> {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new ValidationError(`${what} must be an object`);
+  return v as Record<string, unknown>;
+}
+
+function onlyKeys(o: Record<string, unknown>, allowed: string[], what: string): void {
+  for (const k of Object.keys(o)) {
+    if (!allowed.includes(k)) throw new ValidationError(`${what}: unexpected field "${k}"`);
+  }
+}
+
+export function vNone(v: unknown): void {
+  if (v !== undefined && v !== null) throw new ValidationError('This request takes no arguments');
+}
+
+export function vCurve(v: unknown): EqCurve {
+  return parseCurve(v);
+}
+
+export function vBool(v: unknown, what = 'value'): boolean {
+  if (typeof v !== 'boolean') throw new ValidationError(`${what} must be true or false`);
+  return v;
+}
+
+export function vPresetId(v: unknown): string {
+  if (!isPresetId(v)) throw new ValidationError('Unknown preset id');
+  return v;
+}
+
+export function vUserPresetId(v: unknown): string {
+  if (!isUserPresetId(v)) throw new ValidationError('Only your own presets can be changed');
+  return v;
+}
+
+export function vSavePreset(v: unknown): { name: string } {
+  const o = obj(v, 'request');
+  onlyKeys(o, ['name'], 'save preset');
+  return { name: sanitizePresetName(o.name) };
+}
+
+export function vRenamePreset(v: unknown): { id: string; name: string } {
+  const o = obj(v, 'request');
+  onlyKeys(o, ['id', 'name'], 'rename preset');
+  return { id: vUserPresetId(o.id), name: sanitizePresetName(o.name) };
+}
+
+export function vExportPresets(v: unknown): { ids: string[] } {
+  const o = obj(v, 'request');
+  onlyKeys(o, ['ids'], 'export presets');
+  if (!Array.isArray(o.ids) || o.ids.length === 0 || o.ids.length > 300) {
+    throw new ValidationError('Choose at least one preset to export');
+  }
+  return { ids: o.ids.map(vPresetId) };
+}
+
+export function vSettingsPatch(v: unknown): Partial<Settings> {
+  const o = obj(v, 'settings');
+  onlyKeys(o, [...BOOLEAN_SETTINGS, 'accent', 'searchEngine', 'background', 'motion', 'preferredOutput', 'preferredInput'], 'settings');
+  const out: Partial<Settings> = {};
+  for (const k of ['preferredOutput', 'preferredInput'] as const) {
+    if (!(k in o)) continue;
+    if (o[k] !== null && !isEndpointIdShared(o[k])) throw new ValidationError('Unknown audio device');
+    out[k] = o[k] as string | null;
+  }
+  if ('background' in o) {
+    if (!BACKGROUNDS.includes(o.background as BackgroundStyle)) throw new ValidationError('Unknown background');
+    out.background = o.background as BackgroundStyle;
+  }
+  if ('motion' in o) {
+    if (o.motion !== 'full' && o.motion !== 'reduced') throw new ValidationError('Unknown motion setting');
+    out.motion = o.motion;
+  }
+  for (const k of BOOLEAN_SETTINGS) {
+    if (k in o) out[k] = vBool(o[k], k);
+  }
+  if ('accent' in o) {
+    if (!ACCENTS.includes(o.accent as Accent)) throw new ValidationError('Unknown accent colour');
+    out.accent = o.accent as Accent;
+  }
+  if ('searchEngine' in o) {
+    if (!SEARCH_ENGINES.includes(o.searchEngine as SearchEngine)) throw new ValidationError('Unknown search engine');
+    out.searchEngine = o.searchEngine as SearchEngine;
+  }
+  return out;
+}
+
+// ----- system / games / window --------------------------------------------
+
+const TWEAK_IDS: readonly TweakId[] = ['gameMode', 'gameDvr', 'mouseAccel', 'highPerformance'];
+
+export function vSetTweak(v: unknown): { id: TweakId; on: boolean } {
+  const o = obj(v, 'request');
+  onlyKeys(o, ['id', 'on'], 'tweak');
+  if (!TWEAK_IDS.includes(o.id as TweakId)) throw new ValidationError('Unknown setting');
+  return { id: o.id as TweakId, on: vBool(o.on, 'on') };
+}
+
+export function vHexColor(v: unknown): string {
+  const o = obj(v, 'request');
+  onlyKeys(o, ['color'], 'rgb');
+  if (typeof o.color !== 'string' || !/^#[0-9a-f]{6}$/i.test(o.color)) throw new ValidationError('Colour must look like #RRGGBB');
+  return o.color.toLowerCase();
+}
+
+/** Windows Settings pages / web pages the renderer may ask main to open, plus detected vendor apps ("vendor:<id>"). */
+export const OPEN_TARGETS = ['ms-settings:display-advanced', 'ms-settings:display-advancedgraphics', 'ms-settings:gaming-gamemode', 'openrgb-site', 'equalizerapo-site'] as const;
+export type OpenTarget = (typeof OPEN_TARGETS)[number] | `vendor:${string}` | `mixer:${string}`;
+
+export function vOpenTarget(v: unknown): OpenTarget {
+  if (OPEN_TARGETS.includes(v as (typeof OPEN_TARGETS)[number])) return v as OpenTarget;
+  if (typeof v === 'string' && /^(vendor|mixer):[a-z0-9-]{1,30}$/.test(v)) return v as OpenTarget;
+  throw new ValidationError('That cannot be opened');
+}
+
+const ENDPOINT_RE = /^\{0\.0\.[01]\.00000000\}\.\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}$/;
+export function isEndpointIdShared(v: unknown): v is string {
+  return typeof v === 'string' && ENDPOINT_RE.test(v);
+}
+
+export function vEndpoint(v: unknown): string {
+  if (!isEndpointIdShared(v)) throw new ValidationError('Unknown audio device');
+  return v;
+}
+
+export function vAudioVolume(v: unknown): { id: string; value: number } {
+  const o = obj(v, 'request');
+  onlyKeys(o, ['id', 'value'], 'volume');
+  if (typeof o.value !== 'number' || !Number.isFinite(o.value)) throw new ValidationError('Volume must be a number');
+  return { id: vEndpoint(o.id), value: Math.round(Math.min(100, Math.max(0, o.value))) };
+}
+
+export function vAudioMute(v: unknown): { id: string; muted: boolean } {
+  const o = obj(v, 'request');
+  onlyKeys(o, ['id', 'muted'], 'mute');
+  return { id: vEndpoint(o.id), muted: vBool(o.muted, 'muted') };
+}
+
+export function vLatency(v: unknown): { host: string | null } {
+  const o = obj(v, 'request');
+  onlyKeys(o, ['host'], 'latency');
+  if (o.host === null || o.host === undefined || o.host === '') return { host: null };
+  const h = typeof o.host === 'string' ? o.host.trim().toLowerCase() : '';
+  const ipv4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+  const host = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+  if (!ipv4.test(h) && !host.test(h)) throw new ValidationError('Enter an IP address or a host name like example.com');
+  return { host: h };
+}
+
+export function vGameId(v: unknown): string {
+  if (typeof v !== 'string' || !/^game:[a-f0-9]{8,32}$/.test(v)) throw new ValidationError('Invalid profile id');
+  return v;
+}
+
+export function vWindowAction(v: unknown): 'minimize' | 'maximize' | 'close' {
+  if (v === 'minimize' || v === 'maximize' || v === 'close') return v;
+  throw new ValidationError('Unknown window action');
+}
+
+// ----- browser ---------------------------------------------------------
+
+export function vTabId(v: unknown): number {
+  if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1) throw new ValidationError('Invalid tab id');
+  return v;
+}
+
+export function vNewTab(v: unknown): { input: string | null } {
+  if (v === undefined || v === null) return { input: null };
+  const o = obj(v, 'request');
+  onlyKeys(o, ['input'], 'new tab');
+  if (o.input === undefined || o.input === null) return { input: null };
+  if (typeof o.input !== 'string' || o.input.length > MAX_URL_INPUT) throw new ValidationError('Address is too long');
+  return { input: o.input };
+}
+
+export function vNavigate(v: unknown): { id: number; input: string } {
+  const o = obj(v, 'request');
+  onlyKeys(o, ['id', 'input'], 'navigate');
+  if (typeof o.input !== 'string' || o.input.length > MAX_URL_INPUT) throw new ValidationError('Address is too long');
+  return { id: vTabId(o.id), input: o.input };
+}
+
+export function vTabAction(v: unknown): { id: number; action: 'back' | 'forward' | 'reload' | 'stop' } {
+  const o = obj(v, 'request');
+  onlyKeys(o, ['id', 'action'], 'tab action');
+  if (o.action !== 'back' && o.action !== 'forward' && o.action !== 'reload' && o.action !== 'stop') {
+    throw new ValidationError('Unknown tab action');
+  }
+  return { id: vTabId(o.id), action: o.action };
+}
+
+export function vBounds(v: unknown): { x: number; y: number; width: number; height: number; visible: boolean } {
+  const o = obj(v, 'bounds');
+  onlyKeys(o, ['x', 'y', 'width', 'height', 'visible'], 'bounds');
+  const n = (k: string) => {
+    const x = o[k];
+    if (typeof x !== 'number' || !Number.isFinite(x)) throw new ValidationError(`bounds.${k} must be a number`);
+    return Math.round(Math.min(Math.max(x, 0), 20000));
+  };
+  return { x: n('x'), y: n('y'), width: n('width'), height: n('height'), visible: vBool(o.visible, 'visible') };
+}
+
+const TOKEN_RE = /^[a-f0-9]{32}$/;
+
+export function vConnect(v: unknown): { token: string; elevate: boolean } {
+  const o = obj(v, 'request');
+  onlyKeys(o, ['token', 'elevate'], 'connect');
+  if (typeof o.token !== 'string' || !TOKEN_RE.test(o.token)) throw new ValidationError('Invalid preview token');
+  return { token: o.token, elevate: o.elevate === undefined ? false : vBool(o.elevate, 'elevate') };
+}
+
+export function vApplyNow(v: unknown): { force: boolean } {
+  const o = obj(v, 'request');
+  onlyKeys(o, ['force'], 'apply');
+  return { force: o.force === undefined ? false : vBool(o.force, 'force') };
+}
+
+const DEVICE_GUID_RE = /^\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}$/i;
+
+export function vMeasure(v: unknown): { deviceGuid: string | null } {
+  const o = obj(v, 'request');
+  onlyKeys(o, ['deviceGuid'], 'measure');
+  if (o.deviceGuid === null || o.deviceGuid === undefined) return { deviceGuid: null };
+  if (typeof o.deviceGuid !== 'string' || !DEVICE_GUID_RE.test(o.deviceGuid)) throw new ValidationError('Invalid device id');
+  return { deviceGuid: o.deviceGuid };
+}
+
+export function vFolder(v: unknown): FolderKind {
+  if (v === 'data' || v === 'backups' || v === 'apoConfig') return v;
+  throw new ValidationError('Unknown folder');
+}

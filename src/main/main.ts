@@ -1,0 +1,375 @@
+import { BrowserWindow, Menu, Tray, app, globalShortcut, nativeImage, safeStorage, session, shell } from 'electron';
+import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
+import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import accessKeys from '../../keys/access-keys.json';
+import { IPC, type OpenTarget } from '../shared/ipc';
+import { AccessManager, type KeyEntry } from './access';
+import { ApoAdapter, pathsFor } from './apo/adapter';
+import { listAudioDevices } from './apo/devices';
+import { createElevatedExecutor } from './apo/elevate';
+import { OVERRIDE_ENV, locateApo } from './apo/locate';
+import { runBenchmark } from './apo/measure';
+import { CoreAudio, DryRunAudio } from './audio/coreaudio';
+import { AudioService } from './audio/service';
+import { BrowserManager, browserSession } from './browser';
+import { Controller, type LiveTools } from './controller';
+import { AppError } from './errors';
+import { detectGames } from './games/detect';
+import { GameManager } from './games/manager';
+import { registerIpc } from './ipc';
+import { OpenRgbClient } from './rgb/openrgb';
+import { DryRunBackend, RealBackend } from './system/backend';
+import { latencyTest, networkInfo } from './system/network';
+import { listProcesses } from './system/processes';
+import { listInstalled } from './system/vendors';
+import { SystemService } from './system/service';
+import { collectSpecs } from './system/specs';
+import { Store } from './store';
+import { Updater } from './updater';
+
+const CLEANUP_FLAG = '--uninstall-cleanup';
+const isCleanup = process.argv.includes(CLEANUP_FLAG);
+
+// Isolated profile for automated tests; never used unless explicitly set.
+const userDataOverride = process.env.DEISM_STUDIO_USER_DATA;
+if (userDataOverride && path.isAbsolute(userDataOverride)) {
+  app.setPath('userData', userDataOverride);
+}
+
+const dataDir = app.getPath('userData');
+const backupDir = path.join(dataDir, 'backups');
+const testOverrideDir = process.env[OVERRIDE_ENV] ? path.resolve(process.env[OVERRIDE_ENV]!) : null;
+/** Test mode never changes the PC: system changes are simulated. */
+const testMode = testOverrideDir !== null;
+
+function resourcePath(name: string, devRelative: string): string {
+  return app.isPackaged ? path.join(process.resourcesPath, name) : path.join(app.getAppPath(), devRelative);
+}
+
+function buildController(): { ctrl: Controller; store: Store } {
+  const store = new Store(dataDir);
+  const elevated = createElevatedExecutor({
+    helperPath: resourcePath('elevated-helper.ps1', 'resources/elevated-helper.ps1'),
+    stagingRoot: path.join(dataDir, 'elevation-staging'),
+  });
+  const adapter = new ApoAdapter({ locate: () => locateApo(), stateFile: path.join(dataDir, 'integration.json'), backupDir, elevated });
+  const live: LiveTools = {
+    listDevices: listAudioDevices,
+    runBenchmark: (configDir, device) =>
+      runBenchmark({
+        benchmarkExe: path.join(path.dirname(configDir), 'Benchmark.exe'),
+        workDir: path.join(app.getPath('temp'), 'deism-studio'),
+        device: device ? { guid: device.guid, name: device.name, adapter: device.adapter } : null,
+      }),
+    probeElevation: async () => {
+      const loc = await locateApo();
+      if (!loc || loc.source === 'override') throw new AppError('NOT_INSTALLED', 'Equalizer APO was not found.');
+      await elevated([], pathsFor(loc.configDir), loc);
+    },
+  };
+  const ctrl = new Controller(store, adapter, { appVersion: app.getVersion(), dataDir, backupDir, testOverrideDir, live });
+  return { ctrl, store };
+}
+
+async function runUninstallCleanup(): Promise<void> {
+  let msg: string;
+  try {
+    const { ctrl, store } = buildController();
+    await store.load();
+    msg = await ctrl.uninstallCleanup();
+  } catch (e) {
+    msg = `Cleanup failed: ${e instanceof Error ? e.message : String(e)}`;
+  }
+  try {
+    mkdirSync(dataDir, { recursive: true });
+    appendFileSync(path.join(dataDir, 'uninstall-cleanup.log'), `${new Date().toISOString()} ${msg}\n`);
+  } catch {
+    /* ignore */
+  }
+  app.exit(0);
+}
+
+let mainWindow: BrowserWindow | null = null;
+let browser: BrowserManager | null = null;
+let tray: Tray | null = null;
+let quitting = false;
+
+const rendererFile = path.join(__dirname, '..', 'renderer', 'index.html');
+const rendererUrl = pathToFileURL(rendererFile).toString();
+const send = (channel: string, payload: unknown) => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
+};
+
+function showWindow(): void {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+async function pushState(ctrl: Controller, snapPromise?: Promise<unknown>): Promise<void> {
+  try {
+    send(IPC.stateChanged, await (snapPromise ?? ctrl.getState()));
+  } catch (e) {
+    console.error('[state] push failed', e);
+  }
+  refreshTray(ctrl);
+}
+
+let trayAccess: AccessManager | null = null;
+let traySystem: SystemService | null = null;
+
+function refreshTray(ctrl: Controller): void {
+  if (!tray) return;
+  const unlocked = trayAccess?.isUnlocked ?? false;
+  tray.setToolTip(`Deism Studio${ctrl.bypassed ? ' (bypassed)' : ''}`);
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: 'Open Deism Studio', click: showWindow },
+      { type: 'separator' },
+      { label: 'Bypass', type: 'checkbox', checked: ctrl.bypassed, enabled: unlocked, click: () => void pushState(ctrl, ctrl.setBypass(!ctrl.bypassed)) },
+      {
+        label: 'Preset',
+        enabled: unlocked,
+        submenu: ctrl.presetList().map((p) => ({ label: p.name, type: 'radio' as const, checked: p.active, click: () => void pushState(ctrl, ctrl.applyPreset(p.id)) })),
+      },
+      { label: 'Reset screen colour', enabled: unlocked, click: () => traySystem?.resetColor() },
+      { type: 'separator' },
+      { label: 'Quit', click: () => { quitting = true; app.quit(); } },
+    ]),
+  );
+}
+
+function createTray(ctrl: Controller): void {
+  const iconFile = resourcePath('tray.png', 'build/icon.png');
+  if (!existsSync(iconFile)) return;
+  tray = new Tray(nativeImage.createFromPath(iconFile).resize({ width: 16, height: 16 }));
+  tray.on('click', showWindow);
+  refreshTray(ctrl);
+}
+
+function applyHotkeys(ctrl: Controller, access: AccessManager): void {
+  globalShortcut.unregisterAll();
+  if (!ctrl.settings.globalHotkeys || !access.isUnlocked) return;
+  const failed: string[] = [];
+  const reg = (accel: string, fn: () => void) => {
+    if (!globalShortcut.register(accel, fn)) failed.push(accel);
+  };
+  reg('CommandOrControl+Alt+B', () => void pushState(ctrl, ctrl.setBypass(!ctrl.bypassed)));
+  reg('CommandOrControl+Alt+P', () => void pushState(ctrl, ctrl.cyclePreset()));
+  if (failed.length) ctrl.addNotices([{ level: 'warning', message: `These hotkeys are already used by another program: ${failed.join(', ')}` }]);
+}
+
+function createWindow(ctrl: Controller): void {
+  mainWindow = new BrowserWindow({
+    width: 1300,
+    height: 880,
+    minWidth: 1000,
+    minHeight: 660,
+    show: false,
+    // Frameless + transparent so the window itself has rounded corners (CSS).
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: true,
+    hasShadow: true,
+    skipTaskbar: testMode,
+    title: 'Deism Studio',
+    icon: app.isPackaged ? undefined : path.join(app.getAppPath(), 'build', 'icon.png'),
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload', 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      spellcheck: false,
+      devTools: !app.isPackaged,
+    },
+  });
+  // In test mode, never steal focus (e.g. from a game the user is playing).
+  mainWindow.once('ready-to-show', () => (testMode ? mainWindow?.showInactive() : mainWindow?.show()));
+  mainWindow.on('close', (e) => {
+    if (!quitting && tray && ctrl.settings.closeToTray) {
+      e.preventDefault();
+      mainWindow?.hide();
+    }
+  });
+  mainWindow.on('closed', () => {
+    browser?.destroy();
+    browser = null;
+    mainWindow = null;
+  });
+  const winState = () => send(IPC.windowChanged, { maximized: Boolean(mainWindow?.isMaximized()) });
+  mainWindow.on('maximize', winState);
+  mainWindow.on('unmaximize', winState);
+  mainWindow.on('focus', () => void pushStatusIfChanged(ctrl));
+  browser = new BrowserManager(
+    mainWindow,
+    () => ctrl.settings.searchEngine,
+    (state) => send(IPC.browserChanged, state),
+    (name) => send(IPC.shortcut, name),
+  );
+  void mainWindow.loadFile(rendererFile);
+}
+
+async function pushStatusIfChanged(ctrl: Controller): Promise<void> {
+  if (!mainWindow || !trayAccess?.isUnlocked) return;
+  const before = ctrl.previousStatus;
+  try {
+    const snap = await ctrl.refreshStatus();
+    if (!before || ctrl.statusKey(before) !== ctrl.statusKey(snap.apo)) send(IPC.stateChanged, snap);
+  } catch (e) {
+    console.error('[status] refresh failed', e);
+  }
+}
+
+function hardenSessions(): void {
+  session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
+  session.defaultSession.setPermissionCheckHandler(() => false);
+  const browserSes = browserSession();
+  app.on('web-contents-created', (_e, contents) => {
+    contents.on('will-attach-webview', (ev) => ev.preventDefault());
+    if (contents.session === browserSes) return;
+    contents.on('will-navigate', (ev, url) => {
+      if (url !== rendererUrl) ev.preventDefault();
+    });
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  });
+}
+
+if (isCleanup) {
+  app.whenReady().then(runUninstallCleanup, () => app.exit(0));
+} else if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', showWindow);
+  app.on('before-quit', () => {
+    quitting = true;
+  });
+  app.whenReady().then(async () => {
+    Menu.setApplicationMenu(null);
+    hardenSessions();
+    const { ctrl, store } = buildController();
+    ctrl.addNotices(await store.load());
+
+    const access = new AccessManager(accessKeys as KeyEntry[], path.join(dataDir, 'access.bin'), safeStorage, !app.isPackaged);
+    await access.init();
+    trayAccess = access;
+
+    const backend = testMode ? new DryRunBackend(new RealBackend()) : new RealBackend();
+    const system = new SystemService(backend, path.join(dataDir, 'system-state.json'), {
+      allow: () => store.get().settings.allowSystemChanges,
+      collectSpecs: (b) => collectSpecs(b.displays()),
+      rgbFactory: () => new OpenRgbClient(),
+      processes: listProcesses,
+      installed: listInstalled,
+      network: networkInfo,
+      latency: latencyTest,
+    });
+    await system.load();
+    traySystem = system;
+
+    const games = new GameManager(
+      store,
+      { eqState: () => ctrl.eqState(), applyPreset: (id) => ctrl.applyPreset(id), restoreEq: (c, id) => ctrl.restoreEq(c, id) },
+      system,
+      {
+        processes: listProcesses,
+        detect: detectGames,
+        onChange: () => {
+          const n = games.takeNotice();
+          if (n) ctrl.addTransientNotice(n);
+          send(IPC.gamesChanged, games.snapshot());
+          void pushState(ctrl);
+        },
+      },
+    );
+
+    const audio = new AudioService(testMode ? new DryRunAudio(new CoreAudio()) : new CoreAudio(), { installed: listInstalled, processes: listProcesses });
+    const updater = new Updater((s) => send(IPC.updateChanged, s), testMode);
+
+    const onUnlocked = () => {
+      if (access.isUnlocked) {
+        games.start();
+        void system.getSpecs();
+        // Re-apply what the user turned on last time (Boost, screen colour, RGB).
+        void system.startup(store.get().settings.gamingBoost).catch(() => undefined);
+        applyHotkeys(ctrl, access);
+      } else {
+        games.stopWatching();
+        globalShortcut.unregisterAll();
+      }
+      refreshTray(ctrl);
+    };
+
+    registerIpc(ctrl, () => mainWindow, rendererUrl, {
+      access,
+      audio,
+      updater,
+      system,
+      games,
+      onAccessChanged: onUnlocked,
+      windowAction: (a) => {
+        if (!mainWindow) return;
+        if (a === 'minimize') mainWindow.minimize();
+        else if (a === 'maximize') (mainWindow.isMaximized() ? mainWindow.unmaximize() : mainWindow.maximize());
+        else mainWindow.close();
+      },
+      openTarget: async (t: OpenTarget) => {
+        if (t.startsWith('mixer:')) {
+          const exe = audio.mixerPath(t.slice(6));
+          if (!exe) throw new AppError('NOT_INSTALLED', 'That app was not found on this PC.');
+          const err = await shell.openPath(exe);
+          if (err) throw new AppError('IO_ERROR', err);
+        } else if (t.startsWith('vendor:')) {
+          // The path comes from Deism Studio's own registry detection, never from the renderer.
+          const exe = system.vendorPath(t.slice(7));
+          if (!exe) throw new AppError('NOT_INSTALLED', 'That app was not found on this PC.');
+          const err = await shell.openPath(exe);
+          if (err) throw new AppError('IO_ERROR', err);
+        } else if (t === 'openrgb-site') {
+          await shell.openExternal('https://openrgb.org/');
+        } else if (t === 'equalizerapo-site') {
+          await shell.openExternal('https://sourceforge.net/projects/equalizerapo/');
+        } else {
+          await shell.openExternal(t);
+        }
+      },
+      browser: () => browser,
+      afterChange: () => refreshTray(ctrl),
+      onSettings: () => {
+        applyHotkeys(ctrl, access);
+        void games.poll();
+      },
+    });
+
+    createWindow(ctrl);
+    createTray(ctrl);
+    onUnlocked();
+    updater.start();
+    setInterval(() => void pushStatusIfChanged(ctrl), 10_000).unref();
+
+    let cleaned = false;
+    app.on('will-quit', (e) => {
+      globalShortcut.unregisterAll();
+      if (cleaned) return;
+      // Put back anything a game profile or the System page changed.
+      e.preventDefault();
+      cleaned = true;
+      // Never hang on exit: quit for real after cleanup or after 3 s at most.
+      const fallback = setTimeout(() => app.exit(0), 3000);
+      void games
+        .shutdown()
+        .catch(() => undefined)
+        .finally(() => {
+          system.shutdown();
+          audio.close();
+          clearTimeout(fallback);
+          // Re-quit on a later tick; app.quit() inside will-quit processing is ignored.
+          setTimeout(() => app.quit(), 0);
+        });
+    });
+  });
+  app.on('window-all-closed', () => app.quit());
+}

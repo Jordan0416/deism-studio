@@ -1,0 +1,76 @@
+appId: local.deismstudio.app
+productName: Deism Studio
+copyright: Personal project
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - package.json
+  - "!**/*.map"
+extraResources:
+  - from: resources/elevated-helper.ps1
+    to: elevated-helper.ps1
+  - from: build/icon.png
+    to: tray.png
+asar: true
+# koffi's native binary must live outside the asar archive.
+asarUnpack:
+  - node_modules/koffi/**
+# Electron fuses (baked into the exe):
+# - runAsNode off: ELECTRON_RUN_AS_NODE (exported by VS Code and some other
+#   Electron hosts) can no longer turn the app into a bare Node runtime that
+#   exits without opening a window. Also removes a code-execution vector.
+# - NODE_OPTIONS ignored, for the same hardening reason.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+win:
+  # nsis     = full offline installer (choose folder, everything inside)
+  # nsis-web = small downloader: choose folder, then it downloads Deism Studio
+  #            from the GitHub release (needs the publish: block / a release)
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: nsis-web
+      arch: [x64]
+  icon: build/icon.ico
+  # Unsigned personal build.
+  signAndEditExecutable: true
+nsis:
+  # Wizard installer: the user chooses the folder. electron-builder installs into a
+  # "deism-studio" sub-folder of the chosen location (unless the path already contains
+  # that name), so uninstalling removes only that folder. Per-user, no admin needed.
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: true
+  runAfterFinish: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Deism Studio
+  # Keep app data (presets + config.txt backups) unless the user removes it.
+  deleteAppDataOnUninstall: false
+  include: build/installer.nsh
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  artifactName: Deism-Studio-Setup-${version}.${ext}
+nsisWeb:
+  artifactName: Deism-Studio-Web-Setup-${version}.${ext}
+  include: build/installer.nsh
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: true
+  runAfterFinish: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Deism Studio
+# Auto-update source (GitHub Releases)
+publish:
+  provider: github
+  owner: Jordan0416
+  repo: deism-studio
+  releaseType: release

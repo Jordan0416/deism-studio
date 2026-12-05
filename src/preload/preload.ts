@@ -1,0 +1,115 @@
+/**
+ * Narrow bridge between the sandboxed renderer and the main process. Each
+ * method maps to exactly one validated IPC channel; no generic invoke, no
+ * Node APIs and no file paths are exposed.
+ */
+import { contextBridge, ipcRenderer } from 'electron';
+import { IPC } from '../shared/ipc';
+
+const call = (channel: string, arg?: unknown) => ipcRenderer.invoke(channel, arg);
+const on = (channel: string, cb: (payload: unknown) => void) => {
+  const listener = (_e: unknown, payload: unknown) => cb(payload);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+};
+
+const api = {
+  getState: () => call(IPC.getState),
+  updateCurve: (curve: unknown) => call(IPC.updateCurve, curve),
+  setBypass: (on: boolean) => call(IPC.setBypass, on),
+  resetCurve: () => call(IPC.resetCurve),
+  applyPreset: (id: string) => call(IPC.applyPreset, id),
+  savePreset: (name: string) => call(IPC.savePreset, { name }),
+  overwritePreset: (id: string) => call(IPC.overwritePreset, id),
+  renamePreset: (id: string, name: string) => call(IPC.renamePreset, { id, name }),
+  deletePreset: (id: string) => call(IPC.deletePreset, id),
+  importPresets: () => call(IPC.importPresets),
+  exportPresets: (ids: string[]) => call(IPC.exportPresets, { ids }),
+  updateSettings: (patch: unknown) => call(IPC.updateSettings, patch),
+  refreshStatus: () => call(IPC.refreshStatus),
+  previewConnect: () => call(IPC.previewConnect),
+  connect: (token: string, elevate: boolean) => call(IPC.connect, { token, elevate }),
+  previewDisconnect: () => call(IPC.previewDisconnect),
+  disconnect: (token: string, elevate: boolean) => call(IPC.disconnect, { token, elevate }),
+  applyNow: (force: boolean) => call(IPC.applyNow, { force }),
+  openFolder: (which: string) => call(IPC.openFolder, which),
+  measure: (deviceGuid: string | null) => call(IPC.measure, { deviceGuid }),
+  probeElevation: () => call(IPC.probeElevation),
+  cyclePreset: () => call(IPC.cyclePreset),
+  access: {
+    status: () => call(IPC.accessStatus),
+    unlock: (key: string) => call(IPC.accessUnlock, key),
+    forget: () => call(IPC.accessForget),
+  },
+  win: {
+    action: (a: 'minimize' | 'maximize' | 'close') => call(IPC.windowAction, a),
+    onChanged: (cb: (s: unknown) => void) => on(IPC.windowChanged, cb),
+  },
+  updates: {
+    status: () => call(IPC.updateStatus),
+    check: () => call(IPC.updateCheck),
+    install: () => call(IPC.updateInstall),
+    onChanged: (cb: (s: unknown) => void) => on(IPC.updateChanged, cb),
+  },
+  system: {
+    state: () => call(IPC.systemState),
+    refreshSpecs: () => call(IPC.systemRefreshSpecs),
+    setTweak: (id: string, onValue: boolean) => call(IPC.systemSetTweak, { id, on: onValue }),
+    restoreTweaks: () => call(IPC.systemRestoreTweaks),
+    setColor: (c: unknown) => call(IPC.systemSetColor, c),
+    resetColor: () => call(IPC.systemResetColor),
+    rgbConnect: () => call(IPC.systemRgbConnect),
+    rgbSet: (color: string) => call(IPC.systemRgbSet, { color }),
+    rgbRestore: () => call(IPC.systemRgbRestore),
+    open: (target: string) => call(IPC.systemOpen, target),
+    network: (refresh: boolean) => call(IPC.systemNetwork, refresh),
+    boost: (on: boolean) => call(IPC.systemBoost, on),
+    latency: (host: string | null) => call(IPC.systemLatency, { host }),
+  },
+  audio: {
+    state: () => call(IPC.audioState),
+    setVolume: (id: string, value: number) => call(IPC.audioSetVolume, { id, value }),
+    setMute: (id: string, muted: boolean) => call(IPC.audioSetMute, { id, muted }),
+    setDefault: (id: string) => call(IPC.audioSetDefault, id),
+  },
+  games: {
+    state: () => call(IPC.gamesState),
+    detect: () => call(IPC.gamesDetect),
+    save: (p: unknown) => call(IPC.gamesSave, p),
+    remove: (id: string) => call(IPC.gamesDelete, id),
+    test: (id: string) => call(IPC.gamesTest, id),
+    stop: () => call(IPC.gamesStop),
+    onChanged: (cb: (s: unknown) => void) => on(IPC.gamesChanged, cb),
+  },
+  onShortcut: (cb: (name: string) => void) => {
+    const listener = (_e: unknown, name: unknown) => {
+      if (name === 'palette' || name === 'newTab' || name === 'focusAddress') cb(name);
+    };
+    ipcRenderer.on(IPC.shortcut, listener);
+    return () => ipcRenderer.removeListener(IPC.shortcut, listener);
+  },
+  browser: {
+    state: () => call(IPC.browserState),
+    newTab: (input?: string) => call(IPC.browserNewTab, input ? { input } : undefined),
+    closeTab: (id: number) => call(IPC.browserCloseTab, id),
+    activate: (id: number) => call(IPC.browserActivate, id),
+    navigate: (id: number, input: string) => call(IPC.browserNavigate, { id, input }),
+    action: (id: number, action: string) => call(IPC.browserAction, { id, action }),
+    setBounds: (b: { x: number; y: number; width: number; height: number; visible: boolean }) => call(IPC.browserBounds, b),
+    clearData: () => call(IPC.browserClearData),
+    onChanged: (cb: (state: unknown) => void) => {
+      const listener = (_e: unknown, s: unknown) => cb(s);
+      ipcRenderer.on(IPC.browserChanged, listener);
+      return () => ipcRenderer.removeListener(IPC.browserChanged, listener);
+    },
+  },
+  onStateChanged: (cb: (snapshot: unknown) => void) => {
+    const listener = (_e: unknown, snap: unknown) => cb(snap);
+    ipcRenderer.on(IPC.stateChanged, listener);
+    return () => ipcRenderer.removeListener(IPC.stateChanged, listener);
+  },
+};
+
+contextBridge.exposeInMainWorld('deism', api);
+
+export type DeismApi = typeof api;

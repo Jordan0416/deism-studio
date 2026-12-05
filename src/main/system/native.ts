@@ -1,0 +1,197 @@
+/**
+ * Thin, typed Win32 bindings via koffi (no compiler, no admin, no drivers):
+ *  - display enumeration and refresh rates (EnumDisplayDevices/EnumDisplaySettings)
+ *  - gamma ramps (Get/SetDeviceGammaRamp) for screen colour
+ *  - mouse acceleration (SystemParametersInfo SPI_GET/SETMOUSE)
+ *  - NVIDIA digital vibrance via nvapi64.dll (present with NVIDIA drivers)
+ * Loaded lazily; every function fails soft when the API is unavailable.
+ */
+import type { DisplayInfo } from '../../shared/types';
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+type Koffi = typeof import('koffi');
+let k: Koffi | null = null;
+let w: Record<string, any> | null = null;
+
+function win(): Record<string, any> | null {
+  if (process.platform !== 'win32') return null;
+  if (w) return w;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    k = require('koffi') as Koffi;
+    const user32 = k.load('user32.dll');
+    const gdi32 = k.load('gdi32.dll');
+    const DISPLAY_DEVICEW = k.struct('DS_DISPLAY_DEVICEW', {
+      cb: 'uint32',
+      DeviceName: k.array('char16_t', 32, 'String'),
+      DeviceString: k.array('char16_t', 128, 'String'),
+      StateFlags: 'uint32',
+      DeviceID: k.array('char16_t', 128, 'String'),
+      DeviceKey: k.array('char16_t', 128, 'String'),
+    });
+    const DEVMODEW = k.struct('DS_DEVMODEW', {
+      dmDeviceName: k.array('char16_t', 32, 'String'),
+      dmSpecVersion: 'uint16',
+      dmDriverVersion: 'uint16',
+      dmSize: 'uint16',
+      dmDriverExtra: 'uint16',
+      dmFields: 'uint32',
+      u1: k.array('uint8', 16),
+      dmColor: 'int16',
+      dmDuplex: 'int16',
+      dmYResolution: 'int16',
+      dmTTOption: 'int16',
+      dmCollate: 'int16',
+      dmFormName: k.array('char16_t', 32, 'String'),
+      dmLogPixels: 'uint16',
+      dmBitsPerPel: 'uint32',
+      dmPelsWidth: 'uint32',
+      dmPelsHeight: 'uint32',
+      dmDisplayFlags: 'uint32',
+      dmDisplayFrequency: 'uint32',
+      tail: k.array('uint32', 8),
+    });
+    w = {
+      DISPLAY_DEVICEW,
+      DEVMODEW,
+      EnumDisplayDevicesW: user32.func('bool __stdcall EnumDisplayDevicesW(str16 lpDevice, uint32 iDevNum, _Inout_ DS_DISPLAY_DEVICEW *dd, uint32 flags)'),
+      EnumDisplaySettingsW: user32.func('bool __stdcall EnumDisplaySettingsW(str16 name, uint32 mode, _Inout_ DS_DEVMODEW *dm)'),
+      SystemParametersInfoW: user32.func('bool __stdcall SystemParametersInfoW(uint32 action, uint32 param, _Inout_ int32_t *pv, uint32 winIni)'),
+      CreateDCW: gdi32.func('void * __stdcall CreateDCW(str16 driver, str16 device, str16 port, void *pdm)'),
+      DeleteDC: gdi32.func('bool __stdcall DeleteDC(void *hdc)'),
+      GetDeviceGammaRamp: gdi32.func('bool __stdcall GetDeviceGammaRamp(void *hdc, _Out_ uint16_t *ramp)'),
+      SetDeviceGammaRamp: gdi32.func('bool __stdcall SetDeviceGammaRamp(void *hdc, uint16_t *ramp)'),
+    };
+    return w;
+  } catch {
+    return null;
+  }
+}
+
+const ENUM_CURRENT = 0xffffffff;
+
+export function listDisplays(): DisplayInfo[] {
+  const a = win();
+  if (!a) return [];
+  const out: DisplayInfo[] = [];
+  for (let i = 0; i < 16; i++) {
+    const dd: any = { cb: k!.sizeof(a.DISPLAY_DEVICEW) };
+    if (!a.EnumDisplayDevicesW(null, i, dd, 0)) break;
+    if (!(dd.StateFlags & 0x1)) continue; // attached to desktop
+    const mon: any = { cb: k!.sizeof(a.DISPLAY_DEVICEW) };
+    const monName = a.EnumDisplayDevicesW(dd.DeviceName, 0, mon, 0) ? String(mon.DeviceString) : '';
+    const cur: any = { dmSize: k!.sizeof(a.DEVMODEW) };
+    if (!a.EnumDisplaySettingsW(dd.DeviceName, ENUM_CURRENT, cur)) continue;
+    let max = cur.dmDisplayFrequency;
+    for (let m = 0; m < 2000; m++) {
+      const dm: any = { dmSize: k!.sizeof(a.DEVMODEW) };
+      if (!a.EnumDisplaySettingsW(dd.DeviceName, m, dm)) break;
+      if (dm.dmPelsWidth === cur.dmPelsWidth && dm.dmPelsHeight === cur.dmPelsHeight) max = Math.max(max, dm.dmDisplayFrequency);
+    }
+    out.push({
+      device: String(dd.DeviceName),
+      name: monName && !/^generic/i.test(monName) ? monName : `Display ${out.length + 1}`,
+      primary: Boolean(dd.StateFlags & 0x4),
+      width: cur.dmPelsWidth,
+      height: cur.dmPelsHeight,
+      refreshHz: cur.dmDisplayFrequency,
+      maxRefreshHz: max,
+    });
+  }
+  return out;
+}
+
+function withDc<T>(device: string, fn: (hdc: unknown) => T): T | null {
+  const a = win();
+  if (!a) return null;
+  const hdc = a.CreateDCW(null, device, null, null);
+  if (!hdc) return null;
+  try {
+    return fn(hdc);
+  } finally {
+    a.DeleteDC(hdc);
+  }
+}
+
+export function getGammaRamp(device: string): Uint16Array | null {
+  const ramp = new Uint16Array(768);
+  const ok = withDc(device, (hdc) => win()!.GetDeviceGammaRamp(hdc, ramp));
+  return ok ? ramp : null;
+}
+
+export function setGammaRamp(device: string, ramp: Uint16Array): boolean {
+  return withDc(device, (hdc) => Boolean(win()!.SetDeviceGammaRamp(hdc, ramp))) ?? false;
+}
+
+/** "Enhance pointer precision": SPI_GETMOUSE returns [threshold1, threshold2, acceleration]. */
+export function getMouseAccel(): boolean | null {
+  const a = win();
+  if (!a) return null;
+  const v = new Int32Array(3);
+  return a.SystemParametersInfoW(0x0003, 0, v, 0) ? v[2] !== 0 : null;
+}
+
+export function setMouseAccel(on: boolean): boolean {
+  const a = win();
+  if (!a) return false;
+  const v = Int32Array.from(on ? [6, 10, 1] : [0, 0, 0]);
+  return Boolean(a.SystemParametersInfoW(0x0004, 0, v, 0x1 | 0x2)); // SPIF_UPDATEINIFILE | SPIF_SENDCHANGE
+}
+
+// ----- NVIDIA digital vibrance (NVAPI) ------------------------------------
+
+let nv: { handles: unknown[]; get: (h: unknown) => { cur: number; max: number } | null; set: (h: unknown, lvl: number) => boolean } | null | undefined;
+
+function nvapi() {
+  if (nv !== undefined) return nv;
+  nv = null;
+  if (!win()) return nv;
+  try {
+    const lib = k!.load('nvapi64.dll');
+    const qi = lib.func('void * __cdecl nvapi_QueryInterface(uint32 id)');
+    const INFO = k!.struct('DS_NV_DVC_INFO', { version: 'uint32', currentLevel: 'int32', minLevel: 'int32', maxLevel: 'int32' });
+    const pInit = k!.proto('int __cdecl DS_NvInit()');
+    const pEnum = k!.proto('int __cdecl DS_NvEnum(int i, _Out_ void **h)');
+    const pGet = k!.proto('int __cdecl DS_NvGetDVC(void *h, uint32 out, _Inout_ DS_NV_DVC_INFO *info)');
+    const pSet = k!.proto('int __cdecl DS_NvSetDVC(void *h, uint32 out, int level)');
+    const fn = (id: number) => qi(id);
+    const init = fn(0x0150e828);
+    if (!init || k!.call(init, pInit) !== 0) return nv;
+    const fEnum = fn(0x9abdd40d);
+    const fGet = fn(0x4085de45);
+    const fSet = fn(0x172409b4);
+    if (!fEnum || !fGet || !fSet) return nv;
+    const handles: unknown[] = [];
+    for (let i = 0; i < 8; i++) {
+      const h = [null];
+      if (k!.call(fEnum, pEnum, i, h) !== 0) break;
+      handles.push(h[0]);
+    }
+    const size = k!.sizeof(INFO);
+    nv = {
+      handles,
+      get: (h) => {
+        const info: any = { version: size | (1 << 16) };
+        return k!.call(fGet, pGet, h, 0, info) === 0 ? { cur: info.currentLevel, max: info.maxLevel } : null;
+      },
+      set: (h, lvl) => k!.call(fSet, pSet, h, 0, lvl) === 0,
+    };
+  } catch {
+    nv = null;
+  }
+  return nv;
+}
+
+/** Current vibrance per NVIDIA display: level and the driver's maximum level. */
+export function getVibrance(): { cur: number; max: number }[] | null {
+  const n = nvapi();
+  if (!n || !n.handles.length) return null;
+  const out = n.handles.map((h) => n.get(h)).filter((x): x is { cur: number; max: number } => x !== null);
+  return out.length ? out : null;
+}
+
+export function setVibranceLevels(levels: number[]): boolean {
+  const n = nvapi();
+  if (!n) return false;
+  return n.handles.every((h, i) => (levels[i] === undefined ? true : n.set(h, levels[i]!)));
+}

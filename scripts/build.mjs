@@ -1,0 +1,48 @@
+// Bundles main, preload and renderer with esbuild into dist/.
+import { build } from 'esbuild';
+import { createHash } from 'node:crypto';
+import { cpSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const dist = join(root, 'dist');
+rmSync(dist, { recursive: true, force: true });
+mkdirSync(join(dist, 'renderer'), { recursive: true });
+
+const common = { bundle: true, sourcemap: false, logLevel: 'info', target: 'es2023', legalComments: 'none' };
+// The main process refuses to elevate a helper whose hash differs from this.
+const helperSha = createHash('sha256').update(readFileSync(join(root, 'resources/elevated-helper.ps1'))).digest('hex');
+
+await Promise.all([
+  build({
+    ...common,
+    entryPoints: [join(root, 'src/main/main.ts')],
+    outfile: join(dist, 'main/main.js'),
+    platform: 'node',
+    format: 'cjs',
+    // Native/runtime modules stay in node_modules (koffi ships a .node binary).
+    external: ['electron', 'koffi', 'electron-updater'],
+    define: { __HELPER_SHA256__: JSON.stringify(helperSha) },
+  }),
+  build({
+    ...common,
+    entryPoints: [join(root, 'src/preload/preload.ts')],
+    outfile: join(dist, 'preload/preload.js'),
+    platform: 'node',
+    format: 'cjs',
+    external: ['electron'],
+  }),
+  build({
+    ...common,
+    entryPoints: [join(root, 'src/renderer/app.ts')],
+    outfile: join(dist, 'renderer/app.js'),
+    platform: 'browser',
+    format: 'iife',
+  }),
+]);
+
+for (const f of ['index.html', 'styles.css']) {
+  cpSync(join(root, 'src/renderer', f), join(dist, 'renderer', f));
+}
+console.log('build complete -> dist/');

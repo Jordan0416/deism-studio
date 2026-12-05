@@ -1,0 +1,576 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Deism Studio</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body data-accent="cyan">
+    <div class="shell" id="shell">
+    <canvas id="bg" class="bg-in" aria-hidden="true"></canvas>
+    <div class="intro" id="intro" hidden aria-hidden="true">
+      <canvas class="intro-canvas"></canvas>
+      <div class="intro-word"><span class="w1">DEISM</span><span class="w2">STUDIO</span></div>
+      <div class="intro-meta"><span>sound</span><i></i><span>games</span><i></i><span>system</span></div>
+    </div>
+    <header class="titlebar">
+      <div class="titlebar-brand">
+        <svg class="brand-mark sm" viewBox="0 0 32 32" aria-hidden="true">
+          <rect x="1" y="1" width="30" height="30" rx="8" class="mark-bg" />
+          <rect x="7" y="14" width="3" height="11" rx="1.5" class="mark-bar" />
+          <rect x="12.5" y="8" width="3" height="17" rx="1.5" class="mark-bar" />
+          <rect x="18" y="11" width="3" height="14" rx="1.5" class="mark-bar" />
+          <rect x="23.5" y="17" width="3" height="8" rx="1.5" class="mark-bar" />
+        </svg>
+        <span>Deism Studio</span>
+      </div>
+      <button type="button" class="palette-trigger" id="open-palette" aria-label="Open command palette (Ctrl+K)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4 4" /></svg>
+        <span>Search or run a command</span>
+        <kbd>Ctrl K</kbd>
+      </button>
+      <div class="window-controls">
+        <button type="button" class="wc" id="wc-min" aria-label="Minimize"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8" /></svg></button>
+        <button type="button" class="wc" id="wc-max" aria-label="Maximize"><svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="2" width="8" height="8" rx="2" /></svg></button>
+        <button type="button" class="wc close" id="wc-close" aria-label="Close"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2.5 2.5 7 7m0-7-7 7" /></svg></button>
+      </div>
+    </header>
+
+    <div class="lock" id="lock" hidden>
+      <form class="lock-card" id="lock-form" autocomplete="off">
+        <div class="lock-emblem" aria-hidden="true">
+          <div class="lock-ring"></div>
+          <div class="lock-bars"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+          <svg class="brand-mark lg" viewBox="0 0 32 32" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="8" class="mark-bg" /><rect x="7" y="14" width="3" height="11" rx="1.5" class="mark-bar" /><rect x="12.5" y="8" width="3" height="17" rx="1.5" class="mark-bar" /><rect x="18" y="11" width="3" height="14" rx="1.5" class="mark-bar" /><rect x="23.5" y="17" width="3" height="8" rx="1.5" class="mark-bar" /></svg>
+        </div>
+        <p class="eyebrow">Deism Studio</p>
+        <h1>Unlock your studio</h1>
+        <p class="muted">Enter your access key once. It stays remembered on this PC, encrypted for your Windows account.</p>
+        <label class="key-field">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4" /><path d="m11 12 9-9M17 6l3 3M14.5 8.5l2 2" /></svg>
+          <input id="lock-input" type="text" spellcheck="false" autocomplete="off" placeholder="DS-XXXXX-XXXXX-XXXXX-XXXXX" aria-label="Access key" maxlength="40" />
+        </label>
+        <div class="key-progress" aria-hidden="true"><span id="lock-progress"></span></div>
+        <button type="submit" class="btn primary wide" id="lock-submit"><span>Unlock</span></button>
+        <p class="lock-error" id="lock-error" role="alert"></p>
+        <p class="muted small lock-foot">No key? Ask the person who sent you Deism Studio.</p>
+      </form>
+    </div>
+
+    <div class="onboard" id="onboard" hidden>
+      <div class="onb-card" role="dialog" aria-modal="true" aria-labelledby="onb-title">
+        <div class="onb-steps" id="onb-steps" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
+        <div class="onb-body" id="onb-body"></div>
+        <div class="onb-actions">
+          <button type="button" class="btn" id="onb-skip">Skip setup</button>
+          <button type="button" class="btn primary" id="onb-next">Get started</button>
+        </div>
+      </div>
+    </div>
+    <div class="app">
+      <aside class="sidebar" aria-label="Main navigation">
+        <nav class="nav">
+          <button class="nav-item" data-nav="dashboard" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13h7V4H4zm9 7h7V11h-7zM4 20h7v-5H4zm9-11h7V4h-7z" /></svg>
+            <span>Dashboard</span>
+          </button>
+          <button class="nav-item" data-nav="equalizer" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v6M6 14v6M12 4v2M12 10v10M18 4v10M18 18v2M3.5 12h5M9.5 8h5M15.5 16h5" /></svg>
+            <span>Equalizer</span>
+          </button>
+          <button class="nav-item" data-nav="presets" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16l-7-4-7 4z" /></svg>
+            <span>Presets</span>
+          </button>
+          <button class="nav-item" data-nav="audio" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14v-2a8 8 0 0 1 16 0v2M4 14a2 2 0 0 1 2-2h1v7H6a2 2 0 0 1-2-2zm16 0a2 2 0 0 0-2-2h-1v7h1a2 2 0 0 0 2-2z" /></svg>
+            <span>Audio</span>
+          </button>
+          <button class="nav-item" data-nav="games" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8h10a5 5 0 0 1 4.8 6.4l-.6 2A3 3 0 0 1 16 17.6L14.6 16H9.4L8 17.6a3 3 0 0 1-5.2-1.2l-.6-2A5 5 0 0 1 7 8zM7.5 11v3M6 12.5h3M15.5 12h.01M17.5 13.5h.01" /></svg>
+            <span>Games</span>
+          </button>
+          <button class="nav-item" data-nav="system" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" /><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4" /></svg>
+            <span>System</span>
+          </button>
+          <button class="nav-item" data-nav="browser" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c2.5 2.6 3.6 5.4 3.6 8.5s-1.1 5.9-3.6 8.5c-2.5-2.6-3.6-5.4-3.6-8.5S9.5 6.1 12 3.5z" /></svg>
+            <span>Browser</span>
+          </button>
+          <button class="nav-item" data-nav="settings" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm7.4-3a7.4 7.4 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-2-1.2L14.5 3h-5l-.4 2.6a7.6 7.6 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6a7.4 7.4 0 0 0 0 2.4l-2 1.6 2 3.4 2.4-1c.6.5 1.3.9 2 1.2l.4 2.6h5l.4-2.6c.7-.3 1.4-.7 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2z" /></svg>
+            <span>Settings</span>
+          </button>
+        </nav>
+        <div class="sidebar-foot">
+          <div class="status-pill" id="sidebar-status" role="status" aria-live="polite">Checking…</div>
+          <label class="switch-row bypass-row">
+            <span>Bypass</span>
+            <input type="checkbox" role="switch" id="sidebar-bypass" class="switch" />
+          </label>
+        </div>
+      </aside>
+
+      <main class="content" id="content">
+        <div id="banners" class="banners"></div>
+
+        <!-- Dashboard -->
+        <section class="page" data-page="dashboard" aria-labelledby="h-dashboard">
+          <header class="page-head">
+            <p class="eyebrow">Overview</p>
+            <h1 id="h-dashboard">Dashboard</h1>
+            <p class="lede">Connection state and the sound settings Deism Studio would write.</p>
+          </header>
+          <article class="card boost-card mini">
+            <div class="boost-main">
+              <div><h2 class="boost-title">Gaming Boost</h2><p class="muted small" id="dash-boost-text">Every recommended gaming setting, one switch.</p></div>
+              <label class="big-switch"><input type="checkbox" role="switch" id="dash-boost" aria-label="Gaming Boost" /><span class="track"><span class="knob"></span></span></label>
+            </div>
+          </article>          <div class="grid-2">
+            <article class="card" aria-labelledby="h-conn">
+              <div class="card-head">
+                <h2 id="h-conn">Equalizer APO</h2>
+                <span class="badge" id="dash-badge">…</span>
+              </div>
+              <p class="muted" id="dash-conn-text"></p>
+              <ul class="problems" id="dash-problems"></ul>
+              <dl class="kv" id="dash-paths"></dl>
+              <div class="actions" id="dash-actions"></div>
+            </article>
+            <article class="card" aria-labelledby="h-sound">
+              <div class="card-head">
+                <h2 id="h-sound">Current sound</h2>
+                <span class="badge" id="dash-preset-badge"></span>
+              </div>
+              <div class="mini-curve" id="dash-curve"></div>
+              <dl class="kv" id="dash-sound"></dl>
+              <div class="actions">
+                <button type="button" class="btn" data-nav="equalizer">Open Equalizer</button>
+                <button type="button" class="btn" data-nav="presets">Browse presets</button>
+              </div>
+            </article>
+          </div>
+          <article class="card" aria-labelledby="h-check">
+            <div class="card-head">
+              <h2 id="h-check">Processing check</h2>
+              <span class="badge" id="check-badge">Not measured</span>
+            </div>
+            <div>
+              <h3 class="subhead">Playback devices with Equalizer APO</h3>
+              <p class="muted small">Read from the Windows audio registry entries that Equalizer APO's Configurator writes. Changes in the Configurator take effect after a restart.</p>
+              <ul class="device-list" id="check-devices"></ul>
+            </div>
+            <div class="measure-row">
+              <label class="field-inline">
+                <span>Measure as</span>
+                <select id="check-device" aria-label="Device to evaluate the configuration for"></select>
+              </label>
+              <button type="button" class="btn primary" id="btn-measure">Measure through Equalizer APO</button>
+            </div>
+            <p class="muted small">Runs Equalizer APO's own Benchmark.exe offline on a test impulse using its current configuration, then measures the result. Nothing is played, recorded or changed. Measure once with Bypass on and once with it off: the difference is exactly what Deism Studio adds.</p>
+            <div id="check-result" class="check-result"></div>
+          </article>
+          <article class="card note" aria-labelledby="h-honest">
+            <h2 id="h-honest">What this app can and cannot see</h2>
+            <ul>
+              <li>Deism Studio writes Equalizer APO configuration text. It does not capture, meter or analyse live audio, so there are no level meters.</li>
+              <li>Which playback devices Equalizer APO processes is chosen in Equalizer APO's own Configurator. Deism Studio reads that registration above, but cannot tell which device Windows is currently playing through.</li>
+              <li>"Connected" means config.txt includes Deism Studio's file and that file is intact on disk, checked again every time this window gains focus.</li>
+            </ul>
+          </article>
+        </section>
+
+        <!-- Equalizer -->
+        <section class="page" data-page="equalizer" aria-labelledby="h-eq">
+          <header class="page-head row">
+            <div>
+              <p class="eyebrow">Tune</p>
+              <h1 id="h-eq">Equalizer</h1>
+              <p class="lede" id="eq-apply-line"></p>
+            </div>
+            <div class="toolbar">
+              <label class="field-inline">
+                <span>Preset</span>
+                <select id="eq-preset" aria-label="Active preset"></select>
+              </label>
+              <button type="button" class="btn" id="eq-save">Save as…</button>
+              <div class="segmented" role="group" aria-label="A/B compare">
+                <button type="button" id="ab-a" aria-pressed="true" title="Compare slot A">A</button>
+                <button type="button" id="ab-b" aria-pressed="false" title="Compare slot B">B</button>
+              </div>
+              <div class="segmented" role="group" aria-label="History">
+                <button type="button" id="eq-undo" title="Undo (Ctrl+Z)" aria-label="Undo">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7 4 12l5 5M4 12h11a5 5 0 0 1 0 10h-2" /></svg>
+                </button>
+                <button type="button" id="eq-redo" title="Redo (Ctrl+Shift+Z)" aria-label="Redo">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 7 5 5-5 5M20 12H9a5 5 0 0 0 0 10h2" /></svg>
+                </button>
+              </div>
+              <button type="button" class="btn" id="eq-reset" title="Set all bands and preamp to 0 dB, high-pass off">Reset to flat</button>
+              <label class="switch-row boxed">
+                <span>Bypass</span>
+                <input type="checkbox" role="switch" id="eq-bypass" class="switch" />
+              </label>
+            </div>
+          </header>
+
+          <article class="card curve-card">
+            <div class="curve-legend" id="eq-legend"></div>
+            <div class="curve-wrap" id="eq-curve" role="img" aria-label="Equalizer frequency response curve. Drag the points to adjust bands."></div>
+            <div class="readout" id="eq-readout" aria-live="polite"></div>
+          </article>
+
+          <article class="card">
+            <div class="sliders" id="eq-sliders"></div>
+            <div class="hp-row">
+              <label class="switch-row">
+                <input type="checkbox" role="switch" id="hp-enabled" class="switch" />
+                <span>High-pass filter</span>
+              </label>
+              <input type="range" id="hp-freq-range" min="10" max="250" step="1" aria-label="High-pass cutoff frequency in hertz" />
+              <label class="num">
+                <input type="number" id="hp-freq" min="10" max="250" step="1" aria-label="High-pass cutoff frequency in hertz (number)" />
+                <span>Hz</span>
+              </label>
+              <span class="muted small">2nd-order (12 dB/oct) Butterworth. Removes content below the cutoff.</span>
+            </div>
+            <p class="muted small hint">
+              Drag points on the curve, or Tab to a slider and use the arrow keys (0.5 dB), Page Up/Down, Home/End. Type exact values in the number boxes. Double-click a slider to zero it.
+            </p>
+          </article>
+        </section>
+
+        <!-- Presets -->
+        <section class="page" data-page="presets" aria-labelledby="h-presets">
+          <header class="page-head row">
+            <div>
+              <p class="eyebrow">Library</p>
+              <h1 id="h-presets">Presets</h1>
+              <p class="lede">Starting presets are adjustable starting points to tune by ear, not guaranteed competitive advantages.</p>
+            </div>
+            <div class="toolbar">
+              <button type="button" class="btn" id="pr-import">Import JSON…</button>
+              <button type="button" class="btn" id="pr-export-sel" disabled>Export selected…</button>
+              <button type="button" class="btn" id="pr-export-all">Export my presets…</button>
+            </div>
+          </header>
+          <form class="card save-row" id="pr-save-form">
+            <label for="pr-save-name">Save the current curve as a new preset</label>
+            <input id="pr-save-name" type="text" maxlength="40" placeholder="Preset name" autocomplete="off" />
+            <button type="submit" class="btn primary">Save preset</button>
+          </form>
+          <div class="preset-list" id="pr-list"></div>
+        </section>
+
+        <!-- Audio -->
+        <section class="page" data-page="audio" aria-labelledby="h-audio">
+          <header class="page-head row">
+            <div>
+              <p class="eyebrow">Devices</p>
+              <h1 id="h-audio">Audio &amp; mixer</h1>
+              <p class="lede">Choose your headphones and mic, and mix every device. Windows remembers these settings after a restart.</p>
+            </div>
+            <div class="toolbar"><button type="button" class="btn" id="audio-refresh">Refresh</button></div>
+          </header>
+          <div class="grid-2">
+            <article class="card"><div class="card-head"><h2 id="aud-output">Headphones &amp; speakers</h2><span class="badge" id="aud-out-badge"></span></div><div class="dev-list" id="aud-outputs"></div></article>
+            <article class="card"><div class="card-head"><h2 id="aud-input">Microphone</h2><span class="badge" id="aud-in-badge"></span></div><div class="dev-list" id="aud-inputs"></div></article>
+          </div>
+          <article class="card">
+            <div class="card-head"><h2 id="aud-mixer">Mixer</h2><span class="badge" id="aud-mixer-badge"></span></div>
+            <div class="mixer" id="aud-mixer-strips"></div>
+            <p class="muted small" id="aud-mixer-note"></p>
+          </article>
+          <article class="card"><div class="card-head"><h2 id="aud-apps">Mixer apps</h2></div><div id="aud-apps-body"></div></article>
+        </section>
+        <!-- Games -->
+        <section class="page" data-page="games" aria-labelledby="h-games">
+          <header class="page-head row">
+            <div>
+              <p class="eyebrow">Play</p>
+              <h1 id="h-games">Game profiles</h1>
+              <p class="lede">When a game starts, its profile switches your EQ, screen colour, RGB and power plan. When it closes, everything goes back.</p>
+            </div>
+            <div class="toolbar">
+              <label class="switch-row boxed"><span>Auto-switch</span><input type="checkbox" role="switch" class="switch" id="games-auto" /></label>
+              <button type="button" class="btn" id="games-detect">Find my games</button>
+              <button type="button" class="btn primary" id="games-new">New profile</button>
+            </div>
+          </header>
+          <div class="active-strip" id="games-active"></div>
+          <article class="card" id="games-detected" hidden></article>
+          <div class="profile-list" id="games-list"></div>
+        </section>
+
+        <!-- System -->
+        <section class="page" data-page="system" aria-labelledby="h-system">
+          <header class="page-head row">
+            <div>
+              <p class="eyebrow">Performance</p>
+              <h1 id="h-system">System</h1>
+              <p class="lede">Your PC's specs, what's worth changing for gaming, and simple on/off switches. Every change can be undone.</p>
+            </div>
+            <div class="toolbar"><button type="button" class="btn" id="sys-refresh">Rescan PC</button></div>
+          </header>
+          <article class="card boost-card" id="boost-card">
+            <div class="boost-main">
+              <div>
+                <p class="eyebrow">One switch</p>
+                <h2 id="sys-boost" class="boost-title">Gaming Boost</h2>
+                <p class="muted">Turns on every recommended Windows gaming setting at once, keeps them on every time Deism Studio starts, and turns them back exactly how they were when you switch it off.</p>
+              </div>
+              <label class="big-switch"><input type="checkbox" role="switch" id="boost-toggle" aria-label="Gaming Boost" /><span class="track"><span class="knob"></span></span></label>
+            </div>
+            <ul class="boost-list" id="boost-list"></ul>
+          </article>          <article class="card allow-card">
+            <label class="setting big">
+              <input type="checkbox" role="switch" class="switch" id="set-allowSystemChanges" />
+              <span>
+                <strong>Allow Deism Studio to make changes to this PC</strong>
+                <span class="muted">Needed for the switches below, screen colour, RGB and game-profile power plans. Nothing changes until you use them, and "Restore originals" undoes every Windows setting Deism Studio changed.</span>
+              </span>
+            </label>
+          </article>
+          <div class="grid-2">
+            <article class="card">
+              <div class="card-head"><h2 id="sys-performance">Recommended for gaming</h2><span class="badge" id="sys-rec-count"></span></div>
+              <ul class="rec-list" id="sys-recs"></ul>
+            </article>
+            <article class="card">
+              <div class="card-head"><h2>Quick switches</h2><button type="button" class="btn small" id="sys-restore">Restore originals</button></div>
+              <div class="tweak-list" id="sys-tweaks"></div>
+            </article>
+          </div>
+          <article class="card">
+            <div class="card-head"><h2 id="sys-overview">Your PC</h2><span class="muted small" id="sys-specs-time"></span></div>
+            <div class="spec-grid" id="sys-specs"></div>
+          </article>
+          <div class="grid-2">
+            <article class="card">
+              <div class="card-head"><h2 id="sys-display">Screen colour</h2><button type="button" class="btn small" id="color-reset">Reset</button></div>
+              <div class="color-controls" id="color-controls"></div>
+              <p class="muted small">Applies to all monitors and is undone when you press Reset or quit the app. Some games in exclusive fullscreen reset it. Digital vibrance needs an NVIDIA GPU.</p>
+            </article>
+            <article class="card">
+              <div class="card-head"><h2 id="sys-lighting">RGB lighting</h2><span class="badge" id="rgb-badge"></span></div>
+              <div id="rgb-body" class="rgb-body"></div>
+            </article>
+          </div>
+          <article class="card">
+            <div class="card-head"><h2 id="sys-apps">Fan &amp; RGB apps</h2><span class="badge" id="fan-badge"></span></div>
+            <div id="fan-body"></div>
+          </article>
+          <article class="card">
+            <div class="card-head"><h2 id="sys-network">Network</h2><span class="badge" id="net-badge">Not scanned</span></div>
+            <div class="spec-grid" id="net-adapters"></div>
+            <div class="net-test">
+              <label class="field-inline"><span>Also test</span><input type="text" id="net-host" placeholder="optional: host or IP, e.g. a game server" spellcheck="false" autocomplete="off" aria-label="Extra host to test" /></label>
+              <button type="button" class="btn primary" id="net-run">Run latency test</button>
+            </div>
+            <div id="net-results" class="net-results"></div>
+            <ul class="rec-list" id="net-recs"></ul>
+            <p class="muted small">Latency is measured with short TCP connections from this PC (no data is sent). Results show your connection to each target, not a game server's in-game ping.</p>
+          </article>
+        </section>
+
+        <!-- Browser -->
+        <section class="page page-browser" data-page="browser" aria-labelledby="h-browser">
+          <h1 id="h-browser" class="visually-hidden">Browser</h1>
+          <div class="browser-shell">
+            <div class="tabstrip" role="tablist" aria-label="Browser tabs" id="br-tabs"></div>
+            <form class="browser-bar" id="br-form">
+              <button type="button" class="icon-btn" id="br-back" aria-label="Back">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7" /></svg>
+              </button>
+              <button type="button" class="icon-btn" id="br-forward" aria-label="Forward">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg>
+              </button>
+              <button type="button" class="icon-btn" id="br-reload" aria-label="Reload">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12a7 7 0 1 1-2.05-4.95M19 4v4h-4" /></svg>
+              </button>
+              <div class="address">
+                <svg class="lock" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></svg>
+                <input id="br-address" type="text" spellcheck="false" autocomplete="off" placeholder="Search or enter address" aria-label="Address or search" />
+              </div>
+              <button type="submit" class="btn primary" id="br-go">Go</button>
+            </form>
+            <div class="browser-viewport" id="br-viewport">
+              <div class="browser-start" id="br-start">
+                <div class="start-inner">
+                  <p class="eyebrow">New tab</p>
+                  <h2>Where to?</h2>
+                  <form class="start-search" id="br-start-form">
+                    <input id="br-start-input" type="text" spellcheck="false" autocomplete="off" placeholder="Search the web or type an address" aria-label="Search the web or type an address" />
+                    <button type="submit" class="btn primary">Search</button>
+                  </form>
+                  <div class="quick-links" id="br-quick"></div>
+                  <p class="muted small">Pages open in a separate, sandboxed browser profile with no access to Deism Studio. Camera, microphone, location and notification requests are always refused. Only http and https pages load.</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Settings -->
+        <section class="page" data-page="settings" aria-labelledby="h-settings">
+          <header class="page-head">
+            <p class="eyebrow">Preferences</p>
+            <h1 id="h-settings">Settings</h1>
+            <p class="lede">Settings are saved automatically.</p>
+          </header>
+          <div class="grid-2">
+            <article class="card">
+              <h2 id="sec-sound">Sound</h2>
+              <label class="setting">
+                <input type="checkbox" role="switch" class="switch" id="set-autoHeadroom" />
+                <span>
+                  <strong>Automatic headroom compensation</strong>
+                  <span class="muted">Lowers the preamp by the largest positive band gain so boosts don't raise the peak level. This is static gain compensation, not a limiter.</span>
+                </span>
+              </label>
+              <label class="setting">
+                <input type="checkbox" role="switch" class="switch" id="set-curveIncludesPreamp" />
+                <span>
+                  <strong>Show effective preamp in the curve</strong>
+                  <span class="muted">Draw the response including the preamp actually written.</span>
+                </span>
+              </label>
+            </article>
+            <article class="card">
+              <h2 id="sec-appearance">Appearance</h2>
+              <div class="setting-block">
+                <strong>Accent</strong>
+                <div class="accent-picker" role="radiogroup" aria-label="Accent colour" id="set-accent"></div>
+              </div>
+              <div class="setting-block">
+                <strong>Background</strong>
+                <div class="bg-picker" role="radiogroup" aria-label="Background style" id="set-background"></div>
+              </div>
+              <label class="setting">
+                <input type="checkbox" role="switch" class="switch" id="set-introAnimation" />
+                <span><strong>Opening animation</strong><span class="muted">Play the intro when Deism Studio starts (click or press a key to skip it).</span></span>
+              </label>
+              <label class="setting">
+                <input type="checkbox" role="switch" class="switch" id="set-motion" />
+                <span><strong>Reduce motion</strong><span class="muted">Freeze the background and tone down animations. Also follows Windows' "Show animations" setting.</span></span>
+              </label>
+              <h2>System</h2>
+              <label class="setting">
+                <input type="checkbox" role="switch" class="switch" id="set-closeToTray" />
+                <span>
+                  <strong>Keep running in the tray when closed</strong>
+                  <span class="muted">The tray icon's menu offers Bypass, preset switching and Quit.</span>
+                </span>
+              </label>
+              <label class="setting">
+                <input type="checkbox" role="switch" class="switch" id="set-globalHotkeys" />
+                <span>
+                  <strong>Global hotkeys</strong>
+                  <span class="muted"><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd> toggles Bypass and <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd> switches to the next preset, even while a game has focus. Off by default because they can clash with other programs.</span>
+                </span>
+              </label>
+            </article>
+          </div>
+          <article class="card">
+            <h2 id="sec-integration">Equalizer APO integration</h2>
+            <label class="setting">
+              <input type="checkbox" role="switch" class="switch" id="set-liveApply" />
+              <span>
+                <strong>Apply changes live while connected</strong>
+                <span class="muted">When off, use "Apply now" on the Dashboard. Only Deism Studio's own file is rewritten; config.txt changes only on Connect and Disconnect.</span>
+              </span>
+            </label>
+            <dl class="kv" id="set-paths"></dl>
+            <div class="actions">
+              <button type="button" class="btn" data-open="apoConfig">Open APO config folder</button>
+              <button type="button" class="btn" data-open="backups">Open backups folder</button>
+              <button type="button" class="btn" data-open="data">Open app data folder</button>
+            </div>
+            <div class="setting-block">
+              <strong>Administrator permission</strong>
+              <span class="muted small">Only needed on PCs where Windows blocks writes to the Equalizer APO folder. This test opens the Windows permission prompt and runs the helper with an empty plan: it checks the registered folder and changes nothing.</span>
+              <div class="actions"><button type="button" class="btn" id="btn-probe-elevation">Test administrator permission…</button></div>
+            </div>
+            <details class="rollback">
+              <summary>Manual rollback</summary>
+              <ol>
+                <li>Use Disconnect on the Dashboard. It removes only the marked Deism Studio block from config.txt and deletes the DeismStudio folder's generated file.</li>
+                <li>If the app is unavailable: open config.txt in Equalizer APO's Editor or Notepad and delete the three lines from <code># &gt;&gt;&gt; Deism Studio managed block</code> through <code># &lt;&lt;&lt; Deism Studio managed block &lt;&lt;&lt;</code>, then delete the <code>DeismStudio</code> folder next to config.txt.</li>
+                <li>To restore config.txt exactly as it was before the first connect, copy the oldest file from the backups folder over config.txt.</li>
+              </ol>
+            </details>
+          </article>
+          <div class="grid-2">
+            <article class="card">
+              <h2 id="sec-browser">Browser</h2>
+              <label class="field-inline">
+                <span>Search engine</span>
+                <select id="set-searchEngine" aria-label="Search engine">
+                  <option value="duckduckgo">DuckDuckGo</option>
+                  <option value="google">Google</option>
+                  <option value="bing">Bing</option>
+                  <option value="brave">Brave Search</option>
+                </select>
+              </label>
+              <div class="actions"><button type="button" class="btn" id="btn-clear-browser">Clear browsing data…</button></div>
+              <p class="muted small">Removes cookies, site storage and cache from the browser profile. Deism Studio's own settings are not affected.</p>
+            </article>
+            <article class="card">
+              <h2>Keyboard shortcuts</h2>
+              <dl class="kv shortcuts">
+                <dt><kbd>Ctrl</kbd> <kbd>K</kbd></dt><dd>Command palette</dd>
+                <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>Undo EQ change</dd>
+                <dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd></dt><dd>Redo EQ change</dd>
+                <dt><kbd>Ctrl</kbd> <kbd>B</kbd></dt><dd>Toggle Bypass</dd>
+                <dt><kbd>Ctrl</kbd> <kbd>1</kbd>–<kbd>7</kbd></dt><dd>Go to Dashboard … Settings</dd>
+                <dt><kbd>Ctrl</kbd> <kbd>T</kbd></dt><dd>New browser tab</dd>
+              </dl>
+            </article>
+          </div>
+          <div class="grid-2">
+            <article class="card">
+              <div class="card-head"><h2 id="sec-updates">Updates</h2><span class="badge" id="upd-badge"></span></div>
+              <div id="upd-body"></div>
+            </article>
+            <article class="card">
+              <h2>Access key</h2>
+              <p class="muted" id="access-info"></p>
+              <div class="actions"><button type="button" class="btn" id="access-forget">Forget key on this PC…</button></div>
+            </article>
+          </div>
+          <article class="card">
+            <h2 id="sec-about">About</h2>
+            <p class="muted" id="set-about"></p>
+            <p class="muted small">No telemetry, accounts or microphone capture. The app itself makes no network requests; the built-in browser loads only pages you open. All data stays in the app data folder above.</p>
+          </article>
+        </section>
+      </main>
+    </div>
+
+    <dialog id="dialog" aria-labelledby="dialog-title">
+      <form method="dialog" class="dialog-inner">
+        <h2 id="dialog-title"></h2>
+        <div id="dialog-body"></div>
+        <div class="dialog-actions" id="dialog-actions"></div>
+      </form>
+    </dialog>
+    <dialog id="palette" class="palette" aria-label="Command palette">
+      <div class="palette-inner">
+        <div class="palette-input">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4 4" /></svg>
+          <input id="palette-input" type="text" spellcheck="false" autocomplete="off" placeholder="Type a command, preset or web search" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list" />
+        </div>
+        <ul id="palette-list" role="listbox" aria-label="Commands"></ul>
+      </div>
+    </dialog>
+    <div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
+    </div>
+    <script src="app.js"></script>
+  </body>
+</html>
