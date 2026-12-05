@@ -147,6 +147,11 @@ export class SystemService {
     this.saving = this.saving.then(() => this.save()).catch(() => undefined);
   }
 
+  /** Wait for any background saves to finish. */
+  flush(): Promise<void> {
+    return this.saving;
+  }
+
   private async save(): Promise<void> {
     await fs.mkdir(path.dirname(this.stateFile), { recursive: true });
     await fs.writeFile(this.stateFile, JSON.stringify(this.state, null, 2));

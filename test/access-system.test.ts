@@ -292,6 +292,7 @@ describe('system service (dry-run backend: nothing on this PC changes)', () => {
     const first = makeService(allow, backend).svc;
     await first.setBoost(true);
     first.applyColor({ ...NEUTRAL_COLOR, contrast: 20, vibrance: 80 }, true);
+    await first.flush();
     // "Windows reset" one switch while the app was closed:
     await backend.regSetDword('HKCU\\System\\GameConfigStore', 'GameDVR_Enabled', 1);
     await backend.regSetDword('HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR', 'AppCaptureEnabled', 1);
@@ -311,6 +312,7 @@ describe('system service (dry-run backend: nothing on this PC changes)', () => {
     expect(backend.getVibrance()![0]!.cur).toBe(vibranceToLevel(80, 63));
     // Reset forgets the saved colour.
     second.resetColor();
+    await second.flush();
     expect(isIdentityRamp(backend.getRamp('D1')!)).toBe(true);
     expect(backend.getVibrance()![0]!.cur).toBe(0);
     const third = makeService(allow, backend).svc;

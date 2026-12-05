@@ -31,7 +31,8 @@ describe('endpoint parsing', () => {
 const audio = new CoreAudio();
 afterAll(() => audio.close());
 
-describe.skipIf(process.platform !== 'win32')('real Core Audio (no changes)', () => {
+// Needs real sound hardware: skipped on CI build machines (they have no audio devices).
+describe.skipIf(process.platform !== 'win32' || Boolean(process.env.CI))('real Core Audio (no changes)', () => {
   it('lists devices and re-applies current values as no-ops', async () => {
     const list = await audio.list();
     console.log('endpoints:', list.map((e) => `${e.flow}:${e.name} (${e.adapter}) vol=${e.volume} mute=${e.muted} default=${e.isDefault} apo=${e.apoEnabled}`).join(' | '));
