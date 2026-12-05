@@ -10,3 +10,5 @@ e2e/.artifacts/
 .install-test/
 .vscode/
 release-web/
+release-test
+build/*.preview.png
