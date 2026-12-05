@@ -277,9 +277,10 @@ function eqShape(u: number): number {
 /**
  * "Signal": a hairline draws out, bends into an EQ curve with a playhead
  * running along it, resolves into the logo mark, the wordmark wipes in, then
- * the intro lifts away. Click or any key skips. Resolves when finished.
+ * the intro lifts away. Click or any key skips. With waitForKey, it ends on a
+ * "press any key to enter" title screen. Resolves when finished.
  */
-export function playIntro(host: HTMLElement, enabled: boolean): Promise<void> {
+export function playIntro(host: HTMLElement, enabled: boolean, opts: { waitForKey?: boolean } = {}): Promise<void> {
   if (!enabled) {
     host.remove();
     return Promise.resolve();
@@ -347,35 +348,69 @@ export function playIntro(host: HTMLElement, enabled: boolean): Promise<void> {
         ctx.stroke();
       }
     }
-    // 4) logo mark: rounded square traces, then four bars rise
+    // 4) logo mark: the tile traces, then the "D" draws itself and the wave runs through it
     const box = 74;
     const trace = ease.inOutCubic(seg(t, 1300, 1800));
     if (trace > 0) {
-      const r = 18;
+      const r = 22;
       const x0 = cx - box / 2;
       const y0 = cy - box / 2;
       const per = 4 * (box - 2 * r) + 2 * Math.PI * r;
       ctx.save();
       ctx.setLineDash([per * trace, per]);
-      ctx.strokeStyle = rgba(INK, 0.9);
+      ctx.strokeStyle = rgba(INK, 0.55);
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.roundRect(x0, y0, box, box, r);
       ctx.stroke();
       ctx.restore();
-      const bars = [11, 17, 14, 8];
-      const bw = 6;
-      const xs = [-16.5, -5.5, 5.5, 16.5];
-      bars.forEach((bh, i) => {
-        const g = ease.outBack(seg(t, 1450 + i * 70, 1850 + i * 70));
-        const hpx = (bh / 17) * 38 * g;
-        ctx.fillStyle = i === 1 ? rgba(accent, 0.95) : rgba(INK, 0.92);
+      // Grid units (32x32 SVG mark) -> pixels.
+      const k = box / 30;
+      const gx = (v: number) => x0 + (v - 1) * k;
+      const gy = (v: number) => y0 + (v - 1) * k;
+      const grad = ctx.createLinearGradient(gx(8), gy(6), gx(24), gy(26));
+      grad.addColorStop(0, 'rgb(79, 216, 255)');
+      grad.addColorStop(1, 'rgb(154, 125, 255)');
+      const dLen = (16 + 4.5 + Math.PI * 8 + 4.5) * k;
+      const dp = ease.inOutCubic(seg(t, 1450, 2050));
+      if (dp > 0) {
+        ctx.save();
+        ctx.setLineDash([dLen * dp, dLen]);
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = 3.1 * k;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.shadowColor = 'rgba(110, 170, 255, 0.55)';
+        ctx.shadowBlur = 18 * dp;
         ctx.beginPath();
-        ctx.roundRect(cx + xs[i]! - bw / 2, cy + 20 - hpx, bw, Math.max(0.01, hpx), 3);
-        ctx.fill();
-      });
-    }
-    raf = requestAnimationFrame(frame);
+        ctx.moveTo(gx(10), gy(24));
+        ctx.lineTo(gx(10), gy(8));
+        ctx.lineTo(gx(14.5), gy(8));
+        ctx.arc(gx(14.5), gy(16), 8 * k, -Math.PI / 2, Math.PI / 2);
+        ctx.lineTo(gx(10), gy(24));
+        ctx.stroke();
+        ctx.restore();
+      }
+      const wp = ease.outCubic(seg(t, 1850, 2350));
+      if (wp > 0) {
+        ctx.save();
+        const wg = ctx.createLinearGradient(gx(13), 0, gx(20.2), 0);
+        wg.addColorStop(0, 'rgb(63, 224, 176)');
+        wg.addColorStop(1, 'rgb(79, 216, 255)');
+        ctx.strokeStyle = wg;
+        ctx.lineWidth = 2.1 * k;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        const end = 13 + 7.2 * wp;
+        for (let v = 13; v <= end + 0.001; v += 0.15) {
+          const y = 16 - 2.4 * Math.sin((Math.PI * (v - 13)) / 3.6);
+          if (v === 13) ctx.moveTo(gx(v), gy(y));
+          else ctx.lineTo(gx(v), gy(y));
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+    }    raf = requestAnimationFrame(frame);
   };
   raf = requestAnimationFrame(frame);
   host.classList.add('play');
@@ -387,6 +422,7 @@ export function playIntro(host: HTMLElement, enabled: boolean): Promise<void> {
       done = true;
       host.classList.add('out');
       window.removeEventListener('keydown', finish);
+      window.removeEventListener('mousedown', finish);
       window.setTimeout(() => {
         cancelAnimationFrame(raf);
         host.remove();
@@ -395,6 +431,16 @@ export function playIntro(host: HTMLElement, enabled: boolean): Promise<void> {
     };
     host.addEventListener('click', finish, { once: true });
     window.addEventListener('keydown', finish);
-    window.setTimeout(finish, 3400); // a beat to read the finished wordmark
+    window.addEventListener('mousedown', finish, { once: true });
+    if (opts.waitForKey) {
+      // Title screen: wait for any key or click.
+      const press = document.createElement('div');
+      press.className = 'intro-press';
+      press.textContent = 'Press any key to enter';
+      host.append(press);
+      window.setTimeout(() => !done && press.classList.add('show'), 2600);
+    } else {
+      window.setTimeout(finish, 3400); // a beat to read the finished wordmark
+    }
   });
 }

@@ -49,6 +49,10 @@ export interface Settings {
   skipSecurityConfirm: boolean;
   /** Re-apply the user's security choices (e.g. real-time protection off) when the app starts. */
   keepSecurityChoices: boolean;
+  /** Let an AI assistant control the built-in browser (local MCP server). */
+  aiBridge: boolean;
+  /** Show the "press any key" start screen after the intro. */
+  titleScreen: boolean;
 }
 
 export const WIDGETS = ['health', 'usage', 'boost', 'sound', 'apo', 'storage', 'links', 'notes', 'security', 'fans', 'network', 'game', 'check', 'info'] as const;
@@ -58,7 +62,7 @@ export const DEFAULT_WIDGETS: readonly WidgetId[] = ['health', 'usage', 'boost',
 export type BackgroundStyle = 'topo' | 'dots' | 'ridges' | 'grain' | 'static';
 export const BACKGROUNDS: readonly BackgroundStyle[] = ['topo', 'dots', 'ridges', 'grain', 'static'];
 
-export const BOOLEAN_SETTINGS = ['autoHeadroom', 'liveApply', 'curveIncludesPreamp', 'globalHotkeys', 'closeToTray', 'allowSystemChanges', 'autoProfiles', 'introAnimation', 'onboarded', 'gamingBoost', 'clock24', 'skipSecurityConfirm', 'keepSecurityChoices'] as const;
+export const BOOLEAN_SETTINGS = ['autoHeadroom', 'liveApply', 'curveIncludesPreamp', 'globalHotkeys', 'closeToTray', 'allowSystemChanges', 'autoProfiles', 'introAnimation', 'onboarded', 'gamingBoost', 'clock24', 'skipSecurityConfirm', 'keepSecurityChoices', 'aiBridge', 'titleScreen'] as const;
 
 export const DEFAULT_SETTINGS: Settings = Object.freeze({
   autoHeadroom: true,
@@ -83,6 +87,8 @@ export const DEFAULT_SETTINGS: Settings = Object.freeze({
   notes: '',
   skipSecurityConfirm: false,
   keepSecurityChoices: false,
+  aiBridge: false,
+  titleScreen: true,
 });
 
 export interface UpdateStatus {
@@ -540,4 +546,66 @@ export interface SecurityView {
   /** Settings Windows turned back since the user chose otherwise. */
   drift: ProtectionId[];
   scan: ScanState;
+}
+
+// ---------------------------------------------------------------- network ---
+
+export interface SpeedProgress {
+  phase: 'latency' | 'download' | 'upload' | 'done';
+  progress: number;
+  mbps?: number | null;
+  pingMs?: number | null;
+}
+
+export interface SpeedResult {
+  startedAt: string;
+  finishedAt: string;
+  downMbps: number;
+  upMbps: number;
+  pingMs: number;
+  jitterMs: number;
+  /** Latency while downloading (bufferbloat). */
+  loadedPingMs: number | null;
+  server: { isp: string | null; city: string | null; colo: string | null; country: string | null } | null;
+  score: number;
+  grade: string;
+  goodFor: string[];
+}
+
+export interface LinkDiag {
+  name: string;
+  description: string;
+  kind: 'ethernet' | 'wifi';
+  linkMbps: number | null;
+  fullDuplex: boolean | null;
+  driver: string | null;
+  gateway: string | null;
+  gatewayPing: { avgMs: number | null; lossPct: number; jitterMs: number | null } | null;
+  wifi: { ssid: string | null; signalPct: number | null; band: string | null; rxMbps: number | null } | null;
+  checks: { level: 'good' | 'warn' | 'bad' | 'info'; title: string; detail: string }[];
+}
+
+export interface SpeedState {
+  running: boolean;
+  last: SpeedResult | null;
+  history: SpeedResult[];
+  error: string | null;
+}
+// --------------------------------------------------------------- AI bridge ---
+
+export interface AiActivity {
+  at: string;
+  tool: string;
+  detail: string;
+  ok: boolean;
+}
+
+export interface AiState {
+  running: boolean;
+  url: string;
+  tokenHint: string;
+  error: string | null;
+  /** An AI did something in the last few seconds. */
+  active: boolean;
+  recent: AiActivity[];
 }

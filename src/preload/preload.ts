@@ -77,6 +77,20 @@ const api = {
     deep: (force: boolean) => call(IPC.securityDeep, force),
     open: (page: string) => call(IPC.securityOpen, page),
   },
+  ai: {
+    state: () => call(IPC.aiState),
+    reveal: () => call(IPC.aiReveal),
+    regenerate: () => call(IPC.aiRegenerate),
+    copy: (kind: string) => call(IPC.aiCopy, kind),
+    onActivity: (cb: (a: unknown) => void) => on(IPC.aiActivity, cb),
+  },
+  speed: {
+    state: () => call(IPC.speedState),
+    start: () => call(IPC.speedStart),
+    cancel: () => call(IPC.speedCancel),
+    link: () => call(IPC.linkDiag),
+    onProgress: (cb: (p: unknown) => void) => on(IPC.speedProgress, cb),
+  },
   optimize: {
     state: () => call(IPC.optimizeState),
     analyze: () => call(IPC.optimizeAnalyze),
@@ -107,7 +121,7 @@ const api = {
   },
   onShortcut: (cb: (name: string) => void) => {
     const listener = (_e: unknown, name: unknown) => {
-      if (name === 'palette' || name === 'newTab' || name === 'focusAddress') cb(name);
+      if (name === 'palette' || name === 'newTab' || name === 'focusAddress' || name === 'showBrowser') cb(name);
     };
     ipcRenderer.on(IPC.shortcut, listener);
     return () => ipcRenderer.removeListener(IPC.shortcut, listener);

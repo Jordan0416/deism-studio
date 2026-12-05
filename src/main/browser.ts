@@ -214,6 +214,29 @@ export class BrowserManager {
     for (const t of this.tabs) t.view.webContents.navigationHistory.clear();
   }
 
+  // ----- automation (used by the AI bridge) ----------------------------------------
+
+  /** The active tab, or a new blank one. */
+  automationTab(): { id: number; wc: Electron.WebContents; visible: boolean } {
+    let t = this.tabs.find((x) => x.id === this.activeId);
+    if (!t) {
+      this.newTab(null);
+      t = this.tabs.find((x) => x.id === this.activeId)!;
+      this.emit();
+    }
+    return { id: t.id, wc: t.view.webContents, visible: this.visible && t.view.webContents.getURL() !== '' };
+  }
+
+  tabContents(id: number): Electron.WebContents {
+    return this.find(id).view.webContents;
+  }
+
+  /** Re-run layout after an automated navigation (a blank tab becomes visible). */
+  refresh(): void {
+    this.layout();
+    this.emit();
+  }
+
   destroy(): void {
     for (const t of this.tabs) t.view.webContents.close();
     this.tabs = [];

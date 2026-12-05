@@ -22,6 +22,13 @@ let fakeGame: ChildProcess | null = null;
 
 // A fake LibreHardwareMonitor web server, so fan reads/writes never reach real hardware.
 let lhm: Server;
+// Fake speed-test server (Cloudflare-style endpoints) and a local page for the AI to drive.
+let speedSrv: Server;
+let speedPort = 0;
+let pageSrv: Server;
+let pagePort = 0;
+let aiPort = 0;
+const TEST_PAGE = '<!doctype html><title>AI test page</title><h1>Hello</h1><input id="q" aria-label="Your name"><button onclick="document.getElementById(\'out\').textContent=\'Hi \'+document.getElementById(\'q\').value">Greet</button><p id="out">waiting</p>';
 let lhmPort = 0;
 const lhmSets: string[] = [];
 const fanPct: Record<string, number | null> = { '/lpc/fake/0/control/0': 50, '/lpc/fake/0/control/1': 40 };
@@ -36,7 +43,7 @@ const lhmData = () => ({
 
 function env(): Record<string, string> {
   const { ELECTRON_RUN_AS_NODE: _d, ...base } = process.env;
-  return { ...base, DEISM_STUDIO_APO_CONFIG_DIR: path.join(tmp, 'apo'), DEISM_STUDIO_USER_DATA: path.join(tmp, 'profile'), DEISM_STUDIO_LHM_PORT: String(lhmPort), DEISM_STUDIO_CLEAN_ROOT: path.join(tmp, 'clean') } as Record<string, string>;
+  return { ...base, DEISM_STUDIO_APO_CONFIG_DIR: path.join(tmp, 'apo'), DEISM_STUDIO_USER_DATA: path.join(tmp, 'profile'), DEISM_STUDIO_LHM_PORT: String(lhmPort), DEISM_STUDIO_CLEAN_ROOT: path.join(tmp, 'clean'), DEISM_STUDIO_SPEED_URL: `http://127.0.0.1:${speedPort}`, DEISM_STUDIO_AI_PORT: String(aiPort) } as Record<string, string>;
 }
 
 async function launch(): Promise<void> {
@@ -75,6 +82,23 @@ test.beforeAll(async () => {
   });
   await new Promise<void>((r) => lhm.listen(0, '127.0.0.1', r));
   lhmPort = (lhm.address() as AddressInfo).port;
+  speedSrv = createServer((req, res) => {
+    const u = new URL(req.url ?? '/', 'http://x');
+    if (u.pathname === '/meta') return res.end(JSON.stringify({ asOrganization: 'Fake ISP', city: 'Localhost', colo: 'LCL' }));
+    if (u.pathname === '/__down') return res.end(Buffer.alloc(Math.min(Number(u.searchParams.get('bytes') ?? 0), 4_000_000)));
+    if (u.pathname === '/__up') return void req.on('data', () => undefined).on('end', () => res.end('ok'));
+    res.statusCode = 404;
+    res.end();
+  });
+  await new Promise<void>((r) => speedSrv.listen(0, '127.0.0.1', r));
+  speedPort = (speedSrv.address() as AddressInfo).port;
+  pageSrv = createServer((_req, res) => res.writeHead(200, { 'content-type': 'text/html' }).end(TEST_PAGE));
+  await new Promise<void>((r) => pageSrv.listen(0, '127.0.0.1', r));
+  pagePort = (pageSrv.address() as AddressInfo).port;
+  const probe = createServer();
+  await new Promise<void>((r) => probe.listen(0, '127.0.0.1', r));
+  aiPort = (probe.address() as AddressInfo).port;
+  await new Promise<void>((r) => probe.close(() => r()));
   tmp = mkdtempSync(path.join(tmpdir(), 'deism-e2e3-'));
   mkdirSync(path.join(tmp, 'apo'), { recursive: true });
   writeFileSync(path.join(tmp, 'apo', 'config.txt'), 'Preamp: -6 dB\r\n');
@@ -96,6 +120,8 @@ test.afterAll(async () => {
   fakeGame?.kill();
   await app?.close().catch(() => undefined);
   lhm?.close();
+  speedSrv?.close();
+  pageSrv?.close();
   rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -202,6 +228,7 @@ test('access key, System page, game profile auto-switching, rounded window', asy
   // ---- Security: real read-only status, simulated changes and scans ---------
   const fwBefore = firewallState();
   await nav('security').click();
+  await expect(page.locator('.page.active')).toHaveAttribute('data-page', 'security');
   await expect(page.locator('#sec-tiles .sec-tile').first()).toBeVisible({ timeout: 60_000 });
   await expect(page.locator('#sec-findings-badge')).not.toHaveText('Checking…', { timeout: 120_000 });
   await page.locator('#sec-quick').click();
@@ -237,15 +264,61 @@ test('access key, System page, game profile auto-switching, rounded window', asy
   await page.locator('label.big-switch:has(#boost-toggle)').click();
   await expect(page.locator('#boost-toggle')).not.toBeChecked({ timeout: 30_000 });
 
-  // ---- Sidebar dropdown: System -> Network -------------------------------
-  const sysGroup = page.locator('.nav-group[data-group="system"]');
-  if (!((await sysGroup.getAttribute('class')) ?? '').includes('open')) await sysGroup.locator('.nav-chev').click();
-  await expect(sysGroup).toHaveClass(/open/);
+  // ---- Sidebar dropdown: Network -> Game servers --------------------------
+  await nav('network').click();
+  const netGroup = page.locator('.nav-group[data-group="network"]');
+  if (!((await netGroup.getAttribute('class')) ?? '').includes('open')) await netGroup.locator('.nav-chev').click();
+  await expect(netGroup).toHaveClass(/open/);
   await page.locator('.sub-item[data-section="sys-network"]').click();
   await expect(page.locator('#net-badge')).not.toHaveText(/Not scanned|Scanning/, { timeout: 30_000 });
   await expect(page.locator('#net-adapters .spec').first()).toBeVisible();
   await shot('26-network');
-  await page.locator('#wc-max').click();
+
+  // ---- Network: speed test against the fake server ------------------------
+  await page.locator('#content').evaluate((c) => (c.scrollTop = 0));
+  await page.locator('#sp-start').click();
+  await expect(page.locator('#sp-grade')).toHaveText(/^(A\+|A|B|C|D|F)$/, { timeout: 30_000 });
+  await expect(page.locator('#sp-down')).not.toHaveText('—');
+  await expect(page.locator('#sp-server')).toContainText('Fake ISP');
+  await expect(page.locator('#sp-history .hist-row:not(.head)')).toHaveCount(1);
+  await page.locator('#lk-run').click();
+  await expect(page.locator('#lk-badge')).not.toHaveText(/Checking|Not checked/, { timeout: 60_000 });
+  await shot('34-speed');
+
+  // ---- Browser: AI control over MCP ------------------------------------------
+  await nav('browser').click();
+  await expect(page.locator('#br-start-time')).not.toHaveText('--:--');
+  await page.locator('#br-ai').click();
+  await expect(page.locator('#ai-panel')).toBeVisible();
+  await page.locator('#set-aiBridge').check();
+  await expect(page.locator('#ai-status')).toHaveText(/Ready/, { timeout: 10_000 });
+  await page.locator('#ai-reveal').click();
+  await expect(page.locator('#ai-token')).toHaveText(/^[0-9a-f]{64}$/);
+  const token = (await page.locator('#ai-token').textContent())!;
+  const mcp = async (method: string, params?: unknown) => {
+    const r = await fetch(`http://127.0.0.1:${aiPort}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${token}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+    return (await r.json()) as { result: { content: { type: string; text?: string; data?: string }[]; isError?: boolean } };
+  };
+  await mcp('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'e2e', version: '1' } });
+  const tool = async (name: string, args: Record<string, unknown> = {}) => (await mcp('tools/call', { name, arguments: args })).result;
+  expect((await tool('browser_navigate', { url: `http://127.0.0.1:${pagePort}/` })).content[0]!.text).toContain('AI test page');
+  await expect(page.locator('#ai-live')).toBeVisible();
+  const snapText = (await tool('browser_snapshot')).content[0]!.text!;
+  const inputRef = /\[(\d+)\] input[^\n]*"Your name"/.exec(snapText)![1];
+  const buttonRef = /\[(\d+)\] button[^\n]*"Greet"/.exec(snapText)![1];
+  await tool('browser_type', { ref: Number(inputRef), text: 'Claude' });
+  await tool('browser_click', { ref: Number(buttonRef) });
+  expect((await tool('browser_snapshot')).content[0]!.text).toContain('Hi Claude');
+  const shotRes = await tool('browser_screenshot');
+  expect(shotRes.content[0]!.type).toBe('image');
+  expect((await tool('browser_navigate', { url: 'file:///C:/Windows/win.ini' })).isError).toBe(true);
+  await expect(page.locator('#ai-log li').first()).toBeVisible();
+  await shot('35-browser-ai');
+  await page.locator('#ai-stop').click();
+  await expect(page.locator('#set-aiBridge')).not.toBeChecked();
+  await expect.poll(async () => fetch(`http://127.0.0.1:${aiPort}/mcp`, { method: 'POST' }).then(() => 'up', () => 'down')).toBe('down');
+  await page.locator('#ai-close').click();
+  await nav('system').click();  await page.locator('#wc-max').click();
   await expect(page.locator('body')).toHaveClass(/maximized/);
   await page.locator('#wc-max').click();
   await expect(page.locator('body')).not.toHaveClass(/maximized/);

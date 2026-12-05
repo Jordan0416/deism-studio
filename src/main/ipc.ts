@@ -26,6 +26,7 @@ import {
   vCleanIds,
   vStartupToggle,
   vSecurityPage,
+  vAiCopy,
   type SECURITY_PAGES,
   vEndpoint,
   vHexColor,
@@ -54,6 +55,8 @@ import type { SystemService } from './system/service';
 import type { Updater } from './updater';
 import type { SecurityService } from './security/security';
 import type { Optimizer } from './optimize/optimizer';
+import { type SpeedService, linkDiagnostics } from './system/speedtest';
+import type { AiBridge } from './ai/bridge';
 import type { SecurityView } from '../shared/types';
 
 const OPEN_WHILE_LOCKED = new Set<string>([IPC.accessStatus, IPC.accessUnlock, IPC.windowAction]);
@@ -73,6 +76,7 @@ export interface IpcHooks {
   fans: FanController;
   /** False in test mode unless a fake LibreHardwareMonitor is in use. */
   fanWrites: boolean;
+  testMode: boolean;
   updater: Updater;
   system: SystemService;
   games: GameManager;
@@ -86,6 +90,9 @@ export interface IpcHooks {
   onSettings: () => void;
   security: SecurityService;
   optimizer: Optimizer;
+  speed: SpeedService;
+  ai: AiBridge;
+  copyText: (text: string) => void;
   /** Folder/file picker for a custom scan (main-process dialog; the renderer never sends paths). */
   pickScanTarget: () => Promise<string | null>;
   openSecurityPage: (page: (typeof SECURITY_PAGES)[number]) => Promise<void>;
@@ -119,7 +126,7 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
   };
 
   // ----- access ----------------------------------------------------------
-  handle(IPC.accessStatus, (a) => (vNone(a), hooks.access.status()));
+  handle(IPC.accessStatus, (a) => (vNone(a), { ...hooks.access.status(), testMode: hooks.testMode }));
   handle(IPC.accessUnlock, async (a) => {
     const r = await hooks.access.unlock(a);
     if (r.ok) hooks.onAccessChanged();
@@ -241,6 +248,36 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
     return opt.setStartup(r.id, r.enabled);
   });
   handle(IPC.systemUsage, (a) => (vNone(a), opt.usage()), true);
+
+  // ----- network speed test & link diagnostics ------------------------------------
+  handle(IPC.speedState, (a) => (vNone(a), hooks.speed.state()), true);
+  handle(IPC.speedStart, async (a) => {
+    vNone(a);
+    hooks.speed.start();
+    return hooks.speed.state();
+  });
+  handle(IPC.speedCancel, async (a) => {
+    vNone(a);
+    hooks.speed.cancel();
+    return hooks.speed.state();
+  });
+  // ----- AI bridge -------------------------------------------------------------------
+  handle(IPC.aiState, (a) => (vNone(a), hooks.ai.state()), true);
+  handle(IPC.aiReveal, (a) => (vNone(a), hooks.ai.revealToken()), true);
+  handle(IPC.aiRegenerate, async (a) => {
+    vNone(a);
+    await hooks.ai.regenerate();
+    return hooks.ai.state();
+  });
+  handle(IPC.aiCopy, async (a) => {
+    hooks.copyText(await hooks.ai.snippet(vAiCopy(a)));
+    return true;
+  }, true);
+  handle(IPC.linkDiag, async (a) => {
+    vNone(a);
+    const s = await hooks.speed.state();
+    return linkDiagnostics(s.last?.downMbps ?? null);
+  });
 
   handle(IPC.audioState, (a) => hooks.audio.snapshot(a === true));
   handle(IPC.audioQuick, (a) => (vNone(a), hooks.audio.quick()), true);

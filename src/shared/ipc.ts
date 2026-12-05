@@ -87,6 +87,16 @@ export const IPC = {
   optimizeClean: 'ds:optimize-clean',
   optimizeStartup: 'ds:optimize-startup',
   systemUsage: 'ds:system-usage',
+  speedState: 'ds:speed-state',
+  speedStart: 'ds:speed-start',
+  speedCancel: 'ds:speed-cancel',
+  speedProgress: 'ds:speed-progress',
+  linkDiag: 'ds:link-diag',
+  aiState: 'ds:ai-state',
+  aiReveal: 'ds:ai-reveal',
+  aiRegenerate: 'ds:ai-regenerate',
+  aiCopy: 'ds:ai-copy',
+  aiActivity: 'ds:ai-activity',
   systemNetwork: 'ds:system-network',
   systemLatency: 'ds:system-latency',
   // games
@@ -420,4 +430,8 @@ export const SECURITY_PAGES = ['threats', 'virus', 'firewall', 'apps', 'update']
 export function vSecurityPage(v: unknown): (typeof SECURITY_PAGES)[number] {
   if (SECURITY_PAGES.includes(v as (typeof SECURITY_PAGES)[number])) return v as (typeof SECURITY_PAGES)[number];
   throw new ValidationError('Unknown page');
+}
+export function vAiCopy(v: unknown): 'claude' | 'json' | 'url' | 'token' {
+  if (v === 'claude' || v === 'json' || v === 'url' || v === 'token') return v;
+  throw new ValidationError('Unknown item');
 }

@@ -168,6 +168,40 @@ The first page is a personal home screen:
   - **Keep my choices** re-applies your choices at start if Windows changed them back. This happens silently only when admin prompts are already off; otherwise the page shows a button.
   - **Don't ask me to confirm** skips Deism Studio's own "are you sure?".
   - **Tamper Protection:** Deism Studio never works around it. While it's on, Windows blocks every app from turning real-time protection off, so the app explains how to turn Tamper Protection off in Windows Security instead.
+## Network
+
+- **Speed test.**
+  - Measures download, upload, ping, jitter and ping under load (bufferbloat), with a live gauge.
+  - It uses Cloudflare's public speed-test endpoints (the same ones speed.cloudflare.com uses) and runs only when you press Start. A test uses roughly 10 seconds of full-speed traffic each way.
+  - Download runs over parallel streams and skips the TCP ramp-up. Ping under load is probed during the download.
+  - **Score** 0–100 with a grade (A+ to F), built from download 35 %, upload 20 %, ping 20 %, jitter 10 % and bufferbloat 15 %, plus "good for" badges (online gaming, 4K streaming, HD calls, Twitch streaming, big downloads).
+  - The last 20 results are kept on this PC. They include the ISP and server city, but never your IP address.
+- **Ethernet & Wi-Fi check** (read-only):
+  - link speed (warns at 100 Mbps, usually a bad cable or port), duplex, forced speed settings;
+  - error and discard counters, Energy-Efficient Ethernet;
+  - Wi-Fi signal and band;
+  - 20 pings to your router (latency and loss);
+  - whether your link, rather than your internet plan, is the bottleneck.
+- **Game server latency.** The TCP latency test moved here from the System page.
+
+## Connect your AI (browser control)
+
+The browser's **AI** button lets an AI assistant drive the built-in browser over the Model Context Protocol (MCP, Streamable HTTP):
+- **Tools:** `browser_navigate`, `browser_snapshot` (page text plus numbered interactive elements), `browser_click`, `browser_type`, `browser_press_key`, `browser_scroll`, `browser_back`/`forward`, `browser_screenshot`, `browser_tabs`, `browser_wait`.
+- **Claude Code:** "Copy setup command" gives `claude mcp add --transport http deism-browser http://127.0.0.1:47821/mcp --header "Authorization: Bearer …"`. Other MCP apps get a JSON config.
+- **Safety:**
+  - Off by default.
+  - Localhost only, with a random 256-bit token stored encrypted with Windows DPAPI. You can regenerate it.
+  - Refuses requests that carry a browser Origin or a foreign Host header, which stops websites and DNS-rebinding attacks.
+  - Stops while the app is locked.
+  - Only http/https pages. No file, shell or app access, and no arbitrary JavaScript (page helpers run in an isolated world).
+  - Password-field values are never returned.
+- **Visibility:** an "AI is controlling the browser" bar with **Stop** and an activity log show every action.
+- **Prompt injection:** pages can contain text aimed at the AI, and the panel says so.
+
+## Start menu and Windows search
+
+The installers create Start-menu and desktop shortcuts. A packaged copy that is run without the installer (e.g. from an unzipped folder) adds or repairs its own per-user Start-menu shortcut on launch, so typing "Deism" in Windows search finds it. The app also sets its Windows app ID so the taskbar groups it correctly.
 ## Gaming Boost
 
 One switch (Dashboard and System page) that turns on every recommended gaming switch:
@@ -378,6 +412,9 @@ If nothing changes audibly while the badge says *Connected*:
 | `DEISM_STUDIO_APO_CONFIG_DIR` | Redirects all integration to this folder instead of the real APO install. A visible "Test mode" banner is shown, and elevation is never offered. |
 | `DEISM_STUDIO_USER_DATA` | Uses this folder (absolute path) as the profile instead of `%APPDATA%\Deism Studio`. |
 | `DEISM_STUDIO_CLEAN_ROOT` | Test mode only: cleanup runs inside this folder (a fixture). In test mode without it, cleanup is simulated (counted, nothing deleted). Security changes and scans are always simulated in test mode. |
+| `DEISM_STUDIO_SPEED_URL` | Test mode only: speed tests use this local fake server (`http://127.0.0.1:port`). Without it, speed tests are off in test mode, so tests never touch the internet. |
+| `DEISM_STUDIO_AI_PORT` | Test mode only: port for the AI bridge (default 47822 in test mode, 47821 normally). |
+| `DEISM_STUDIO_FORCE_TITLE` | Test mode only: show the "press any key" start screen (normally skipped in test mode). |
 | `DEISM_STUDIO_LHM_PORT` | Test mode only: reads and writes fans through a fake LibreHardwareMonitor server on this port. In test mode without this variable, fan speed changes are never sent. |
 
 Automated tests always set both, so they never touch the real Equalizer APO config or your real profile.
@@ -389,7 +426,11 @@ What was run on the development PC (Windows 10 Pro 19045, Node 24.15, Electron 4
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | passes |
-| `npm test`: 230 Vitest tests in 16 files | all pass |
+| `npm test`: 242 Vitest tests in 17 files | all pass |
+| Speed test against a local fake server (unit + e2e) | download/upload/ping/jitter/loaded ping measured, progress events, cancel, score and grade shown, history saved, IP never stored |
+| Ethernet check, read-only on the development PC | 1 Gbps full duplex, no link errors, router 1 ms with 0 % loss |
+| AI bridge (unit + e2e) | wrong/missing token 401, browser Origin 403, foreign Host 403, locked 423, MCP initialize/tools/list/tools/call; in the e2e an MCP client opened a local page, typed "Claude" into a field, clicked a button, read back "Hi Claude", took a screenshot, was refused a `file:` URL, and Stop shut the server |
+| "Press any key" start screen e2e | waits on the new logo until a key is pressed, then shows the lock screen |
 | Security status and deep check, read-only on the development PC | Defender on, Tamper Protection on, firewall on, UAC default, 0 threats; deep check reviewed 60 programs and 14 startup entries |
 | Junk measurement, read-only on the development PC | about 28 GB found (16 GB temp, 8 GB shader caches, 2.4 GB browser caches); admin-only folders that can't be listed show as unknown, not 0 |
 | Home / Optimize / Security e2e (test mode) | name shown in the welcome; widgets hidden and added; cleanup deleted the fixture junk while keeping a fresh temp file and the browser's Login Data; firewall switch and its Fix were simulated, and the real firewall state was identical before and after |
@@ -461,6 +502,8 @@ The main e2e tests cover:
 - **Race window:** hash checks happen immediately before each atomic rename. A program writing in that tiny window could still race us.
 - **Threat model:** UAC is not a security boundary against malware already running as you. The hash checks raise the bar but can't make it one.
 - **System changes not exercised live:** automated tests use a dry-run backend, so the switches, screen colour, vibrance and power plan were never applied to the development PC. Their Windows APIs were verified read-only, and the logic with the dry-run backend.
+- **Not tried against real services:** the speed test (only the local fake server; Cloudflare's endpoints weren't called from tests). The AI bridge was used by a scripted MCP client, not by Claude Code itself. The Start-menu self-registration only runs in packaged builds and wasn't run here, to avoid changing the real Start menu.
+- **Protected video:** the built-in browser has no Widevine DRM, so services like Netflix won't play inside it.
 - **Security changes and scans not run live:** the protection switches, fixes, admin cleanup and Defender scans were run only in test mode (simulated). Their fixed scripts are unit-tested, and status reading was verified on the real PC. Real cleanup was verified only inside a temp fixture folder.
 - **Windows update age** comes from `Get-HotFix`, which doesn't list every kind of update, so "overdue" can be a false alarm.
 - **Fan control** is verified against a fake LibreHardwareMonitor server built from its web API, not a real install: LibreHardwareMonitor isn't installed on the development PC, and its fans are on a Lian Li hub. Whether a given motherboard chip accepts software fan control depends on LibreHardwareMonitor's support for it.

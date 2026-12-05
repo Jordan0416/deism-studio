@@ -23,4 +23,6 @@ export interface AccessStatus {
   canRemember: boolean;
   /** Seconds until another attempt is allowed after repeated failures. */
   retryAfter: number;
+  /** Automated test mode (no "press any key" wait). Set by the IPC layer. */
+  testMode?: boolean;
 }

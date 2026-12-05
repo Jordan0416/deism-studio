@@ -12,6 +12,7 @@
   </head>
   <body data-accent="cyan">
     <div class="shell" id="shell">
+    <svg class="svg-defs" aria-hidden="true" focusable="false"><defs><linearGradient id="ds-mark-grad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4fd8ff" /><stop offset="1" stop-color="#9a7dff" /></linearGradient><linearGradient id="ds-wave-grad" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#3fe0b0" /><stop offset="1" stop-color="#4fd8ff" /></linearGradient><linearGradient id="ds-edge-grad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4fd8ff" /><stop offset="1" stop-color="#9a7dff" /></linearGradient></defs></svg>
     <canvas id="bg" class="bg-in" aria-hidden="true"></canvas>
     <div class="intro" id="intro" hidden aria-hidden="true">
       <canvas class="intro-canvas"></canvas>
@@ -21,13 +22,7 @@
     <div class="welcome" id="welcome" hidden aria-live="polite"><span class="welcome-greet" id="welcome-greet"></span><strong id="welcome-text"></strong></div>
     <header class="titlebar">
       <div class="titlebar-brand">
-        <svg class="brand-mark sm" viewBox="0 0 32 32" aria-hidden="true">
-          <rect x="1" y="1" width="30" height="30" rx="8" class="mark-bg" />
-          <rect x="7" y="14" width="3" height="11" rx="1.5" class="mark-bar" />
-          <rect x="12.5" y="8" width="3" height="17" rx="1.5" class="mark-bar" />
-          <rect x="18" y="11" width="3" height="14" rx="1.5" class="mark-bar" />
-          <rect x="23.5" y="17" width="3" height="8" rx="1.5" class="mark-bar" />
-        </svg>
+        <svg class="brand-mark sm" viewBox="0 0 32 32" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="9" class="mark-bg" /><path class="mark-d" d="M10 8v16M10 8h4.5a8 8 0 0 1 0 16H10" /><path class="mark-wave" d="M13 16c1.2-3.2 2.4-3.2 3.6 0s2.4 3.2 3.6 0" /></svg>
         <span>Deism Studio</span>
       </div>
       <button type="button" class="palette-trigger" id="open-palette" aria-label="Open command palette (Ctrl+K)">
@@ -47,7 +42,7 @@
         <div class="lock-emblem" aria-hidden="true">
           <div class="lock-ring"></div>
           <div class="lock-bars"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
-          <svg class="brand-mark lg" viewBox="0 0 32 32" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="8" class="mark-bg" /><rect x="7" y="14" width="3" height="11" rx="1.5" class="mark-bar" /><rect x="12.5" y="8" width="3" height="17" rx="1.5" class="mark-bar" /><rect x="18" y="11" width="3" height="14" rx="1.5" class="mark-bar" /><rect x="23.5" y="17" width="3" height="8" rx="1.5" class="mark-bar" /></svg>
+          <svg class="brand-mark lg" viewBox="0 0 32 32" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="9" class="mark-bg" /><path class="mark-d" d="M10 8v16M10 8h4.5a8 8 0 0 1 0 16H10" /><path class="mark-wave" d="M13 16c1.2-3.2 2.4-3.2 3.6 0s2.4 3.2 3.6 0" /></svg>
         </div>
         <p class="eyebrow">Deism Studio</p>
         <h1>Unlock your studio</h1>
@@ -107,6 +102,10 @@
           <button class="nav-item" data-nav="security" type="button">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5.5c0 4.6 3 8 7 9.5 4-1.5 7-4.9 7-9.5V6z" /><path d="m9 12 2.2 2.2L15.5 10" /></svg>
             <span>Security</span>
+          </button>
+          <button class="nav-item" data-nav="network" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M2 9a14.5 14.5 0 0 1 20 0" /><circle cx="12" cy="19.2" r="1.2" /></svg>
+            <span>Network</span>
           </button>
           <button class="nav-item" data-nav="system" type="button">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" /><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4" /></svg>
@@ -597,8 +596,61 @@
             <div class="card-head"><h2 id="sys-apps">Fan &amp; RGB apps</h2><span class="badge" id="fan-badge"></span></div>
             <div id="fan-body"></div>
           </article>
+        </section>
+
+        <!-- Network -->
+        <section class="page" data-page="network" aria-labelledby="h-network">
+          <header class="page-head row">
+            <div>
+              <p class="eyebrow">Connection</p>
+              <h1 id="h-network">Network</h1>
+              <p class="lede">Test your internet speed, see how good your connection is for gaming, and check your cable or Wi-Fi.</p>
+            </div>
+          </header>
+          <article class="card speed-hero" aria-labelledby="net-speed">
+            <div class="gauge-wrap">
+              <div class="gauge" id="sp-gauge" aria-hidden="true">
+                <svg viewBox="0 0 200 200"><path class="g-track" d="M40 160 A80 80 0 1 1 160 160" /><path class="g-fill" id="sp-arc" d="M40 160 A80 80 0 1 1 160 160" /></svg>
+                <div class="g-center"><span class="g-phase" id="sp-phase">Ready</span><b id="sp-value">—</b><span class="g-unit" id="sp-unit">Mbps</span></div>
+              </div>
+              <button type="button" class="btn primary big sp-go" id="sp-start">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg>
+                <span>Start test</span>
+              </button>
+              <button type="button" class="btn small" id="sp-cancel" hidden>Cancel</button>
+            </div>
+            <div class="speed-side">
+              <h2 id="net-speed">Speed test</h2>
+              <div class="speed-stats">
+                <div class="sp-stat down"><span class="k">Download</span><b id="sp-down">—</b><span class="u">Mbps</span></div>
+                <div class="sp-stat up"><span class="k">Upload</span><b id="sp-up">—</b><span class="u">Mbps</span></div>
+                <div class="sp-stat"><span class="k">Ping</span><b id="sp-ping">—</b><span class="u">ms</span></div>
+                <div class="sp-stat"><span class="k">Jitter</span><b id="sp-jitter">—</b><span class="u">ms</span></div>
+                <div class="sp-stat"><span class="k">Ping under load</span><b id="sp-loaded">—</b><span class="u">ms</span></div>
+              </div>
+              <div class="speed-score">
+                <div class="score-ring sm" id="sp-ring"></div>
+                <div>
+                  <div class="sp-grade"><b id="sp-grade">—</b><span id="sp-verdict" class="muted">Run a test to get your score.</span></div>
+                  <div class="chips" id="sp-goodfor"></div>
+                </div>
+              </div>
+              <p class="muted small" id="sp-server">Uses Cloudflare's public speed-test servers (the same as speed.cloudflare.com). A test uses some data: roughly 10 seconds of full-speed download and upload.</p>
+            </div>
+          </article>
+          <div class="grid-2">
+            <article class="card" aria-labelledby="net-link">
+              <div class="card-head"><h2 id="net-link">Ethernet &amp; Wi-Fi check</h2><span class="badge" id="lk-badge">Not checked</span></div>
+              <div id="lk-body"><p class="muted small">Checks link speed, duplex, cable errors, Energy-Efficient Ethernet, Wi-Fi signal and band, and pings your router 20 times.</p></div>
+              <div class="actions"><button type="button" class="btn primary" id="lk-run">Check my connection</button></div>
+            </article>
+            <article class="card" aria-labelledby="net-history">
+              <div class="card-head"><h2 id="net-history">History</h2><span class="badge" id="sp-hist-badge"></span></div>
+              <div id="sp-history"><p class="muted small">Your last 20 results are kept on this PC.</p></div>
+            </article>
+          </div>
           <article class="card">
-            <div class="card-head"><h2 id="sys-network">Network</h2><span class="badge" id="net-badge">Not scanned</span></div>
+            <div class="card-head"><h2 id="sys-network">Game server latency</h2><span class="badge" id="net-badge">Not scanned</span></div>
             <div class="spec-grid" id="net-adapters"></div>
             <div class="net-test">
               <label class="field-inline"><span>Also test</span><input type="text" id="net-host" placeholder="optional: host or IP, e.g. a game server" spellcheck="false" autocomplete="off" aria-label="Extra host to test" /></label>
@@ -614,36 +666,83 @@
         <section class="page page-browser" data-page="browser" aria-labelledby="h-browser">
           <h1 id="h-browser" class="visually-hidden">Browser</h1>
           <div class="browser-shell">
-            <div class="tabstrip" role="tablist" aria-label="Browser tabs" id="br-tabs"></div>
-            <form class="browser-bar" id="br-form">
-              <button type="button" class="icon-btn" id="br-back" aria-label="Back">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7" /></svg>
-              </button>
-              <button type="button" class="icon-btn" id="br-forward" aria-label="Forward">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg>
-              </button>
-              <button type="button" class="icon-btn" id="br-reload" aria-label="Reload">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12a7 7 0 1 1-2.05-4.95M19 4v4h-4" /></svg>
-              </button>
-              <div class="address">
-                <svg class="lock" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></svg>
-                <input id="br-address" type="text" spellcheck="false" autocomplete="off" placeholder="Search or enter address" aria-label="Address or search" />
-              </div>
-              <button type="submit" class="btn primary" id="br-go">Go</button>
-            </form>
-            <div class="browser-viewport" id="br-viewport">
-              <div class="browser-start" id="br-start">
-                <div class="start-inner">
-                  <p class="eyebrow">New tab</p>
-                  <h2>Where to?</h2>
-                  <form class="start-search" id="br-start-form">
-                    <input id="br-start-input" type="text" spellcheck="false" autocomplete="off" placeholder="Search the web or type an address" aria-label="Search the web or type an address" />
-                    <button type="submit" class="btn primary">Search</button>
-                  </form>
-                  <div class="quick-links" id="br-quick"></div>
-                  <p class="muted small">Pages open in a separate, sandboxed browser profile with no access to Deism Studio. Camera, microphone, location and notification requests are always refused. Only http and https pages load.</p>
+            <div class="browser-top">
+              <div class="tabstrip" role="tablist" aria-label="Browser tabs" id="br-tabs"></div>
+              <form class="browser-bar" id="br-form">
+                <div class="nav-btns">
+                  <button type="button" class="icon-btn" id="br-back" aria-label="Back" title="Back">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7" /></svg>
+                  </button>
+                  <button type="button" class="icon-btn" id="br-forward" aria-label="Forward" title="Forward">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg>
+                  </button>
+                  <button type="button" class="icon-btn" id="br-reload" aria-label="Reload" title="Reload">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12a7 7 0 1 1-2.05-4.95M19 4v4h-4" /></svg>
+                  </button>
+                </div>
+                <div class="address">
+                  <svg class="addr-lock" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></svg>
+                  <input id="br-address" type="text" spellcheck="false" autocomplete="off" placeholder="Search or enter address" aria-label="Address or search" />
+                  <button type="submit" class="addr-go" id="br-go" aria-label="Go"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" /></svg></button>
+                </div>
+                <button type="button" class="ai-btn" id="br-ai" aria-pressed="false" title="Connect your AI">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8zM18.5 15l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z" /></svg>
+                  <span>AI</span>
+                  <i class="ai-dot" aria-hidden="true"></i>
+                </button>
+              </form>
+            </div>
+            <div class="ai-live" id="ai-live" hidden>
+              <span class="ai-pulse" aria-hidden="true"></span>
+              <span><strong>AI is controlling the browser</strong> <span class="muted" id="ai-live-last"></span></span>
+              <button type="button" class="btn small" id="ai-stop">Stop</button>
+            </div>
+            <div class="browser-body">
+              <div class="browser-viewport" id="br-viewport">
+                <div class="browser-start" id="br-start">
+                  <div class="start-inner">
+                    <div class="start-clock"><b id="br-start-time">--:--</b><span id="br-start-date"></span></div>
+                    <form class="start-search" id="br-start-form" role="search">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4 4" /></svg>
+                      <input id="br-start-input" type="text" spellcheck="false" autocomplete="off" placeholder="Search the web or type an address" aria-label="Search the web or type an address" />
+                      <button type="submit" class="btn primary">Search</button>
+                    </form>
+                    <div class="quick-links" id="br-quick"></div>
+                    <p class="muted small start-note">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5.5c0 4.6 3 8 7 9.5 4-1.5 7-4.9 7-9.5V6z" /></svg>
+                      Private, sandboxed profile with no access to Deism Studio. Camera, mic, location and notifications are always refused.
+                    </p>
+                  </div>
                 </div>
               </div>
+              <aside class="ai-panel" id="ai-panel" hidden aria-labelledby="ai-title">
+                <div class="ai-head">
+                  <h2 id="ai-title">Connect your AI</h2>
+                  <button type="button" class="icon-btn" id="ai-close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
+                </div>
+                <p class="muted small">Let an AI assistant (Claude Code, Cursor or any MCP client) browse for you in this browser: open pages, read them, click, type and take screenshots. It can't touch your files, apps or Windows.</p>
+                <label class="setting">
+                  <input type="checkbox" role="switch" class="switch" id="set-aiBridge" />
+                  <span><strong>Allow AI control</strong><span class="muted">Runs a local server on this PC only, protected by a secret token.</span></span>
+                </label>
+                <div class="ai-conn" id="ai-conn">
+                  <div class="ai-status" id="ai-status"></div>
+                  <div class="ai-field"><span class="k">Server</span><code id="ai-url"></code><button type="button" class="btn small" data-ai-copy="url">Copy</button></div>
+                  <div class="ai-field"><span class="k">Token</span><code id="ai-token"></code><button type="button" class="btn small" id="ai-reveal">Show</button><button type="button" class="btn small" data-ai-copy="token">Copy</button></div>
+                  <div class="ai-steps">
+                    <strong>Claude Code</strong>
+                    <p class="muted small">Paste this in a terminal once:</p>
+                    <button type="button" class="btn primary small" data-ai-copy="claude">Copy setup command</button>
+                    <strong>Other MCP apps</strong>
+                    <p class="muted small">Add this to the app's MCP settings (HTTP server):</p>
+                    <button type="button" class="btn small" data-ai-copy="json">Copy JSON config</button>
+                  </div>
+                  <button type="button" class="btn small ghost" id="ai-regen">New token (disconnects current AI)</button>
+                </div>
+                <div class="ai-log-head"><strong>Activity</strong></div>
+                <ul class="ai-log" id="ai-log"></ul>
+                <p class="muted small ai-warn">Web pages can contain text that tries to trick an AI. Watch what it does, and stay logged out of sites you don't want it to use.</p>
+              </aside>
             </div>
           </div>
         </section>
@@ -690,6 +789,10 @@
               <label class="setting">
                 <input type="checkbox" role="switch" class="switch" id="set-introAnimation" />
                 <span><strong>Opening animation</strong><span class="muted">Play the intro when Deism Studio starts (click or press a key to skip it).</span></span>
+              </label>
+              <label class="setting">
+                <input type="checkbox" role="switch" class="switch" id="set-titleScreen" />
+                <span><strong>"Press any key" start screen</strong><span class="muted">After the opening animation, wait for a key press or click before entering.</span></span>
               </label>
               <label class="setting">
                 <input type="checkbox" role="switch" class="switch" id="set-motion" />

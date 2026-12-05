@@ -61,6 +61,12 @@ import {
   type ProtectionId,
   type FixId,
   type WidgetId,
+  type SpeedState,
+  type SpeedResult,
+  type SpeedProgress,
+  type LinkDiag,
+  type AiState,
+  type AiActivity,
   WIDGETS,
   DEFAULT_WIDGETS,
 } from '../shared/types';
@@ -123,6 +129,8 @@ interface Api {
     deep(force: boolean): R<DeepCheck>;
     open(page: 'threats' | 'virus' | 'firewall' | 'apps' | 'update'): R<boolean>;
   };
+  speed: { state(): R<SpeedState>; start(): R<SpeedState>; cancel(): R<SpeedState>; link(): R<LinkDiag[]>; onProgress(cb: (p: SpeedProgress) => void): () => void };
+  ai: { state(): R<AiState>; reveal(): R<string>; regenerate(): R<AiState>; copy(kind: string): R<boolean>; onActivity(cb: (a: unknown) => void): () => void };
   optimize: {
     state(): R<OptimizeSnapshot>;
     analyze(): R<OptimizeSnapshot>;
@@ -240,6 +248,7 @@ function applySnapshot(s: AppSnapshot, opts: { keepLocalCurve?: boolean } = {}):
   render();
   if (page === 'dashboard') renderWidgets();
   if (page === 'security' && secView) renderSecurity();
+  if (page === 'browser' && aiState) renderAi();
 }
 
 // ---------------------------------------------------------------- look ---
@@ -257,13 +266,13 @@ function applyLook(accent: Accent, background: BackgroundStyle, reduced: boolean
   bg?.setReduced(r);
   if (accentChanged) bg?.refreshColors();
   try {
-    localStorage.setItem('ds-look', JSON.stringify({ accent, background, reduced, intro }));
+    localStorage.setItem('ds-look', JSON.stringify({ accent, background, reduced, intro, title: snap?.settings.titleScreen !== false }));
   } catch {
     /* storage unavailable */
   }
 }
 
-function cachedLook(): { accent: Accent; background: BackgroundStyle; reduced: boolean; intro: boolean } {
+function cachedLook(): { accent: Accent; background: BackgroundStyle; reduced: boolean; intro: boolean; title: boolean } {
   try {
     const o = JSON.parse(localStorage.getItem('ds-look') ?? '{}');
     return {
@@ -271,9 +280,10 @@ function cachedLook(): { accent: Accent; background: BackgroundStyle; reduced: b
       background: BACKGROUNDS.includes(o.background) ? o.background : 'topo',
       reduced: o.reduced === true,
       intro: o.intro !== false,
+      title: o.title !== false,
     };
   } catch {
-    return { accent: 'cyan', background: 'topo', reduced: false, intro: true };
+    return { accent: 'cyan', background: 'topo', reduced: false, intro: true, title: true };
   }
 }
 
@@ -311,11 +321,18 @@ function navigate(to: string): void {
     window.clearTimeout(drawTimer);
     drawTimer = window.setTimeout(() => host.classList.add('static-draw'), 1200);
   }
-  if (to === 'browser') renderBrowser();
+  if (to === 'browser') {
+    renderBrowser();
+    startBrowserClock();
+    if (!$('ai-panel').hidden) void loadAi();
+  }
   if (to === 'system') {
     void loadSystem();
-    void loadNetwork(false);
     void loadFans();
+  }
+  if (to === 'network') {
+    void loadNetwork(false);
+    void loadSpeed();
   }
   if (to === 'games') renderGames();
   if (to === 'audio') void loadAudio();
@@ -335,7 +352,8 @@ const NAV_SECTIONS: Record<string, [string, string][]> = {
   security: [['Status', 'sec-title'], ['Scans', 'sec-scans'], ['Findings', 'sec-findings'], ['Threat history', 'sec-threats'], ['Protection settings', 'sec-protection']],
   audio: [['Devices', 'aud-devices'], ['Mixer', 'aud-mixer'], ['Off & unplugged', 'aud-other'], ['Mixer apps', 'aud-apps']],
   games: [['Profiles', 'games-list'], ['Find my games', 'games-detect']],
-  system: [['Gaming Boost', 'sys-boost'], ['Overview', 'sys-overview'], ['Performance', 'sys-performance'], ['Display', 'sys-display'], ['Lighting', 'sys-lighting'], ['Fans', 'sys-fans'], ['Fan & RGB apps', 'sys-apps'], ['Network', 'sys-network']],
+  system: [['Gaming Boost', 'sys-boost'], ['Overview', 'sys-overview'], ['Performance', 'sys-performance'], ['Display', 'sys-display'], ['Lighting', 'sys-lighting'], ['Fans', 'sys-fans'], ['Fan & RGB apps', 'sys-apps']],
+  network: [['Speed test', 'net-speed'], ['Ethernet & Wi-Fi', 'net-link'], ['History', 'net-history'], ['Game servers', 'sys-network']],
   settings: [['Sound', 'sec-sound'], ['Appearance', 'sec-appearance'], ['Integration', 'sec-integration'], ['Browser', 'sec-browser'], ['Updates', 'sec-updates'], ['About', 'sec-about']],
 };
 
@@ -354,7 +372,7 @@ function goToSection(pageName: string, id: string): void {
   }, switching ? 80 : 0);
   // Pages that load data (System) grow after the first scroll; re-align once they settle.
   if (switching) window.setTimeout(() => scroll(false), 900);
-  if (pageName === 'system' && id === 'sys-network') void loadNetwork(false);
+  if (pageName === 'network' && id === 'sys-network') void loadNetwork(false);
 }
 
 function buildNavGroups(): void {
@@ -1414,7 +1432,7 @@ function wirePresets(): void {
   $('pr-export-all').addEventListener('click', () => void doExport(snap!.presets.filter((p) => !p.builtIn).map((p) => p.id)));
 }
 
-const BOOL_SETTINGS = ['autoHeadroom', 'liveApply', 'curveIncludesPreamp', 'globalHotkeys', 'closeToTray', 'allowSystemChanges', 'introAnimation'] as const;
+const BOOL_SETTINGS = ['autoHeadroom', 'liveApply', 'curveIncludesPreamp', 'globalHotkeys', 'closeToTray', 'allowSystemChanges', 'introAnimation', 'titleScreen'] as const;
 const BG_NAMES: Record<BackgroundStyle, string> = { topo: 'Topographic', dots: 'Dot matrix', ridges: 'Ridgelines', grain: 'Grain', static: 'Still' };
 const ACCENT_NAMES: Record<Accent, string> = { cyan: 'Cyan', violet: 'Violet', mint: 'Mint', amber: 'Amber' };
 
@@ -1614,7 +1632,7 @@ function wireBrowser(): void {
   $('br-reload').addEventListener('click', act2('reload'));
   $('br-quick').replaceChildren(
     ...QUICK_LINKS.map((q) => {
-      const b = el('button', { type: 'button', class: 'quick-link' }, el('strong', { text: q.title }), el('span', { text: q.note }));
+      const b = el('button', { type: 'button', class: 'quick-link' }, el('span', { class: 'link-initial', 'aria-hidden': 'true', text: q.title.slice(0, 1) }), el('strong', { text: q.title }), el('span', { text: q.note }));
       b.addEventListener('click', () => openInBrowser(q.url));
       return b;
     }),
@@ -1633,7 +1651,7 @@ interface Command {
   run: () => void;
 }
 
-const PAGES = ['dashboard', 'equalizer', 'presets', 'audio', 'games', 'optimize', 'security', 'system', 'browser', 'settings'] as const;
+const PAGES = ['dashboard', 'equalizer', 'presets', 'audio', 'games', 'optimize', 'security', 'network', 'system', 'browser', 'settings'] as const;
 let paletteItems: Command[] = [];
 let paletteIndex = 0;
 
@@ -1777,6 +1795,10 @@ function isTextEntry(elm: Element | null): boolean {
 }
 
 function handleShortcut(name: string): void {
+  if (name === 'showBrowser') {
+    if (page !== 'browser') navigate('browser');
+    return;
+  }
   if (name === 'palette') openPalette();
   else if (name === 'newTab') void newTab();
   else if (name === 'focusAddress') {
@@ -3738,9 +3760,8 @@ async function optimizeAll(): Promise<void> {
   }
   if (deep) {
     go.querySelector('span')!.textContent = 'Checking security…';
-    const d = await run(api.security.deep(true));
+    const d = await fetchDeep(true);
     if (d) {
-      deepRes = d;
       const serious = d.findings.filter((f) => f.severity === 'high' || f.severity === 'medium').length;
       report.push(serious ? `${serious} security finding${serious === 1 ? '' : 's'} to review` : 'No security problems found');
     }
@@ -3772,6 +3793,20 @@ function wireOptimize(): void {
 // -------------------------------------------------------------- security ---
 
 let scanPoll: number | undefined;
+let deepSeq = 0;
+
+/** Deep check where only the newest request may update the screen (an older, slower one can't overwrite it). */
+async function fetchDeep(force: boolean, quiet = false): Promise<DeepCheck | null> {
+  const seq = ++deepSeq;
+  const r = await api.security.deep(force);
+  if (seq !== deepSeq) return null;
+  if (!r.ok) {
+    if (!quiet) toast(r.error.message, 'error');
+    return null;
+  }
+  deepRes = r.data;
+  return r.data;
+}
 
 const PROT: { id: ProtectionId; title: string; offWarn: string; isOn: (s: SecuritySnapshot) => boolean | null }[] = [
   { id: 'realtime', title: 'Real-time protection', offWarn: 'Microsoft Defender stops scanning files as they are opened or downloaded.', isOn: (s) => s.defender.realtime },
@@ -3786,9 +3821,7 @@ async function loadSecurityPage(force = false): Promise<void> {
   renderSecurity();
   if (secView?.scan.running) watchScan();
   if (!deepRes) {
-    const d = await api.security.deep(false);
-    if (d.ok) deepRes = d.data;
-    renderSecurity();
+    if (await fetchDeep(false, true)) renderSecurity();
   }
 }
 
@@ -3933,10 +3966,7 @@ async function setProtection(id: ProtectionId, on: boolean, sw: HTMLInputElement
   }
   deepRes = null;
   renderSecurity();
-  void api.security.deep(true).then((d) => {
-    if (d.ok) deepRes = d.data;
-    renderSecurity();
-  });
+  void fetchDeep(true, true).then((d) => d && renderSecurity());
 }
 
 async function runFix(id: FixId): Promise<void> {
@@ -3944,10 +3974,11 @@ async function runFix(id: FixId): Promise<void> {
   if (r) {
     secView = r;
     secAt = Date.now();
+    // Show the fixed state now; the deep re-check can take a while.
+    deepRes = deepRes ? { ...deepRes, findings: deepRes.findings.filter((f) => f.fix !== id) } : deepRes;
   }
-  const d = await run(api.security.deep(true));
-  if (d) deepRes = d;
   renderSecurity();
+  void fetchDeep(true, true).then((d) => d && renderSecurity());
 }
 
 function renderScan(st: ScanState): void {
@@ -4018,11 +4049,10 @@ function wireSecurity(): void {
     const b = $<HTMLButtonElement>('sec-deep');
     b.disabled = true;
     b.classList.add('working');
-    const d = await run(api.security.deep(true));
+    const d = await fetchDeep(true);
     b.disabled = false;
     b.classList.remove('working');
     if (d) {
-      deepRes = d;
       toast(d.findings.filter((f) => f.severity !== 'info').length ? 'Deep check finished: see Findings' : 'Deep check: nothing suspicious found', 'success');
     }
     renderSecurity();
@@ -4041,6 +4071,310 @@ function wireSecurity(): void {
   }
 }
 
+// ------------------------------------------------------------ speed test ---
+
+let speedState: SpeedState | null = null;
+let linkRes: LinkDiag[] | null = null;
+const GAUGE_LEN = 80 * 1.5 * Math.PI; // 270° arc, r = 80
+const live: { down: number | null; up: number | null; ping: number | null } = { down: null, up: null, ping: null };
+
+function gauge(value: number | null, unit: 'Mbps' | 'ms', phase: string): void {
+  const arc = $('sp-arc');
+  const frac = value === null ? 0 : unit === 'Mbps' ? Math.log10(1 + value) / Math.log10(1001) : Math.min(1, value / 200);
+  arc.setAttribute('stroke-dasharray', GAUGE_LEN.toFixed(1));
+  arc.setAttribute('stroke-dashoffset', (GAUGE_LEN * (1 - Math.max(0, Math.min(1, frac)))).toFixed(1));
+  $('sp-gauge').dataset.phase = phase.toLowerCase();
+  $('sp-phase').textContent = phase;
+  $('sp-value').textContent = value === null ? '—' : value >= 100 ? String(Math.round(value)) : value.toFixed(1);
+  $('sp-unit').textContent = unit;
+}
+
+const fmtNum = (v: number | null | undefined) => (v === null || v === undefined ? '—' : v >= 100 ? String(Math.round(v)) : v.toFixed(1));
+
+function renderSpeedResult(r: SpeedResult | null): void {
+  $('sp-down').textContent = fmtNum(r?.downMbps);
+  $('sp-up').textContent = fmtNum(r?.upMbps);
+  $('sp-ping').textContent = fmtNum(r?.pingMs);
+  $('sp-jitter').textContent = fmtNum(r?.jitterMs);
+  $('sp-loaded').textContent = fmtNum(r?.loadedPingMs);
+  scoreRing($('sp-ring'), r ? r.score : null, 'score');
+  if (!r) return;
+  const g = $('sp-grade');
+  g.textContent = r.grade;
+  g.className = `grade-${r.grade.replace('+', 'p')}`;
+  const bloat = r.loadedPingMs === null ? 0 : r.loadedPingMs - r.pingMs;
+  $('sp-verdict').textContent = r.score >= 80 ? 'Excellent connection.' : r.score >= 65 ? 'Good connection.' : r.score >= 50 ? 'OK, with some weak spots.' : 'This connection is struggling.';
+  if (bloat > 80) $('sp-verdict').textContent += ` Ping rises by ${Math.round(bloat)} ms when the line is busy (bufferbloat): enable SQM / QoS on your router if it has it.`;
+  $('sp-goodfor').replaceChildren(...(r.goodFor.length ? r.goodFor.map((x) => el('span', { class: 'chip good', text: `✓ ${x}` })) : [el('span', { class: 'chip', text: 'Basic browsing' })]));
+  const s = r.server;
+  $('sp-server').textContent = `${new Date(r.finishedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}${s?.isp ? ` · ${s.isp}` : ''}${s?.city || s?.colo ? ` · server ${[s.city, s.colo].filter(Boolean).join(' / ')}` : ''}`;
+}
+
+function renderSpeedHistory(): void {
+  const h = speedState?.history ?? [];
+  $('sp-hist-badge').textContent = h.length ? `${h.length} test${h.length === 1 ? '' : 's'}` : '';
+  if (!h.length) return;
+  const maxDown = Math.max(...h.map((x) => x.downMbps), 1);
+  $('sp-history').replaceChildren(
+    el('div', { class: 'hist-row head' }, el('span', { text: 'When' }), el('span', { text: 'Down' }), el('span', { text: 'Up' }), el('span', { text: 'Ping' }), el('span', { text: 'Score' })),
+    ...h.slice(0, 10).map((r) => {
+      const bar = el('span', { class: 'hist-bar' });
+      bar.style.width = `${Math.max(4, (r.downMbps / maxDown) * 100)}%`;
+      return el(
+        'div',
+        { class: 'hist-row' },
+        el('span', { class: 'muted small', text: new Date(r.finishedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) }),
+        el('span', { class: 'hist-down' }, bar, el('b', { text: fmtNum(r.downMbps) })),
+        el('span', { text: fmtNum(r.upMbps) }),
+        el('span', { text: `${fmtNum(r.pingMs)} ms` }),
+        el('span', { class: `hist-grade grade-${r.grade.replace('+', 'p')}`, text: `${r.grade} · ${r.score}` }),
+      );
+    }),
+  );
+}
+
+function setSpeedRunning(on: boolean): void {
+  $<HTMLButtonElement>('sp-start').disabled = on;
+  $('sp-start').classList.toggle('working', on);
+  $('sp-start').querySelector('span')!.textContent = on ? 'Testing…' : speedState?.last ? 'Test again' : 'Start test';
+  $('sp-cancel').hidden = !on;
+  document.querySelector('.speed-hero')!.classList.toggle('running', on);
+}
+
+async function loadSpeed(): Promise<void> {
+  const r = await api.speed.state();
+  if (!r.ok) return;
+  speedState = r.data;
+  setSpeedRunning(r.data.running);
+  if (!r.data.running) {
+    renderSpeedResult(r.data.last);
+    gauge(r.data.last?.downMbps ?? null, 'Mbps', r.data.last ? 'Download' : 'Ready');
+  }
+  renderSpeedHistory();
+}
+
+function onSpeedProgress(p: SpeedProgress): void {
+  if (p.phase === 'done') {
+    void (async () => {
+      const r = await api.speed.state();
+      if (!r.ok) return;
+      speedState = r.data;
+      setSpeedRunning(false);
+      if (r.data.error) {
+        toast(r.data.error, 'warning');
+        gauge(null, 'Mbps', 'Ready');
+      } else if (r.data.last) {
+        renderSpeedResult(r.data.last);
+        gauge(r.data.last.downMbps, 'Mbps', 'Download');
+        toast(`Speed test: ${fmtNum(r.data.last.downMbps)} down / ${fmtNum(r.data.last.upMbps)} up · score ${r.data.last.score}`, 'success');
+      }
+      renderSpeedHistory();
+    })();
+    return;
+  }
+  if (p.phase === 'latency') {
+    live.ping = p.pingMs ?? null;
+    gauge(live.ping, 'ms', 'Ping');
+    $('sp-ping').textContent = fmtNum(live.ping);
+  } else {
+    const v = p.mbps ?? null;
+    gauge(v, 'Mbps', p.phase === 'download' ? 'Download' : 'Upload');
+    $(p.phase === 'download' ? 'sp-down' : 'sp-up').textContent = fmtNum(v);
+    if (p.phase === 'download' && p.pingMs) $('sp-loaded').textContent = fmtNum(p.pingMs);
+  }
+}
+
+async function startSpeed(): Promise<void> {
+  for (const id of ['sp-down', 'sp-up', 'sp-ping', 'sp-jitter', 'sp-loaded']) $(id).textContent = '—';
+  scoreRing($('sp-ring'), null, 'score');
+  $('sp-grade').textContent = '…';
+  $('sp-verdict').textContent = 'Testing…';
+  $('sp-goodfor').replaceChildren();
+  gauge(null, 'ms', 'Ping');
+  setSpeedRunning(true);
+  const r = await run(api.speed.start());
+  if (!r) setSpeedRunning(false);
+}
+
+function renderLink(): void {
+  const list = linkRes;
+  const body = $('lk-body');
+  const badge = $('lk-badge');
+  if (!list) return;
+  if (!list.length) {
+    badge.className = 'badge warn';
+    badge.textContent = 'No connection';
+    body.replaceChildren(el('p', { class: 'muted', text: 'No connected network adapter was found.' }));
+    return;
+  }
+  const worst = list.flatMap((a) => a.checks).reduce((w, c) => (c.level === 'bad' ? 'bad' : c.level === 'warn' && w !== 'bad' ? 'warn' : w), 'good' as string);
+  badge.className = `badge ${worst === 'bad' ? 'bad' : worst === 'warn' ? 'warn' : 'ok'}`;
+  badge.textContent = worst === 'bad' ? 'Problems found' : worst === 'warn' ? 'Could be better' : 'Healthy';
+  body.replaceChildren(
+    ...list.map((a) =>
+      el(
+        'div',
+        { class: 'link-card' },
+        el(
+          'div',
+          { class: 'link-top' },
+          el('span', { class: `link-kind ${a.kind}`, text: a.kind === 'wifi' ? 'Wi-Fi' : 'Ethernet' }),
+          el('div', { class: 'body' }, el('strong', { text: a.wifi?.ssid ?? a.name }), el('span', { class: 'muted small', text: a.description })),
+          el('div', { class: 'link-nums' }, el('b', { text: a.kind === 'wifi' && a.wifi?.rxMbps ? `${a.wifi.rxMbps} Mbps` : a.linkMbps ? (a.linkMbps >= 1000 ? `${a.linkMbps / 1000} Gbps` : `${a.linkMbps} Mbps`) : '—' }), el('span', { class: 'muted small', text: a.gatewayPing?.avgMs != null ? `router ${a.gatewayPing.avgMs} ms · ${a.gatewayPing.lossPct}% loss` : 'link' })),
+        ),
+        el('ul', { class: 'check-list' }, ...a.checks.map((c) => el('li', { class: c.level }, el('span', { class: 'dot', 'aria-hidden': 'true' }), el('div', {}, el('strong', { text: c.title }), el('span', { class: 'muted small', text: c.detail }))))),
+      ),
+    ),
+  );
+}
+
+function wireNetworkPage(): void {
+  $('sp-start').addEventListener('click', () => void startSpeed());
+  $('sp-cancel').addEventListener('click', () => void run(api.speed.cancel()));
+  api.speed.onProgress(onSpeedProgress);
+  $('lk-run').addEventListener('click', async () => {
+    const b = $<HTMLButtonElement>('lk-run');
+    b.disabled = true;
+    b.classList.add('working');
+    b.textContent = 'Checking… (about 20 s)';
+    $('lk-badge').textContent = 'Checking…';
+    const r = await run(api.speed.link());
+    b.disabled = false;
+    b.classList.remove('working');
+    b.textContent = 'Check again';
+    if (r) linkRes = r;
+    renderLink();
+  });
+}
+
+// ------------------------------------------------------- browser + AI ---
+
+let aiState: AiState | null = null;
+let aiLiveTimer: number | undefined;
+let startClock: number | undefined;
+let tokenShown = false;
+
+function tickStartClock(): void {
+  if (page !== 'browser') return window.clearInterval(startClock);
+  const d = new Date();
+  $('br-start-time').textContent = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: snap?.settings.clock24 !== true });
+  $('br-start-date').textContent = `${greeting(d)}${snap?.settings.userName ? `, ${snap.settings.userName}` : ''} · ${d.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })}`;
+}
+
+function startBrowserClock(): void {
+  tickStartClock();
+  window.clearInterval(startClock);
+  startClock = window.setInterval(tickStartClock, 1000);
+}
+
+async function loadAi(): Promise<void> {
+  const r = await api.ai.state();
+  if (r.ok) aiState = r.data;
+  renderAi();
+}
+
+function renderAi(): void {
+  const on = snap?.settings.aiBridge === true;
+  const s = aiState;
+  $<HTMLInputElement>('set-aiBridge').checked = on;
+  $('br-ai').classList.toggle('on', on && Boolean(s?.running));
+  $('ai-conn').classList.toggle('off', !on);
+  const st = $('ai-status');
+  if (!on) {
+    st.className = 'ai-status';
+    st.textContent = 'Off. Turn on "Allow AI control" to connect an assistant.';
+  } else if (s?.error) {
+    st.className = 'ai-status bad';
+    st.textContent = s.error;
+  } else if (s?.running) {
+    st.className = 'ai-status good';
+    st.textContent = 'Ready: your AI can connect now.';
+  } else {
+    st.className = 'ai-status';
+    st.textContent = 'Starting…';
+  }
+  $('ai-url').textContent = s?.url ?? '';
+  if (!tokenShown) $('ai-token').textContent = s?.tokenHint ?? '';
+  $('ai-reveal').textContent = tokenShown ? 'Hide' : 'Show';
+  const log = s?.recent ?? [];
+  $('ai-log').replaceChildren(...(log.length ? log.slice(0, 20).map(aiLogRow) : [el('li', { class: 'muted small', text: 'Nothing yet.' })]));
+}
+
+function aiLogRow(a: AiActivity): HTMLElement {
+  return el('li', { class: a.ok ? '' : 'bad' }, el('span', { class: 'ai-t', text: new Date(a.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }) }), el('b', { text: a.tool.replace('browser_', '') }), el('span', { class: 'muted small', text: a.detail }));
+}
+
+function onAiActivity(a: AiActivity): void {
+  if (aiState) aiState = { ...aiState, recent: [a, ...aiState.recent].slice(0, 30), active: true };
+  const list = $('ai-log');
+  if (list.firstElementChild?.classList.contains('muted')) list.replaceChildren();
+  list.prepend(aiLogRow(a));
+  while (list.children.length > 20) list.lastElementChild?.remove();
+  const bar = $('ai-live');
+  const wasHidden = bar.hidden;
+  bar.hidden = false;
+  $('ai-live-last').textContent = `${a.tool.replace('browser_', '')}: ${a.detail}`;
+  $('br-ai').classList.add('busy');
+  if (wasHidden) reportBrowserBounds();
+  window.clearTimeout(aiLiveTimer);
+  aiLiveTimer = window.setTimeout(() => {
+    bar.hidden = true;
+    $('br-ai').classList.remove('busy');
+    reportBrowserBounds();
+  }, 6000);
+}
+
+function toggleAiPanel(open?: boolean): void {
+  const p = $('ai-panel');
+  p.hidden = open === undefined ? !p.hidden : !open;
+  $('br-ai').setAttribute('aria-pressed', String(!p.hidden));
+  if (!p.hidden) void loadAi();
+  window.setTimeout(reportBrowserBounds, 30);
+}
+
+function wireAi(): void {
+  $('br-ai').addEventListener('click', () => toggleAiPanel());
+  $('ai-close').addEventListener('click', () => toggleAiPanel(false));
+  $('set-aiBridge').addEventListener('change', async (e) => {
+    const on = (e.target as HTMLInputElement).checked;
+    await act(api.updateSettings({ aiBridge: on }), on ? 'AI control is on' : 'AI control is off');
+    window.setTimeout(() => void loadAi(), 300);
+  });
+  $('ai-stop').addEventListener('click', async () => {
+    await act(api.updateSettings({ aiBridge: false }), 'AI control stopped');
+    $('ai-live').hidden = true;
+    reportBrowserBounds();
+    void loadAi();
+  });
+  document.querySelectorAll<HTMLButtonElement>('[data-ai-copy]').forEach((b) =>
+    b.addEventListener('click', async () => {
+      const ok = await run(api.ai.copy(b.dataset.aiCopy!));
+      if (ok) toast(b.dataset.aiCopy === 'claude' ? 'Copied. Paste it into a terminal and press Enter.' : 'Copied', 'success', 2500);
+    }),
+  );
+  $('ai-reveal').addEventListener('click', async () => {
+    tokenShown = !tokenShown;
+    if (tokenShown) {
+      const t = await run(api.ai.reveal());
+      if (t) $('ai-token').textContent = t;
+      else tokenShown = false;
+    }
+    renderAi();
+  });
+  $('ai-regen').addEventListener('click', async () => {
+    const r = await openDialog('Make a new token?', [el('p', { class: 'muted', text: 'Any AI connected with the old token stops working until you give it the new setup command.' })], [
+      { label: 'New token', kind: 'primary', value: 'ok', id: 'dialog-ok' },
+      { label: 'Cancel', value: 'cancel' },
+    ]);
+    if (r !== 'ok') return;
+    const s = await run(api.ai.regenerate(), 'New token made');
+    if (s) aiState = s;
+    tokenShown = false;
+    renderAi();
+  });
+  api.ai.onActivity((a) => onAiActivity(a as AiActivity));
+}
+
 // ----------------------------------------------------------------- boot ---
 
 async function boot(): Promise<void> {
@@ -4053,7 +4387,7 @@ async function boot(): Promise<void> {
   bg = startBackground($<HTMLCanvasElement>('bg'), look.background, reduced);
   const st = await api.access.status();
   accessStatus = st.ok ? st.data : null;
-  await playIntro($('intro'), look.intro && !reduced);
+  await playIntro($('intro'), look.intro && !reduced, { waitForKey: look.title && !accessStatus?.testMode });
   if (!accessStatus?.unlocked) await showLock();
   buildNavGroups();
   document.querySelectorAll<HTMLElement>('[data-nav]').forEach((b) => b.addEventListener('click', () => navigate(b.dataset.nav!)));
@@ -4063,6 +4397,8 @@ async function boot(): Promise<void> {
   wireHome();
   wireOptimize();
   wireSecurity();
+  wireNetworkPage();
+  wireAi();
   wireBoost();
   buildEqualizer();
   wireCurveDrag();

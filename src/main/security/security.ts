@@ -540,6 +540,7 @@ export class SecurityService {
   private scanState: ScanState = { kind: null, running: false, startedAt: null, finishedAt: null, target: null, result: null, ok: null, threatsFound: null };
   private choices: Partial<Record<ProtectionId, boolean>> = {};
   private loaded = false;
+  private deepGen = 0;
 
   constructor(
     private readonly backend: SecurityBackend,
@@ -589,6 +590,7 @@ export class SecurityService {
   async setProtection(id: ProtectionId, on: boolean): Promise<SecuritySnapshot> {
     await this.load();
     await this.backend.elevated({ kind: 'protection', id, on });
+    this.deepResult = null;
     this.choices[id] = on;
     await this.save();
     return this.snapshot();
@@ -663,14 +665,17 @@ export class SecurityService {
 
   async deep(force = false): Promise<DeepCheck> {
     if (!force && this.deepResult && Date.now() - Date.parse(this.deepResult.checkedAt) < MAX_DEEP_AGE) return this.deepResult;
+    const gen = ++this.deepGen;
     const [s, raw] = await Promise.all([this.snap && !force ? Promise.resolve(this.snap) : this.snapshot(), this.backend.deep().catch(() => null)]);
-    this.deepResult = {
+    const result: DeepCheck = {
       checkedAt: new Date().toISOString(),
       findings: buildFindings(s, raw),
       processesChecked: raw ? arr(raw.procs).length : 0,
       startupChecked: raw ? arr(raw.startup).length : 0,
     };
-    return this.deepResult;
+    // A newer check started meanwhile: don't let this older result replace it.
+    if (gen === this.deepGen) this.deepResult = result;
+    return result;
   }
 }
 

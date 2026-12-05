@@ -1,4 +1,4 @@
-import { BrowserWindow, Menu, Tray, app, dialog, globalShortcut, nativeImage, safeStorage, session, shell } from 'electron';
+import { BrowserWindow, Menu, Tray, app, clipboard, dialog, globalShortcut, nativeImage, safeStorage, session, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
 import * as path from 'node:path';
@@ -34,6 +34,8 @@ import { Store } from './store';
 import { Updater } from './updater';
 import { DryRunSecurity, RealSecurity, SecurityService } from './security/security';
 import { Optimizer, defaultCategories } from './optimize/optimizer';
+import { SPEED_BASE, SpeedHistory, SpeedService } from './system/speedtest';
+import { AiBridge } from './ai/bridge';
 
 const CLEANUP_FLAG = '--uninstall-cleanup';
 const isCleanup = process.argv.includes(CLEANUP_FLAG);
@@ -245,6 +247,43 @@ function hardenSessions(): void {
   });
 }
 
+const APP_ID = 'local.deismstudio.app'; // same as electron-builder appId
+if (process.platform === 'win32') app.setAppUserModelId(APP_ID);
+
+/**
+ * Make sure Windows search / the Start menu can find the app, also when it is
+ * run without the installer (e.g. from an unzipped folder). Creates or repairs
+ * the per-user Start menu shortcut; the installer's own shortcut has the same
+ * name, so nothing is duplicated.
+ */
+function ensureStartMenuShortcut(): void {
+  if (!app.isPackaged || testMode || process.platform !== 'win32') return;
+  try {
+    const lnk = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Deism Studio.lnk');
+    let ok = false;
+    if (existsSync(lnk)) {
+      try {
+        const cur = shell.readShortcutLink(lnk);
+        ok = Boolean(cur.target) && existsSync(cur.target);
+      } catch {
+        ok = false;
+      }
+    }
+    if (!ok) {
+      shell.writeShortcutLink(lnk, existsSync(lnk) ? 'replace' : 'create', {
+        target: process.execPath,
+        cwd: path.dirname(process.execPath),
+        description: 'Deism Studio',
+        icon: process.execPath,
+        iconIndex: 0,
+        appUserModelId: APP_ID,
+      });
+    }
+  } catch (e) {
+    console.error('[shortcut]', e);
+  }
+}
+
 if (isCleanup) {
   app.whenReady().then(runUninstallCleanup, () => app.exit(0));
 } else if (!app.requestSingleInstanceLock()) {
@@ -256,6 +295,7 @@ if (isCleanup) {
   });
   app.whenReady().then(async () => {
     Menu.setApplicationMenu(null);
+    ensureStartMenuShortcut();
     hardenSessions();
     const { ctrl, store } = buildController();
     ctrl.addNotices(await store.load());
@@ -300,6 +340,24 @@ if (isCleanup) {
     // Test mode: cleanup runs inside DEISM_STUDIO_CLEAN_ROOT if given, otherwise it is simulated.
     const cleanRootEnv = process.env.DEISM_STUDIO_CLEAN_ROOT;
     const cleanRoot = testMode && cleanRootEnv && path.isAbsolute(cleanRootEnv) ? cleanRootEnv : null;
+    // Test mode: speed tests only against a local fake server (DEISM_STUDIO_SPEED_URL), never the internet.
+    const speedEnv = process.env.DEISM_STUDIO_SPEED_URL;
+    const speedBase = testMode ? (speedEnv && /^http:\/\/127\.0\.0\.1:\d+$/.test(speedEnv) ? speedEnv : null) : SPEED_BASE;
+    const speed = new SpeedService(new SpeedHistory(path.join(dataDir, 'speed-history.json')), speedBase, (p) => send(IPC.speedProgress, p), testMode ? { downloadMs: 2500, uploadMs: 2000, pings: 5 } : {});
+    // AI bridge (off unless the user turns it on). Test mode uses another port so it never clashes with a real instance.
+    const aiPortEnv = Number(process.env.DEISM_STUDIO_AI_PORT);
+    const ai = new AiBridge({
+      dataDir,
+      vault: { available: () => safeStorage.isEncryptionAvailable(), encrypt: (s) => safeStorage.encryptString(s), decrypt: (b) => safeStorage.decryptString(b) },
+      browser: () => browser,
+      engine: () => ctrl.settings.searchEngine,
+      isUnlocked: () => access.isUnlocked,
+      onActivity: (a) => send(IPC.aiActivity, a),
+      showBrowser: () => send(IPC.shortcut, 'showBrowser'),
+      port: testMode ? (Number.isInteger(aiPortEnv) && aiPortEnv > 1024 && aiPortEnv < 65536 ? aiPortEnv : 47822) : undefined,
+      version: app.getVersion(),
+    });
+    const syncAi = () => void (access.isUnlocked && store.get().settings.aiBridge ? ai.start() : ai.stop()).catch(() => undefined);
     const optimizer = new Optimizer(defaultCategories(process.env, cleanRoot), { dryRun: testMode && !cleanRoot, fixture: cleanRoot !== null });
 
     const onUnlocked = () => {
@@ -310,10 +368,12 @@ if (isCleanup) {
         void system.startup(store.get().settings.gamingBoost).catch(() => undefined);
         // Keep the user's security choices (only re-applied when it needs no prompt).
         if (store.get().settings.keepSecurityChoices) void security.reapply().catch(() => undefined);
+        syncAi();
         applyHotkeys(ctrl, access);
       } else {
         games.stopWatching();
         globalShortcut.unregisterAll();
+        void ai.stop();
       }
       refreshTray(ctrl);
     };
@@ -324,6 +384,8 @@ if (isCleanup) {
       // Test mode reads/writes only a fake LibreHardwareMonitor given by DEISM_STUDIO_LHM_PORT.
       fans: new FanController(lhmPort ?? 8085),
       fanWrites: !testMode || lhmPort !== null,
+      // DEISM_STUDIO_FORCE_TITLE lets one e2e test see the "press any key" screen.
+      testMode: testMode && !process.env.DEISM_STUDIO_FORCE_TITLE,
       updater,
       system,
       games,
@@ -363,9 +425,13 @@ if (isCleanup) {
       onSettings: () => {
         applyHotkeys(ctrl, access);
         void games.poll();
+        syncAi();
       },
       security,
       optimizer,
+      speed,
+      ai,
+      copyText: (text) => clipboard.writeText(text),
       pickScanTarget: async () => {
         if (!mainWindow) return null;
         const r = await dialog.showOpenDialog(mainWindow, { title: 'Choose a folder to scan', properties: ['openDirectory', 'dontAddToRecent'] });
