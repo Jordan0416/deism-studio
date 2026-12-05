@@ -22,7 +22,28 @@ jobs:
       - run: npm run typecheck
       - run: npx vitest run
       - run: node scripts/build.mjs
-      - name: Build installer and publish release
+      # The two installer targets (nsis + nsis-web) publish in parallel. If no release exists yet,
+      # each creates its own and the files end up split across two releases (auto-update then can't
+      # find latest.yml on the "Latest" one). Creating one draft first makes both upload into it.
+      - name: Create draft release
+        shell: bash
+        run: gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --title "${GITHUB_REF_NAME#v}" --notes "Deism Studio ${GITHUB_REF_NAME#v}"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build installers and upload to the draft
         run: npx electron-builder --win --x64 --publish always
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check and publish the release
+        shell: bash
+        run: |
+          assets=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '[.assets[].name] | join(" ")')
+          echo "Assets: $assets"
+          for f in latest.yml "Deism-Studio-Setup-${GITHUB_REF_NAME#v}.exe" "Deism-Studio-Web-Setup-${GITHUB_REF_NAME#v}.exe"; do
+            case " $assets " in *" $f "*) ;; *) echo "::error::Missing $f in the release"; exit 1 ;; esac
+          done
+          count=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq "[.[] | select(.tag_name == \"$GITHUB_REF_NAME\")] | length")
+          if [ "$count" != "1" ]; then echo "::error::Expected one release for $GITHUB_REF_NAME, found $count"; exit 1; fi
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
