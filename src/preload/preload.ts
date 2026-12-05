@@ -77,6 +77,13 @@ const api = {
     deep: (force: boolean) => call(IPC.securityDeep, force),
     open: (page: string) => call(IPC.securityOpen, page),
   },
+  copy: (text: string) => call(IPC.copyText, text),
+  media: {
+    state: (thumb: boolean) => call(IPC.mediaState, thumb),
+    command: (op: string) => call(IPC.mediaCommand, op),
+    volume: (v: number) => call(IPC.mediaVolume, v),
+    search: (q: string) => call(IPC.mediaSearch, q),
+  },
   ai: {
     state: () => call(IPC.aiState),
     reveal: () => call(IPC.aiReveal),
@@ -118,6 +125,8 @@ const api = {
     test: (id: string) => call(IPC.gamesTest, id),
     stop: () => call(IPC.gamesStop),
     onChanged: (cb: (s: unknown) => void) => on(IPC.gamesChanged, cb),
+    art: (q: unknown) => call(IPC.gamesArt, q),
+    pickArt: (profileId: string) => call(IPC.gamesArtPick, profileId),
   },
   onShortcut: (cb: (name: string) => void) => {
     const listener = (_e: unknown, name: unknown) => {

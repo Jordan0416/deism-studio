@@ -29,6 +29,8 @@ import type { Preset } from '../shared/presets';
 import { QUICK_LINKS, displayHost, resolveAddress } from '../shared/browser-url';
 import type { AccessStatus } from '../shared/access';
 import { type BackgroundControl, playIntro, startBackground } from './fx';
+import { LOGI_SCRIPTS } from './logitech';
+import { WATCH_SERVICES, type WatchService, whereToWatchUrl } from '../shared/watch';
 import {
   ACCENTS,
   type Accent,
@@ -67,6 +69,7 @@ import {
   type LinkDiag,
   type AiState,
   type AiActivity,
+  type MediaState,
   WIDGETS,
   DEFAULT_WIDGETS,
 } from '../shared/types';
@@ -130,6 +133,8 @@ interface Api {
     open(page: 'threats' | 'virus' | 'firewall' | 'apps' | 'update'): R<boolean>;
   };
   speed: { state(): R<SpeedState>; start(): R<SpeedState>; cancel(): R<SpeedState>; link(): R<LinkDiag[]>; onProgress(cb: (p: SpeedProgress) => void): () => void };
+  copy(text: string): R<boolean>;
+  media: { state(thumb: boolean): R<MediaState>; command(op: string): R<MediaState>; volume(v: number): R<boolean>; search(q: string): R<boolean> };
   ai: { state(): R<AiState>; reveal(): R<string>; regenerate(): R<AiState>; copy(kind: string): R<boolean>; onActivity(cb: (a: unknown) => void): () => void };
   optimize: {
     state(): R<OptimizeSnapshot>;
@@ -154,6 +159,8 @@ interface Api {
     test(id: string): R<GamesSnapshot>;
     stop(): R<GamesSnapshot>;
     onChanged(cb: (s: GamesSnapshot) => void): () => void;
+    art(q: { profileId: string | null; steamAppId: number | null; name: string }): R<string | null>;
+    pickArt(profileId: string): R<string | null>;
   };
   browser: {
     state(): R<BrowserState>;
@@ -334,9 +341,20 @@ function navigate(to: string): void {
     void loadNetwork(false);
     void loadSpeed();
   }
-  if (to === 'games') renderGames();
-  if (to === 'audio') void loadAudio();
-  if (to === 'dashboard') void loadHome();
+  if (to === 'watch') renderWatch();
+  if (to === 'games') {
+    renderGames();
+    if (!sysSnap) void loadSystem().then(renderLogi);
+    else renderLogi();
+  }
+  if (to === 'audio') {
+    void loadAudio();
+    startMediaPolling();
+  }
+  if (to === 'dashboard') {
+    void loadHome();
+    if (widgetOrder().includes('music')) startMediaPolling();
+  }
   if (to === 'optimize') void loadOptimizePage();
   if (to === 'security') void loadSecurityPage();
   document.querySelectorAll('.nav-group').forEach((g) => g.classList.toggle('open', (g as HTMLElement).dataset.group === to || g.classList.contains('pinned')));
@@ -350,7 +368,7 @@ const NAV_SECTIONS: Record<string, [string, string][]> = {
   dashboard: [['Widgets', 'home-widgets'], ['Current sound', 'h-sound'], ['Equalizer APO', 'h-conn'], ['Processing check', 'h-check']],
   optimize: [['PC health', 'opt-overview'], ['Junk files', 'opt-clean'], ['Startup apps', 'opt-startup'], ['Storage', 'opt-storage']],
   security: [['Status', 'sec-title'], ['Scans', 'sec-scans'], ['Findings', 'sec-findings'], ['Threat history', 'sec-threats'], ['Protection settings', 'sec-protection']],
-  audio: [['Devices', 'aud-devices'], ['Mixer', 'aud-mixer'], ['Off & unplugged', 'aud-other'], ['Mixer apps', 'aud-apps']],
+  audio: [['Music', 'aud-music-h'], ['Devices', 'aud-devices'], ['Mixer', 'aud-mixer'], ['Off & unplugged', 'aud-other'], ['Mixer apps', 'aud-apps']],
   games: [['Profiles', 'games-list'], ['Find my games', 'games-detect']],
   system: [['Gaming Boost', 'sys-boost'], ['Overview', 'sys-overview'], ['Performance', 'sys-performance'], ['Display', 'sys-display'], ['Lighting', 'sys-lighting'], ['Fans', 'sys-fans'], ['Fan & RGB apps', 'sys-apps']],
   network: [['Speed test', 'net-speed'], ['Ethernet & Wi-Fi', 'net-link'], ['History', 'net-history'], ['Game servers', 'sys-network']],
@@ -1651,7 +1669,7 @@ interface Command {
   run: () => void;
 }
 
-const PAGES = ['dashboard', 'equalizer', 'presets', 'audio', 'games', 'optimize', 'security', 'network', 'system', 'browser', 'settings'] as const;
+const PAGES = ['dashboard', 'equalizer', 'presets', 'audio', 'games', 'optimize', 'security', 'network', 'system', 'watch', 'browser', 'settings'] as const;
 let paletteItems: Command[] = [];
 let paletteIndex = 0;
 
@@ -2068,7 +2086,7 @@ async function runOnboarding(): Promise<void> {
         let changed = 0;
         if ((document.getElementById('onb-profiles') as HTMLInputElement | null)?.checked) {
           for (const gm of newGames) {
-            const r = await api.games.save({ name: gm.name, exes: gm.exes, enabled: true, eqPresetId: null, rgb: { enabled: false, color: '#5ee1ff' }, display: { enabled: false, ...NEUTRAL_COLOR }, powerPlan: 'unchanged' });
+            const r = await api.games.save({ name: gm.name, exes: gm.exes, steamAppId: gm.steamAppId ?? null, enabled: true, eqPresetId: null, rgb: { enabled: false, color: '#5ee1ff' }, display: { enabled: false, ...NEUTRAL_COLOR }, powerPlan: 'unchanged' });
             if (r.ok) {
               made++;
               gamesSnap = r.data;
@@ -2631,6 +2649,273 @@ function profileSummary(p: GameProfile): HTMLElement[] {
   return chips;
 }
 
+// ----------------------------------------------------------------- music ---
+// Spotify (or whatever shows in Windows' media overlay): now playing,
+// transport, Spotify's app volume and search. Updates in place.
+
+let mediaSnap: MediaState | null = null;
+let mediaThumb: string | null = null;
+let mediaTrackKey = '';
+let mediaPoll: number | undefined;
+let mediaTick: number | undefined;
+let mediaBusyUntil = 0;
+const musicViews: ((s: MediaState | null) => void)[] = [];
+
+const ICONS = {
+  prev: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5v14M19 5 9 12l10 7z"/></svg>',
+  next: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 5v14M5 5l10 7-10 7z"/></svg>',
+  play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>',
+  note: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l11-2v13M9 18a3 3 0 1 1-3-3 3 3 0 0 1 3 3zm11-2a3 3 0 1 1-3-3 3 3 0 0 1 3 3z"/></svg>',
+};
+
+const mmss = (s: number | null) => (s === null ? '–:––' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`);
+
+function iconBtn(cls: string, label: string, html: string, onClick: () => void): HTMLButtonElement {
+  const b = el('button', { type: 'button', class: `mbtn ${cls}`, 'aria-label': label, title: label });
+  b.innerHTML = html;
+  b.addEventListener('click', onClick);
+  return b;
+}
+
+async function mediaCmd(op: 'toggle' | 'next' | 'prev' | 'open'): Promise<void> {
+  mediaBusyUntil = Date.now() + 1200;
+  if (op === 'toggle' && mediaSnap) {
+    mediaSnap = { ...mediaSnap, playing: !mediaSnap.playing }; // instant feedback
+    musicViews.forEach((v) => v(mediaSnap));
+  }
+  const r = await api.media.command(op);
+  if (!r.ok) {
+    toast(r.error.message, 'error');
+    return;
+  }
+  if (op !== 'open') window.setTimeout(() => void refreshMedia(true), op === 'toggle' ? 250 : 600);
+}
+
+/** Build a player into `host`; returns its updater. */
+function musicView(host: HTMLElement, compact: boolean): (s: MediaState | null) => void {
+  const art = el('div', { class: 'm-art' });
+  const title = el('strong', { class: 'm-title' });
+  const sub = el('span', { class: 'm-sub muted small' });
+  const fill = el('span', { class: 'fill' });
+  const pos = el('span', { class: 'm-time' });
+  const dur = el('span', { class: 'm-time' });
+  const prev = iconBtn('prev', 'Previous track', ICONS.prev, () => void mediaCmd('prev'));
+  const play = iconBtn('play', 'Play / pause', ICONS.play, () => void mediaCmd('toggle'));
+  const next = iconBtn('next', 'Next track', ICONS.next, () => void mediaCmd('next'));
+  const vol = el('input', { type: 'range', min: 0, max: 100, step: 1, class: 'm-vol', 'aria-label': 'Spotify volume' });
+  const volOut = el('span', { class: 'm-volv muted small' });
+  let volTimer: number | undefined;
+  vol.addEventListener('input', () => {
+    mediaBusyUntil = Date.now() + 1500;
+    volOut.textContent = `${vol.value}%`;
+    window.clearTimeout(volTimer);
+    volTimer = window.setTimeout(() => void api.media.volume(Number(vol.value)).then((r) => !r.ok && toast(r.error.message, 'warning')), 60);
+  });
+  const q = el('input', { type: 'text', class: 'm-q', placeholder: 'Search Spotify', 'aria-label': 'Search Spotify', maxlength: 200, spellcheck: 'false', autocomplete: 'off' });
+  const form = el('form', { class: 'm-search', role: 'search' }, q, el('button', { type: 'submit', class: 'btn small', text: 'Search' }));
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (q.value.trim()) void run(api.media.search(q.value), 'Opening Spotify search');
+  });
+  const openBtn = button('Open Spotify', 'small ghost', () => void mediaCmd('open'));
+  const empty = el('div', { class: 'm-empty' }, el('p', { class: 'muted small', text: 'Nothing is playing. Start something in Spotify (or any music app) and it shows up here.' }), openBtn);
+  const player = el(
+    'div',
+    { class: 'm-player' },
+    art,
+    el('div', { class: 'm-info' }, title, sub, el('div', { class: 'm-progress' }, pos, el('div', { class: 'bar' }, fill), dur)),
+    el('div', { class: 'm-controls' }, prev, play, next),
+  );
+  const volRow = el('div', { class: 'm-volrow' }, el('span', { class: 'muted small', text: 'Volume' }), vol, volOut);
+  host.replaceChildren(player, empty, ...(compact ? [] : [volRow, form]));
+
+  return (s) => {
+    const has = Boolean(s?.found && (s.title || s.artist));
+    player.hidden = !has;
+    empty.hidden = has;
+    if (!compact) {
+      volRow.hidden = !has;
+    }
+    if (!s || !has) return;
+    title.textContent = s.title || 'Unknown track';
+    sub.textContent = [s.artist, s.album].filter(Boolean).join(' · ') || (s.app ?? '');
+    title.title = title.textContent;
+    sub.title = sub.textContent;
+    play.innerHTML = s.playing ? ICONS.pause : ICONS.play;
+    play.setAttribute('aria-label', s.playing ? 'Pause' : 'Play');
+    play.title = s.playing ? 'Pause' : 'Play';
+    prev.disabled = !s.canPrev;
+    next.disabled = !s.canNext;
+    const p = s.position ?? 0;
+    pos.textContent = mmss(s.position);
+    dur.textContent = mmss(s.duration);
+    fill.style.width = s.duration ? `${Math.min(100, (p / s.duration) * 100)}%` : '0%';
+    if (mediaThumb) {
+      let img = art.querySelector('img');
+      if (!img) {
+        img = el('img', { alt: '' });
+        art.replaceChildren(img);
+      }
+      if (img.src !== mediaThumb) img.src = mediaThumb;
+    } else if (!art.querySelector('svg')) art.innerHTML = ICONS.note;
+    if (!compact) {
+      vol.disabled = s.volume === null;
+      if (document.activeElement !== vol && s.volume !== null) vol.value = String(s.volume);
+      volOut.textContent = s.volume === null ? 'Available while Spotify is playing' : `${vol.value}%`;
+    }
+  };
+}
+
+async function refreshMedia(force = false): Promise<void> {
+  if (!force && Date.now() < mediaBusyUntil) return;
+  const keyBefore = mediaTrackKey;
+  const r = await api.media.state(false);
+  if (!r.ok) return;
+  let s = r.data;
+  const key = `${s.title}|${s.artist}|${s.album}`;
+  if (key !== keyBefore && s.found) {
+    mediaTrackKey = key;
+    const t = await api.media.state(true);
+    if (t.ok) {
+      s = t.data;
+      mediaThumb = t.data.thumb;
+    }
+  }
+  mediaSnap = s;
+  musicViews.forEach((v) => v(s));
+  const badge = document.getElementById('aud-music-badge');
+  if (badge) {
+    badge.className = `badge ${s.found && s.playing ? 'ok' : ''}`;
+    badge.textContent = !s.found ? (s.spotifyRunning ? 'Spotify open' : 'Not playing') : s.playing ? (s.isSpotify ? 'Playing on Spotify' : 'Playing') : 'Paused';
+  }
+}
+
+function startMediaPolling(): void {
+  void refreshMedia(true);
+  window.clearInterval(mediaPoll);
+  mediaPoll = window.setInterval(() => {
+    const visible = page === 'audio' || (page === 'dashboard' && widgetOrder().includes('music'));
+    if (!visible) return window.clearInterval(mediaPoll);
+    if (!document.hidden) void refreshMedia();
+  }, 2000);
+  // Smooth progress between polls.
+  window.clearInterval(mediaTick);
+  mediaTick = window.setInterval(() => {
+    if (!mediaSnap?.playing || mediaSnap.position === null) return;
+    mediaSnap = { ...mediaSnap, position: Math.min(mediaSnap.duration ?? Infinity, mediaSnap.position + 0.5) };
+    musicViews.forEach((v) => v(mediaSnap));
+  }, 500);
+}
+
+function wireMusic(): void {
+  musicViews.push(musicView($('aud-music'), false), musicView($('w-music-body'), true));
+}
+
+// ----------------------------------------------------------------- watch ---
+
+let watchTab: 'live' | 'stream' = 'live';
+
+function openService(s: WatchService, external = s.drm): void {
+  if (external) void run(api.system.open(`watch:${s.id}`), `Opening ${s.name} in your browser`);
+  else openInBrowser(s.url);
+}
+
+function serviceTile(s: WatchService): HTMLElement {
+  const main = el(
+    'button',
+    { type: 'button', class: 'svc-main', 'data-service': s.id, title: s.drm ? `${s.name} opens in your default browser` : `Watch ${s.name} here` },
+    artBox({ name: s.name }, 'svc-logo', false),
+    el('span', { class: 'svc-text' }, el('strong', { text: s.name }), el('span', { class: 'muted small', text: s.note })),
+  );
+  main.addEventListener('click', () => openService(s));
+  const tags = el('div', { class: 'svc-tags' }, el('span', { class: `tag ${s.free ? 'free' : 'paid'}`, text: s.free ? 'Free' : 'Subscription' }), s.region ? el('span', { class: 'tag region', text: s.region }) : null, s.drm ? el('span', { class: 'tag ext', text: 'Opens in browser' }) : null);
+  const alt = s.drm ? null : button('Open in browser', 'small ghost', () => openService(s, true));
+  return el('div', { class: 'svc' }, main, el('div', { class: 'svc-foot' }, tags, alt));
+}
+
+function renderWatch(): void {
+  document.querySelectorAll<HTMLButtonElement>('#watch-tabs [data-tab]').forEach((b) => {
+    const on = b.dataset.tab === watchTab;
+    b.setAttribute('aria-pressed', String(on));
+    b.setAttribute('aria-selected', String(on));
+  });
+  const list = WATCH_SERVICES.filter((s) => s.kind === watchTab);
+  const groups: [string, WatchService[]][] = watchTab === 'live'
+    ? [['Free live channels', list.filter((s) => s.free)], ['Cable & live-TV logins', list.filter((s) => !s.free)]]
+    : [['Free', list.filter((s) => s.free)], ['Subscriptions', list.filter((s) => !s.free)]];
+  $('watch-body').replaceChildren(
+    ...groups.map(([title, items]) => el('section', { class: 'svc-group' }, el('h2', { text: title }), el('div', { class: 'svc-grid' }, ...items.map(serviceTile)))),
+  );
+}
+
+function wireWatch(): void {
+  $('watch-tabs').addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-tab]');
+    if (!b) return;
+    watchTab = b.dataset.tab as 'live' | 'stream';
+    renderWatch();
+  });
+  $<HTMLFormElement>('watch-search-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const q = $<HTMLInputElement>('watch-search').value.trim();
+    if (q) openInBrowser(whereToWatchUrl(q));
+  });
+}
+// ------------------------------------------------------ logitech scripts ---
+
+function renderLogi(): void {
+  const ghub = sysSnap?.vendors?.find((v) => v.id === 'ghub');
+  const open = $<HTMLButtonElement>('logi-open');
+  open.hidden = !ghub;
+  open.disabled = !ghub?.canOpen;
+}
+
+function wireLogi(): void {
+  $('logi-open').addEventListener('click', () => void run(api.system.open('vendor:ghub')));
+  $('logi-list').replaceChildren(
+    ...LOGI_SCRIPTS.map((s) => {
+      const pre = el('pre', { class: 'logi-code', hidden: true }, el('code', { text: s.code }));
+      const show = button('Show script', 'small', () => {
+        pre.hidden = !pre.hidden;
+        show.textContent = pre.hidden ? 'Show script' : 'Hide script';
+      });
+      const copy = button('Copy', 'small primary', async () => {
+        if (await run(api.copy(s.code))) toast(`"${s.title}" copied. Paste it into G HUB's script editor.`, 'success', 3000);
+      });
+      return el('div', { class: 'logi-item', 'data-script': s.id }, el('div', { class: 'body' }, el('strong', { text: s.title }), el('span', { class: 'muted small', text: s.description })), el('div', { class: 'logi-actions' }, show, copy), pre);
+    }),
+  );
+}
+// ------------------------------------------------------------ game art ---
+
+const artCache = new Map<string, Promise<string | null>>();
+
+function artFor(q: { profileId?: string | null; steamAppId?: number | null; name: string }, fresh = false): Promise<string | null> {
+  const key = `${q.profileId ?? ''}|${q.steamAppId ?? ''}|${q.name.toLowerCase()}`;
+  if (!fresh && artCache.has(key)) return artCache.get(key)!;
+  const p = api.games.art({ profileId: q.profileId ?? null, steamAppId: q.steamAppId ?? null, name: q.name }).then((r) => (r.ok ? r.data : null));
+  artCache.set(key, p);
+  return p;
+}
+
+/** Picture box: shows the game's art when it arrives, a letter tile until then (or if there is none). */
+function artBox(q: { profileId?: string | null; steamAppId?: number | null; name: string }, cls: string, lookup = true): HTMLElement {
+  const initials = q.name.replace(/[^A-Za-z0-9 ]/g, '').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join('') || '?';
+  const box = el('div', { class: `game-art ${cls}`, 'aria-hidden': 'true' }, el('span', { class: 'game-initials', text: initials }));
+  // a stable tint per game for the letter tile
+  let h = 0;
+  for (const c of q.name) h = (h * 31 + c.charCodeAt(0)) % 360;
+  box.style.setProperty('--tint', String(h));
+  if (!lookup) return box;
+  void artFor(q).then((url) => {
+    if (!url) return;
+    const img = el('img', { src: url, alt: '', draggable: 'false' });
+    img.addEventListener('load', () => box.classList.add('has-art'));
+    box.append(img);
+  });
+  return box;
+}
 function renderGames(): void {
   const g = gamesSnap;
   if (!g || !snap) return;
@@ -2658,6 +2943,7 @@ function renderGames(): void {
         return el(
           'article',
           { class: `card profile${isActive ? ' active' : ''}${p.enabled ? '' : ' disabled'}`, 'data-profile-id': p.id },
+          artBox({ profileId: p.id, steamAppId: p.steamAppId, name: p.name }, 'banner'),
           el('div', { class: 'profile-top' }, el('h3', { text: p.name, title: p.name }), isActive ? el('span', { class: 'badge ok', text: 'Active' }) : null, en),
           el('div', { class: 'exes', text: p.exes.join(', ') || 'No programs set' }),
           el('div', { class: 'chips' }, ...profileSummary(p)),
@@ -2692,7 +2978,7 @@ function renderGames(): void {
             const added = have.has(d.name.toLowerCase());
             const b = button(added ? 'Added' : 'Add', `small ${added ? '' : 'primary'}`, () => void editProfile(null, d));
             b.disabled = added;
-            return el('li', {}, el('span', { class: 'grow', title: d.exes.join(', ') }, d.name), el('small', { text: d.source }), b);
+            return el('li', {}, artBox({ steamAppId: d.steamAppId ?? null, name: d.name }, 'thumb'), el('span', { class: 'grow', title: d.exes.join(', ') }, d.name), el('small', { text: d.source }), b);
           }))
         : el('p', { class: 'muted', text: 'No games found in Steam, Epic, Ubisoft or Riot folders. Use "New profile" and type the game\'s .exe name.' }),
     );
@@ -2709,6 +2995,7 @@ function newProfileDraft(d?: DetectedGame): GameProfile {
     rgb: { enabled: false, color: '#5ee1ff' },
     display: { enabled: false, ...NEUTRAL_COLOR },
     powerPlan: 'unchanged',
+    steamAppId: d?.steamAppId ?? null,
   };
 }
 
@@ -2742,6 +3029,19 @@ async function editProfile(existing: GameProfile | null, detectedGame?: Detected
     el('fieldset', { class: 'full' }, el('legend', { text: 'Screen colour' }), el('label', { class: 'switch-row' }, dispOn, 'Change screen colour while playing'), ...colorSliders(color, sysSnap?.vibranceSupported ?? true, false, () => undefined)),
   );
   const note = snap?.settings.allowSystemChanges ? [] : [el('p', { class: 'dry-note', text: 'Screen colour, RGB and power plan only apply when "Allow changes" is on (System page).' })];
+  if (existing) {
+    const pic = artBox({ profileId: existing.id, steamAppId: existing.steamAppId, name: existing.name }, 'thumb');
+    const change = button('Change picture…', 'small', async () => {
+      const url = await run(api.games.pickArt(existing.id));
+      if (!url) return;
+      artCache.clear();
+      pic.querySelector('img')?.remove();
+      pic.append(el('img', { src: url, alt: '' }));
+      pic.classList.add('has-art');
+      renderGames();
+    });
+    body.prepend(el('div', { class: 'field full pic-row' }, pic, el('div', {}, el('strong', { text: 'Picture' }), el('span', { class: 'muted small', text: existing.steamAppId ? 'From Steam. You can use your own instead.' : 'Found by name on Steam when possible, or choose your own.' })), change));
+  }
   const r = await openDialog(existing ? `Edit "${existing.name}"` : 'New game profile', [body, ...note], [
     { label: 'Save profile', kind: 'primary', value: 'ok', id: 'dialog-ok' },
     { label: 'Cancel', value: 'cancel' },
@@ -2756,6 +3056,7 @@ async function editProfile(existing: GameProfile | null, detectedGame?: Detected
     rgb: { enabled: rgbOn.checked, color: rgbColor.value },
     display: { enabled: dispOn.checked, ...color },
     powerPlan: power.value,
+    steamAppId: p.steamAppId,
   };
   const s = await run(api.games.save(out), 'Profile saved');
   if (s) applyGames(s);
@@ -3225,6 +3526,7 @@ const WIDGET_NAMES: Record<WidgetId, string> = {
   game: 'Game profile',
   check: 'Processing check',
   info: 'About this app',
+  music: 'Music',
 };
 let homeEdit = false;
 let clockTimer: number | undefined;
@@ -3308,6 +3610,7 @@ function saveWidgets(order: WidgetId[]): void {
   renderWidgets();
   // Newly added widgets load their data straight away.
   if (added.includes('fans')) void loadFanWidget();
+  if (added.includes('music')) startMediaPolling();
   if (added.includes('usage')) void pollUsage();
   if (added.includes('network') && !netSnap) void loadNetwork(false).then(renderNetWidget);
   void act(api.updateSettings({ dashWidgets: order }));
@@ -4399,6 +4702,9 @@ async function boot(): Promise<void> {
   wireSecurity();
   wireNetworkPage();
   wireAi();
+  wireLogi();
+  wireWatch();
+  wireMusic();
   wireBoost();
   buildEqualizer();
   wireCurveDrag();

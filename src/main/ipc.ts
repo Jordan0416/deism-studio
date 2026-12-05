@@ -27,6 +27,12 @@ import {
   vStartupToggle,
   vSecurityPage,
   vAiCopy,
+  vArtQuery,
+  vCopyText,
+  vMediaCommand,
+  vSearchText,
+  vAudioVolumeOnly,
+  vProfileId,
   type SECURITY_PAGES,
   vEndpoint,
   vHexColor,
@@ -57,6 +63,8 @@ import type { SecurityService } from './security/security';
 import type { Optimizer } from './optimize/optimizer';
 import { type SpeedService, linkDiagnostics } from './system/speedtest';
 import type { AiBridge } from './ai/bridge';
+import type { GameArt } from './games/art';
+import type { MediaBackend } from './audio/media';
 import type { SecurityView } from '../shared/types';
 
 const OPEN_WHILE_LOCKED = new Set<string>([IPC.accessStatus, IPC.accessUnlock, IPC.windowAction]);
@@ -92,6 +100,11 @@ export interface IpcHooks {
   optimizer: Optimizer;
   speed: SpeedService;
   ai: AiBridge;
+  art: GameArt;
+  media: MediaBackend;
+  /** Open Spotify (search text, or just the app). */
+  openSpotify: (search: string | null) => Promise<void>;
+  pickImage: () => Promise<string | null>;
   copyText: (text: string) => void;
   /** Folder/file picker for a custom scan (main-process dialog; the renderer never sends paths). */
   pickScanTarget: () => Promise<string | null>;
@@ -261,6 +274,30 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
     hooks.speed.cancel();
     return hooks.speed.state();
   });
+  // ----- music (Spotify / Windows media session) ----------------------------------------
+  handle(IPC.mediaState, (a) => hooks.media.state(a === true), true);
+  handle(IPC.mediaCommand, async (a) => {
+    const op = vMediaCommand(a);
+    if (op === 'open') await hooks.openSpotify(null);
+    else await hooks.media.command(op);
+    return hooks.media.state(false);
+  }, true);
+  handle(IPC.mediaVolume, async (a) => {
+    await hooks.media.setVolume(vAudioVolumeOnly(a));
+    return true;
+  }, true);
+  handle(IPC.mediaSearch, async (a) => (await hooks.openSpotify(vSearchText(a)), true), true);
+
+  handle(IPC.copyText, (a) => (hooks.copyText(vCopyText(a)), true), true);
+
+  // ----- game pictures --------------------------------------------------------------
+  handle(IPC.gamesArt, (a) => hooks.art.get(vArtQuery(a)), true);
+  handle(IPC.gamesArtPick, async (a) => {
+    const id = vProfileId(a);
+    const file = await hooks.pickImage();
+    return file ? hooks.art.setCustom(id, file) : null;
+  });
+
   // ----- AI bridge -------------------------------------------------------------------
   handle(IPC.aiState, (a) => (vNone(a), hooks.ai.state()), true);
   handle(IPC.aiReveal, (a) => (vNone(a), hooks.ai.revealToken()), true);

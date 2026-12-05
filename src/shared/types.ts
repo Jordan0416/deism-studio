@@ -55,9 +55,9 @@ export interface Settings {
   titleScreen: boolean;
 }
 
-export const WIDGETS = ['health', 'usage', 'boost', 'sound', 'apo', 'storage', 'links', 'notes', 'security', 'fans', 'network', 'game', 'check', 'info'] as const;
+export const WIDGETS = ['health', 'music', 'usage', 'boost', 'sound', 'apo', 'storage', 'links', 'notes', 'security', 'fans', 'network', 'game', 'check', 'info'] as const;
 export type WidgetId = (typeof WIDGETS)[number];
-export const DEFAULT_WIDGETS: readonly WidgetId[] = ['health', 'usage', 'boost', 'security', 'sound', 'storage', 'links', 'notes', 'apo'];
+export const DEFAULT_WIDGETS: readonly WidgetId[] = ['health', 'music', 'usage', 'boost', 'security', 'sound', 'storage', 'links', 'notes', 'apo'];
 
 export type BackgroundStyle = 'topo' | 'dots' | 'ridges' | 'grain' | 'static';
 export const BACKGROUNDS: readonly BackgroundStyle[] = ['topo', 'dots', 'ridges', 'grain', 'static'];
@@ -276,6 +276,8 @@ export interface GameProfile {
   rgb: { enabled: boolean; color: string };
   display: { enabled: boolean } & DisplayColor;
   powerPlan: PowerPlanChoice;
+  /** Steam app id, used for the profile picture. */
+  steamAppId: number | null;
 }
 
 export interface DetectedGame {
@@ -283,6 +285,7 @@ export interface DetectedGame {
   name: string;
   source: 'Steam' | 'Epic' | 'Ubisoft' | 'Riot' | 'Known';
   exes: string[];
+  steamAppId?: number;
 }
 
 export interface GamesSnapshot {
@@ -608,4 +611,24 @@ export interface AiState {
   /** An AI did something in the last few seconds. */
   active: boolean;
   recent: AiActivity[];
+}
+// ------------------------------------------------------------------ media ---
+
+export interface MediaState {
+  found: boolean;
+  app: string | null;
+  isSpotify: boolean;
+  spotifyRunning: boolean;
+  title: string;
+  artist: string;
+  album: string;
+  playing: boolean;
+  canNext: boolean;
+  canPrev: boolean;
+  position: number | null;
+  duration: number | null;
+  /** Spotify's app volume 0–100, null when it has no audio session. */
+  volume: number | null;
+  /** Album art (data URL), only sent when asked for. */
+  thumb: string | null;
 }

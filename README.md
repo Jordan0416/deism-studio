@@ -202,6 +202,41 @@ The browser's **AI** button lets an AI assistant drive the built-in browser over
 ## Start menu and Windows search
 
 The installers create Start-menu and desktop shortcuts. A packaged copy that is run without the installer (e.g. from an unzipped folder) adds or repairs its own per-user Start-menu shortcut on launch, so typing "Deism" in Windows search finds it. The app also sets its Windows app ID so the taskbar groups it correctly.
+## Music (Spotify)
+
+A **Music** card on the Audio page and a **Music** widget on Home:
+- **Now playing:** album art, title, artist and album, with a progress bar.
+- **Controls:** previous, play/pause and next. Play/pause flips on screen immediately.
+- **Spotify's own volume:** the same per-app slider as Windows' volume mixer.
+- **Search** opens Spotify's search for your text (desktop app, or the web player if the app isn't installed). There is also an **Open Spotify** button.
+
+How it works: Windows' media session API reads now playing and drives the transport, so it works with the Spotify desktop app without Premium or logging in to anything, and with other players that show in Windows' media overlay. Volume goes through Spotify's Core Audio session; Windows only creates that session while Spotify is playing, so the slider is greyed out while paused. Searching inside the app (results listed in Deism Studio) would need Spotify's Web API with a developer key and login, so search hands off to Spotify instead. In test mode a pretend player is used, so tests never pause or skip your music.
+
+## Watch (live TV & streaming)
+
+- **Live TV:** free live channels (Pluto TV, Samsung TV Plus, Plex, Xumo, The Roku Channel, Tubi, PBS, NASA+, and news channels such as ABC, NBC, CBS, Bloomberg, Sky, Al Jazeera, France 24, DW), plus your cable / live-TV login (YouTube TV, Sling, Hulu + Live TV, Fubo, DIRECTV Stream, Philo, Xfinity, Spectrum).
+- **Streaming:** free (YouTube, Tubi, Pluto, Plex, Kanopy, hoopla, Twitch) and subscriptions (Netflix, Disney+, Max, Prime Video, Hulu, Peacock, Paramount+, Apple TV+, Crunchyroll).
+- **Where it opens:** free services open in the built-in browser. Services that use protected video (DRM) open in your default browser, because Electron has no Widevine.
+- **Where to watch** searches JustWatch to show which services legally carry a title.
+- **Safety:** the main process only opens URLs from the fixed service list.
+
+## Logitech G HUB scripts
+
+On the Games page there are eight ready-to-paste G HUB Lua scripts, each with **Copy** and **Show script**:
+- find your button numbers;
+- copy/paste on the side buttons;
+- auto-run toggle;
+- turbo scroll;
+- window switcher;
+- screenshot (Win+Shift+S);
+- push-to-talk lock;
+- quick chat message.
+
+Paste one in G HUB → profile → Scripting. G HUB has no API for installing scripts from other apps, so pasting is manual. The scripts only use keyboard, mouse-button and scroll functions. Aim-assist, no-recoil and rapid-fire macros are not included.
+
+## Game pictures
+
+Profile cards and the "Find my games" list show the game's official Steam header image, looked up by Steam app id. Games from other launchers are found by name in Steam's store search, and only an exact or close name match is accepted. For games not on Steam (e.g. VALORANT), a letter tile is shown, or you can **Change picture…** in the profile editor. Pictures are cached in the profile folder and shown as data URLs.
 ## Gaming Boost
 
 One switch (Dashboard and System page) that turns on every recommended gaming switch:
@@ -426,7 +461,11 @@ What was run on the development PC (Windows 10 Pro 19045, Node 24.15, Electron 4
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | passes |
-| `npm test`: 242 Vitest tests in 17 files | all pass |
+| `npm test`: 252 Vitest tests in 18 files | all pass |
+| Layout audit e2e (every page at 1300×880 and the minimum 1000×660) | no clipped text, nothing sticking out of its card, no overlapping controls, sidebar never cut off |
+| Music, read-only on the development PC | found Spotify, read title/artist/album and album art (PNG); no play/pause/skip was sent |
+| Game pictures against real Steam (read-only) | Rainbow Six Siege by app id and by name, Counter-Strike 2 by name; VALORANT correctly not matched |
+| Music / Logitech / Watch e2e (test mode) | pretend player next/play/pause, script shown and copied, both Watch tabs listed |
 | Speed test against a local fake server (unit + e2e) | download/upload/ping/jitter/loaded ping measured, progress events, cancel, score and grade shown, history saved, IP never stored |
 | Ethernet check, read-only on the development PC | 1 Gbps full duplex, no link errors, router 1 ms with 0 % loss |
 | AI bridge (unit + e2e) | wrong/missing token 401, browser Origin 403, foreign Host 403, locked 423, MCP initialize/tools/list/tools/call; in the e2e an MCP client opened a local page, typed "Claude" into a field, clicked a button, read back "Hi Claude", took a screenshot, was refused a `file:` URL, and Stop shut the server |
@@ -502,6 +541,8 @@ The main e2e tests cover:
 - **Race window:** hash checks happen immediately before each atomic rename. A program writing in that tiny window could still race us.
 - **Threat model:** UAC is not a security boundary against malware already running as you. The hash checks raise the bar but can't make it one.
 - **System changes not exercised live:** automated tests use a dry-run backend, so the switches, screen colour, vibrance and power plan were never applied to the development PC. Their Windows APIs were verified read-only, and the logic with the dry-run backend.
+- **Logitech scripts** use Logitech's documented G-series Lua functions and pass a syntax-balance check, but weren't run inside G HUB here.
+- **Spotify volume** only works while Spotify is playing, because that's when Windows creates its audio session.
 - **Not tried against real services:** the speed test (only the local fake server; Cloudflare's endpoints weren't called from tests). The AI bridge was used by a scripted MCP client, not by Claude Code itself. The Start-menu self-registration only runs in packaged builds and wasn't run here, to avoid changing the real Start menu.
 - **Protected video:** the built-in browser has no Widevine DRM, so services like Netflix won't play inside it.
 - **Security changes and scans not run live:** the protection switches, fixes, admin cleanup and Defender scans were run only in test mode (simulated). Their fixed scripts are unit-tested, and status reading was verified on the real PC. Real cleanup was verified only inside a temp fixture folder.

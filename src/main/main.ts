@@ -36,6 +36,9 @@ import { DryRunSecurity, RealSecurity, SecurityService } from './security/securi
 import { Optimizer, defaultCategories } from './optimize/optimizer';
 import { SPEED_BASE, SpeedHistory, SpeedService } from './system/speedtest';
 import { AiBridge } from './ai/bridge';
+import { GameArt, STEAM_SOURCES } from './games/art';
+import { WATCH_SERVICES } from '../shared/watch';
+import { DryRunMedia, WindowsMedia } from './audio/media';
 
 const CLEANUP_FLAG = '--uninstall-cleanup';
 const isCleanup = process.argv.includes(CLEANUP_FLAG);
@@ -198,6 +201,9 @@ function createWindow(ctrl: Controller): void {
   });
   // In test mode, never steal focus (e.g. from a game the user is playing).
   mainWindow.once('ready-to-show', () => (testMode ? mainWindow?.showInactive() : mainWindow?.show()));
+  // Test windows appear on the user's screen while tests run: let real mouse clicks pass through them
+  // (tests drive the page through the DevTools protocol, which is unaffected).
+  if (testMode) mainWindow.setIgnoreMouseEvents(true);
   mainWindow.on('close', (e) => {
     if (!quitting && tray && ctrl.settings.closeToTray) {
       e.preventDefault();
@@ -357,6 +363,7 @@ if (isCleanup) {
       port: testMode ? (Number.isInteger(aiPortEnv) && aiPortEnv > 1024 && aiPortEnv < 65536 ? aiPortEnv : 47822) : undefined,
       version: app.getVersion(),
     });
+    const media = testMode ? new DryRunMedia() : new WindowsMedia();
     const syncAi = () => void (access.isUnlocked && store.get().settings.aiBridge ? ai.start() : ai.stop()).catch(() => undefined);
     const optimizer = new Optimizer(defaultCategories(process.env, cleanRoot), { dryRun: testMode && !cleanRoot, fixture: cleanRoot !== null });
 
@@ -410,6 +417,11 @@ if (isCleanup) {
           if (err) throw new AppError('IO_ERROR', err);
         } else if (t === 'openrgb-site') {
           await shell.openExternal('https://openrgb.org/');
+        } else if (t.startsWith('watch:')) {
+          // Only URLs from the fixed service list.
+          const svc = WATCH_SERVICES.find((s) => s.id === t.slice(6));
+          if (!svc) throw new AppError('VALIDATION', 'Unknown service');
+          await shell.openExternal(svc.url);
         } else if (t === 'taskmgr') {
           spawn('taskmgr.exe', ['/0', '/startup'], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
         } else if (t === 'lhm-site') {
@@ -431,7 +443,22 @@ if (isCleanup) {
       optimizer,
       speed,
       ai,
+      // Test mode: cached/custom pictures only, no online lookups.
+      art: new GameArt(path.join(dataDir, 'game-art'), testMode ? null : STEAM_SOURCES),
+      pickImage: async () => {
+        if (!mainWindow) return null;
+        const r = await dialog.showOpenDialog(mainWindow, { title: 'Choose a picture', properties: ['openFile', 'dontAddToRecent'], filters: [{ name: 'Pictures', extensions: ['jpg', 'jpeg', 'png', 'webp'] }] });
+        return r.canceled || !r.filePaths[0] ? null : r.filePaths[0];
+      },
       copyText: (text) => clipboard.writeText(text),
+      // Test mode: a pretend player, so tests never pause or skip real music.
+      media,
+      openSpotify: async (search) => {
+        if (testMode) return;
+        const hasApp = Boolean(app.getApplicationNameForProtocol('spotify://'));
+        if (search === null) await shell.openExternal(hasApp ? 'spotify:' : 'https://open.spotify.com/');
+        else await shell.openExternal(hasApp ? `spotify:search:${encodeURIComponent(search)}` : `https://open.spotify.com/search/${encodeURIComponent(search)}`);
+      },
       pickScanTarget: async () => {
         if (!mainWindow) return null;
         const r = await dialog.showOpenDialog(mainWindow, { title: 'Choose a folder to scan', properties: ['openDirectory', 'dontAddToRecent'] });
@@ -464,6 +491,8 @@ if (isCleanup) {
         .finally(() => {
           system.shutdown();
           audio.close();
+          media.close();
+          void ai.stop();
           clearTimeout(fallback);
           // Re-quit on a later tick; app.quit() inside will-quit processing is ignored.
           setTimeout(() => app.quit(), 0);

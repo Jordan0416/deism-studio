@@ -12,7 +12,6 @@
   </head>
   <body data-accent="cyan">
     <div class="shell" id="shell">
-    <svg class="svg-defs" aria-hidden="true" focusable="false"><defs><linearGradient id="ds-mark-grad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4fd8ff" /><stop offset="1" stop-color="#9a7dff" /></linearGradient><linearGradient id="ds-wave-grad" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#3fe0b0" /><stop offset="1" stop-color="#4fd8ff" /></linearGradient><linearGradient id="ds-edge-grad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4fd8ff" /><stop offset="1" stop-color="#9a7dff" /></linearGradient></defs></svg>
     <canvas id="bg" class="bg-in" aria-hidden="true"></canvas>
     <div class="intro" id="intro" hidden aria-hidden="true">
       <canvas class="intro-canvas"></canvas>
@@ -22,7 +21,7 @@
     <div class="welcome" id="welcome" hidden aria-live="polite"><span class="welcome-greet" id="welcome-greet"></span><strong id="welcome-text"></strong></div>
     <header class="titlebar">
       <div class="titlebar-brand">
-        <svg class="brand-mark sm" viewBox="0 0 32 32" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="9" class="mark-bg" /><path class="mark-d" d="M10 8v16M10 8h4.5a8 8 0 0 1 0 16H10" /><path class="mark-wave" d="M13 16c1.2-3.2 2.4-3.2 3.6 0s2.4 3.2 3.6 0" /></svg>
+        <svg class="brand-mark sm" viewBox="0 0 32 32" aria-hidden="true"><rect x="0.5" y="0.5" width="31" height="31" rx="7" class="mark-bg" /><path class="mark-d" fill-rule="evenodd" d="M7 8H15A8 8 0 0 1 15 24H7ZM11.5 11.9H15A4.1 4.1 0 0 1 15 20.1H11.5Z" /><circle class="mark-dot" cx="25.6" cy="22.3" r="1.75" /></svg>
         <span>Deism Studio</span>
       </div>
       <button type="button" class="palette-trigger" id="open-palette" aria-label="Open command palette (Ctrl+K)">
@@ -42,7 +41,7 @@
         <div class="lock-emblem" aria-hidden="true">
           <div class="lock-ring"></div>
           <div class="lock-bars"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
-          <svg class="brand-mark lg" viewBox="0 0 32 32" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="9" class="mark-bg" /><path class="mark-d" d="M10 8v16M10 8h4.5a8 8 0 0 1 0 16H10" /><path class="mark-wave" d="M13 16c1.2-3.2 2.4-3.2 3.6 0s2.4 3.2 3.6 0" /></svg>
+          <svg class="brand-mark lg" viewBox="0 0 32 32" aria-hidden="true"><rect x="0.5" y="0.5" width="31" height="31" rx="7" class="mark-bg" /><path class="mark-d" fill-rule="evenodd" d="M7 8H15A8 8 0 0 1 15 24H7ZM11.5 11.9H15A4.1 4.1 0 0 1 15 20.1H11.5Z" /><circle class="mark-dot" cx="25.6" cy="22.3" r="1.75" /></svg>
         </div>
         <p class="eyebrow">Deism Studio</p>
         <h1>Unlock your studio</h1>
@@ -111,6 +110,10 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" /><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4" /></svg>
             <span>System</span>
           </button>
+          <button class="nav-item" data-nav="watch" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="12" rx="2" /><path d="M8 21h8M12 17v4M10.5 9v4l3.5-2z" /></svg>
+            <span>Watch</span>
+          </button>
           <button class="nav-item" data-nav="browser" type="button">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c2.5 2.6 3.6 5.4 3.6 8.5s-1.1 5.9-3.6 8.5c-2.5-2.6-3.6-5.4-3.6-8.5S9.5 6.1 12 3.5z" /></svg>
             <span>Browser</span>
@@ -174,6 +177,11 @@
                 <ul class="mini-issues" id="w-health-issues"></ul>
               </div>
               <div class="actions"><button type="button" class="btn primary small" data-nav="optimize">Optimize</button><button type="button" class="btn small" data-nav="security">Security</button></div>
+            </article>
+
+            <article class="card widget" data-widget="music" aria-labelledby="w-music">
+              <div class="card-head"><h2 id="w-music">Music</h2></div>
+              <div class="music compact" id="w-music-body"></div>
             </article>
 
             <article class="card widget" data-widget="usage" aria-labelledby="w-usage">
@@ -475,6 +483,10 @@
             </div>
             <div class="toolbar"><button type="button" class="btn" id="audio-refresh">Refresh</button></div>
           </header>
+          <article class="card" aria-labelledby="aud-music-h">
+            <div class="card-head"><h2 id="aud-music-h">Music</h2><span class="badge" id="aud-music-badge"></span></div>
+            <div class="music" id="aud-music"></div>
+          </article>
           <article class="card aud-defaults">
             <h2 id="aud-devices" class="sr-only">Devices</h2>
             <label class="aud-pick">
@@ -523,6 +535,11 @@
           <div class="active-strip" id="games-active"></div>
           <article class="card" id="games-detected" hidden></article>
           <div class="profile-list" id="games-list"></div>
+          <article class="card" aria-labelledby="games-logi">
+            <div class="card-head"><h2 id="games-logi">Logitech G HUB scripts</h2><button type="button" class="btn small" id="logi-open" hidden>Open G HUB</button></div>
+            <ol class="logi-steps muted small"><li>In G HUB, select the game's profile (or Desktop).</li><li>Open the profile menu and choose <strong>Scripting</strong>, then <strong>Create a new Lua script</strong>.</li><li>Paste the script, then <strong>Script &gt; Save and run</strong> (Ctrl+S). It runs while that profile is active.</li></ol>
+            <div class="logi-list" id="logi-list"></div>
+          </article>
         </section>
 
         <!-- System -->
@@ -662,6 +679,29 @@
           </article>
         </section>
 
+        <!-- Watch -->
+        <section class="page" data-page="watch" aria-labelledby="h-watch">
+          <header class="page-head row">
+            <div>
+              <p class="eyebrow">Live TV &amp; streaming</p>
+              <h1 id="h-watch">Watch</h1>
+              <p class="lede">Free live channels, your cable or live-TV login, and the streaming services you use, all in one place.</p>
+            </div>
+            <div class="toolbar">
+              <div class="seg" id="watch-tabs" role="tablist" aria-label="Watch">
+                <button type="button" role="tab" data-tab="live" aria-pressed="true" aria-selected="true">Live TV</button>
+                <button type="button" role="tab" data-tab="stream" aria-pressed="false" aria-selected="false">Streaming</button>
+              </div>
+            </div>
+          </header>
+          <form class="watch-search" id="watch-search-form" role="search">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4 4" /></svg>
+            <input type="text" id="watch-search" placeholder="Find where to watch a movie or show" spellcheck="false" autocomplete="off" maxlength="120" aria-label="Find where to watch a movie or show" />
+            <button type="submit" class="btn small">Search</button>
+          </form>
+          <div id="watch-body"></div>
+          <p class="muted small">Free services open right here in the built-in browser. Subscription services use protected video (DRM) that only full browsers can play, so they open in your default browser. "Where to watch" uses JustWatch to show which services legally carry a title.</p>
+        </section>
         <!-- Browser -->
         <section class="page page-browser" data-page="browser" aria-labelledby="h-browser">
           <h1 id="h-browser" class="visually-hidden">Browser</h1>

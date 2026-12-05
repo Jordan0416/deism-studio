@@ -92,6 +92,13 @@ export const IPC = {
   speedCancel: 'ds:speed-cancel',
   speedProgress: 'ds:speed-progress',
   linkDiag: 'ds:link-diag',
+  copyText: 'ds:copy-text',
+  mediaState: 'ds:media-state',
+  mediaCommand: 'ds:media-command',
+  mediaVolume: 'ds:media-volume',
+  mediaSearch: 'ds:media-search',
+  gamesArt: 'ds:games-art',
+  gamesArtPick: 'ds:games-art-pick',
   aiState: 'ds:ai-state',
   aiReveal: 'ds:ai-reveal',
   aiRegenerate: 'ds:ai-regenerate',
@@ -249,11 +256,11 @@ export function vHexColor(v: unknown): string {
 
 /** Windows Settings pages / web pages the renderer may ask main to open, plus detected vendor apps ("vendor:<id>"). */
 export const OPEN_TARGETS = ['ms-settings:display-advanced', 'ms-settings:display-advancedgraphics', 'ms-settings:gaming-gamemode', 'ms-settings:sound', 'openrgb-site', 'equalizerapo-site', 'lhm-site', 'taskmgr'] as const;
-export type OpenTarget = (typeof OPEN_TARGETS)[number] | `vendor:${string}` | `mixer:${string}`;
+export type OpenTarget = (typeof OPEN_TARGETS)[number] | `vendor:${string}` | `mixer:${string}` | `watch:${string}`;
 
 export function vOpenTarget(v: unknown): OpenTarget {
   if (OPEN_TARGETS.includes(v as (typeof OPEN_TARGETS)[number])) return v as OpenTarget;
-  if (typeof v === 'string' && /^(vendor|mixer):[a-z0-9-]{1,30}$/.test(v)) return v as OpenTarget;
+  if (typeof v === 'string' && /^(vendor|mixer|watch):[a-z0-9-]{1,30}$/.test(v)) return v as OpenTarget;
   throw new ValidationError('That cannot be opened');
 }
 
@@ -434,4 +441,37 @@ export function vSecurityPage(v: unknown): (typeof SECURITY_PAGES)[number] {
 export function vAiCopy(v: unknown): 'claude' | 'json' | 'url' | 'token' {
   if (v === 'claude' || v === 'json' || v === 'url' || v === 'token') return v;
   throw new ValidationError('Unknown item');
+}
+
+export function vArtQuery(v: unknown): { profileId: string | null; steamAppId: number | null; name: string } {
+  const o = obj(v, 'request');
+  onlyKeys(o, ['profileId', 'steamAppId', 'name'], 'art');
+  const profileId = typeof o.profileId === 'string' && /^game:[a-f0-9]{8,32}$/.test(o.profileId) ? o.profileId : null;
+  const steamAppId = typeof o.steamAppId === 'number' && Number.isInteger(o.steamAppId) && o.steamAppId > 0 && o.steamAppId < 100_000_000 ? o.steamAppId : null;
+  if (typeof o.name !== 'string' || !o.name.trim() || o.name.length > 120) throw new ValidationError('Game name is required');
+  return { profileId, steamAppId, name: o.name.trim() };
+}
+
+export function vProfileId(v: unknown): string {
+  if (typeof v === 'string' && /^game:[a-f0-9]{8,32}$/.test(v)) return v;
+  throw new ValidationError('Unknown profile');
+}
+export function vCopyText(v: unknown): string {
+  if (typeof v !== 'string' || !v || v.length > 50_000) throw new ValidationError('Nothing to copy');
+  return v;
+}
+
+export function vMediaCommand(v: unknown): 'toggle' | 'next' | 'prev' | 'open' {
+  if (v === 'toggle' || v === 'next' || v === 'prev' || v === 'open') return v;
+  throw new ValidationError('Unknown command');
+}
+
+export function vSearchText(v: unknown): string {
+  if (typeof v !== 'string' || !v.trim() || v.length > 200) throw new ValidationError('Type something to search for');
+  return v.replace(/[\x00-\x1f\x7f]/g, ' ').trim();
+}
+
+export function vAudioVolumeOnly(v: unknown): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) throw new ValidationError('Volume must be a number');
+  return Math.round(Math.min(100, Math.max(0, v)));
 }

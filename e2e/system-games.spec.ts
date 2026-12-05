@@ -196,6 +196,16 @@ test('access key, System page, game profile auto-switching, rounded window', asy
   }
   await shot('28-audio');
 
+  // ---- Music (pretend player in test mode) ----------------------------------
+  await page.locator('#content').evaluate((c) => (c.scrollTop = 0));
+  await expect(page.locator('#aud-music .m-title')).toHaveText('Test Track', { timeout: 10_000 });
+  await page.locator('#aud-music .mbtn.next').click();
+  await expect(page.locator('#aud-music .m-title')).toHaveText('Test Track 2', { timeout: 5000 });
+  await expect(page.locator('#aud-music .mbtn.play')).toHaveAttribute('aria-label', 'Pause');
+  await page.locator('#aud-music .mbtn.play').click();
+  await expect(page.locator('#aud-music .mbtn.play')).toHaveAttribute('aria-label', 'Play', { timeout: 2000 });
+  await expect(page.locator('#aud-music-badge')).toHaveText('Paused', { timeout: 5000 });
+
   // ---- Home: welcome, widgets, customize ------------------------------------
   await nav('dashboard').click();
   await expect(page.locator('#home-name')).toHaveText('Tester');
@@ -371,7 +381,27 @@ test('access key, System page, game profile auto-switching, rounded window', asy
   await page.locator('#dialog-ok').click();
   await expect(page.locator('.profile h3', { hasText: 'Fake Game' })).toBeVisible();
   await shot('22-games');
+  // Profile card shows a picture box (letter tile in test mode: no online lookups).
+  await expect(page.locator('.profile', { hasText: 'Fake Game' }).locator('.game-art.banner')).toBeVisible();
+  // Logitech G HUB scripts
+  await expect(page.locator('#logi-list .logi-item')).toHaveCount(8);
+  const firstScript = page.locator('#logi-list .logi-item').first();
+  await firstScript.getByRole('button', { name: 'Show script' }).click();
+  await expect(firstScript.locator('.logi-code')).toBeVisible();
+  await expect(firstScript.locator('.logi-code')).toContainText('function OnEvent');
+  await firstScript.getByRole('button', { name: 'Copy' }).click();
+  await expect(page.locator('.toast', { hasText: 'copied' })).toBeVisible();
 
+  // ---- Watch: live TV and streaming tabs ----------------------------------------
+  await nav('watch').click();
+  await expect(page.locator('.svc').first()).toBeVisible();
+  expect(await page.locator('.svc').count()).toBeGreaterThan(15);
+  await expect(page.locator('.svc-main[data-service="pluto"]')).toBeVisible();
+  await page.locator('#watch-tabs [data-tab="stream"]').click();
+  await expect(page.locator('.svc-main[data-service="netflix"]')).toBeVisible();
+  await expect(page.locator('.svc-main[data-service="pluto"]')).toHaveCount(0);
+  await shot('37-watch');
+  await nav('games').click();
   // Start a process named DeismFakeGame.exe (a renamed copy of node.exe).
   const exe = path.join(tmp, 'DeismFakeGame.exe');
   copyFileSync(process.execPath, exe);

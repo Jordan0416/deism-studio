@@ -96,7 +96,8 @@ async function steam(): Promise<DetectedGame[]> {
         const name = String(st?.name ?? '');
         if (!name || SKIP_APP.test(name)) continue;
         const exes = knownFor(name) ?? (await scanExes(path.join(sa, 'common', String(st?.installdir ?? '')), name));
-        out.push({ id: `steam:${st?.appid ?? f}`, name, source: 'Steam', exes });
+        const appId = Number(st?.appid);
+      out.push({ id: `steam:${st?.appid ?? f}`, name, source: 'Steam', exes, ...(Number.isInteger(appId) && appId > 0 ? { steamAppId: appId } : {}) });
       } catch {
         /* skip unreadable manifest */
       }

@@ -257,6 +257,7 @@ export function parseGameProfile(input: unknown, idFallback?: string): GameProfi
     rgb: { enabled: rgb.enabled === true, color: typeof rgb.color === 'string' && HEX_RE.test(rgb.color) ? rgb.color.toLowerCase() : '#5ee1ff' },
     display: { enabled: display.enabled === true, ...parseDisplayColor({ brightness: 0, contrast: 0, gamma: 100, temperature: 0, vibrance: null, ...display }) },
     powerPlan: power,
+    steamAppId: typeof o.steamAppId === 'number' && Number.isInteger(o.steamAppId) && o.steamAppId > 0 && o.steamAppId < 100_000_000 ? o.steamAppId : null,
   };
 }
 

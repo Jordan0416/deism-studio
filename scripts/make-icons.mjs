@@ -10,13 +10,25 @@ const out = join(root, 'build');
 mkdirSync(out, { recursive: true });
 
 const hex = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
-// Palette: cyan -> violet for the mark and edge, mint -> cyan for the wave, deep navy tile.
-const C1 = hex('#4fd8ff');
-const C2 = hex('#9a7dff');
-const W1 = hex('#3fe0b0');
-const W2 = hex('#4fd8ff');
-const BG1 = hex('#0b1020');
-const BG2 = hex('#18213a');
+// Flat, typographic mark: a solid "D" with a counter, plus an accent dot ("D."),
+// on a plain dark tile. No gradients or glow. Geometry is shared with the
+// in-app SVG (src/renderer/index.html) and the intro animation (fx.ts).
+const TILE = hex('#121519');
+const RIM = hex('#262b33');
+const INK = hex('#f3f4f6');
+const DOT = hex('#3ec6e0');
+
+// 32x32 design grid.
+export const GEO = { stemX0: 7, stemX1: 11.5, y0: 8, y1: 24, cx: 15, r: 8, inR: 3.6, inY0: 11.9, inY1: 20.1, dotX: 25.6, dotY: 22.3, dotR: 1.75 };
+const inRect = (x, y, x0, y0, x1, y1) => x >= x0 && x <= x1 && y >= y0 && y <= y1;
+const inRightDisc = (x, y, cx, cy, r) => x >= cx && (x - cx) ** 2 + (y - cy) ** 2 <= r * r;
+function inD(x, y) {
+  const g = GEO;
+  const outer = inRect(x, y, g.stemX0, g.y0, g.cx, g.y1) || inRightDisc(x, y, g.cx, 16, g.r);
+  const counter = inRect(x, y, g.stemX1, g.inY0, g.cx, g.inY1) || inRightDisc(x, y, g.cx, 16, g.inR + (g.inY1 - g.inY0) / 2 - g.inR);
+  return outer && !counter;
+}
+const inDot = (x, y) => (x - GEO.dotX) ** 2 + (y - GEO.dotY) ** 2 <= GEO.dotR ** 2;
 
 function sdRoundRect(px, py, x0, y0, x1, y1, r) {
   const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
@@ -24,35 +36,6 @@ function sdRoundRect(px, py, x0, y0, x1, y1, r) {
   const qx = Math.abs(px - cx) - bx + r, qy = Math.abs(py - cy) - by + r;
   return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
 }
-function sdSegment(px, py, ax, ay, bx, by) {
-  const pax = px - ax, pay = py - ay, bax = bx - ax, bay = by - ay;
-  const h = Math.max(0, Math.min(1, (pax * bax + pay * bay) / (bax * bax + bay * bay)));
-  return Math.hypot(pax - bax * h, pay - bay * h);
-}
-/** Right half of a circle outline (the bowl of the D). */
-function sdHalfRing(px, py, cx, cy, r) {
-  if (px >= cx) return Math.abs(Math.hypot(px - cx, py - cy) - r);
-  return Math.min(Math.hypot(px - cx, py - (cy - r)), Math.hypot(px - cx, py - (cy + r)));
-}
-const mix = (a, b, t) => a.map((v, k) => v + (b[k] - v) * Math.max(0, Math.min(1, t)));
-
-// Geometry on the 32x32 grid (matches the in-app SVG mark).
-const D_STROKE = 1.55; // half width
-const dDist = (x, y) => Math.min(
-  sdSegment(x, y, 10, 8, 10, 24),
-  sdSegment(x, y, 10, 8, 14.5, 8),
-  sdSegment(x, y, 10, 24, 14.5, 24),
-  sdHalfRing(x, y, 14.5, 16, 8),
-);
-const WAVE = Array.from({ length: 25 }, (_, i) => {
-  const x = 13 + (7.2 * i) / 24;
-  return [x, 16 - 2.4 * Math.sin((Math.PI * (x - 13)) / 3.6)];
-});
-const waveDist = (x, y) => {
-  let d = Infinity;
-  for (let i = 1; i < WAVE.length; i++) d = Math.min(d, sdSegment(x, y, WAVE[i - 1][0], WAVE[i - 1][1], WAVE[i][0], WAVE[i][1]));
-  return d;
-};
 
 function render(S) {
   const s = S / 32;
@@ -63,32 +46,28 @@ function render(S) {
     for (let k = 0; k < 3; k++) px[i + k] = oa ? (rgb[k] * a + px[i + k] * da * (1 - a)) / oa : 0;
     px[i + 3] = oa;
   };
-  // Supersample 3x3 per pixel for clean edges at small sizes.
-  const N = S <= 48 ? 4 : 3;
+  const N = S <= 48 ? 5 : 3; // supersampling for crisp small sizes
   for (let y = 0; y < S; y++) {
     for (let x = 0; x < S; x++) {
       const i = (y * S + x) * 4;
-      let tile = 0, edge = 0, mark = 0, wave = 0, glow = 0;
+      let tile = 0, rim = 0, mark = 0, dot = 0;
       for (let sy = 0; sy < N; sy++) {
         for (let sx = 0; sx < N; sx++) {
           const gx = (x + (sx + 0.5) / N) / s, gy = (y + (sy + 0.5) / N) / s;
-          const outer = sdRoundRect(gx, gy, 0.5, 0.5, 31.5, 31.5, 9);
-          const inner = sdRoundRect(gx, gy, 1.8, 1.8, 30.2, 30.2, 7.8);
-          if (outer <= 0) tile++;
-          if (outer <= 0 && inner > 0) edge++;
-          const dd = dDist(gx, gy);
-          if (dd <= D_STROKE) mark++;
-          if (waveDist(gx, gy) <= 1.05) wave++;
-          if (outer <= 0) glow += Math.exp(-Math.max(0, dd - D_STROKE) / 2.2);
+          const o = sdRoundRect(gx, gy, 0.5, 0.5, 31.5, 31.5, 7);
+          if (o <= 0) {
+            tile++;
+            if (o > -0.9) rim++;
+            if (inD(gx, gy)) mark++;
+            else if (inDot(gx, gy)) dot++;
+          }
         }
       }
       const n = N * N;
-      const t = (x + y) / (2 * S);
-      if (tile) over(i, mix(BG1, BG2, 1 - t), tile / n);
-      if (tile) over(i, mix(C1, C2, t), (glow / n) * 0.22);
-      if (edge) over(i, mix(C1, C2, t), (edge / n) * 0.95);
-      if (mark) over(i, mix(C1, C2, (y / S - 0.2) * 1.4), mark / n);
-      if (wave) over(i, mix(W1, W2, (x / S - 0.38) * 4), wave / n);
+      if (tile) over(i, TILE, tile / n);
+      if (rim) over(i, RIM, rim / n);
+      if (mark) over(i, INK, mark / n);
+      if (dot) over(i, DOT, dot / n);
     }
   }
   const bytes = Buffer.alloc(S * S * 4);

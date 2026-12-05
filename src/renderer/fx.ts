@@ -269,15 +269,10 @@ const ease = {
 };
 const seg = (t: number, a: number, b: number) => Math.min(1, Math.max(0, (t - a) / (b - a)));
 
-/** The shape the hairline bends into: a gentle EQ response (low cut, presence lift, air). */
-function eqShape(u: number): number {
-  return -0.55 * Math.exp(-Math.pow((u - 0.04) / 0.09, 2)) + 0.85 * Math.exp(-Math.pow((u - 0.6) / 0.13, 2)) + 0.32 * Math.exp(-Math.pow((u - 0.86) / 0.07, 2)) - 0.12 * Math.exp(-Math.pow((u - 0.3) / 0.1, 2));
-}
-
 /**
- * "Signal": a hairline draws out, bends into an EQ curve with a playhead
- * running along it, resolves into the logo mark, the wordmark wipes in, then
- * the intro lifts away. Click or any key skips. With waitForKey, it ends on a
+ * The mark builds itself: the tile outline draws, the stem rises, the bowl
+ * sweeps round, a light passes over it and the dot drops in; then the
+ * wordmark wipes in and the intro lifts away. Click or any key skips. With waitForKey, it ends on a
  * "press any key to enter" title screen. Resolves when finished.
  */
 export function playIntro(host: HTMLElement, enabled: boolean, opts: { waitForKey?: boolean } = {}): Promise<void> {
@@ -296,123 +291,111 @@ export function playIntro(host: HTMLElement, enabled: boolean, opts: { waitForKe
   canvas.height = H * dpr;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const cx = W / 2;
-  const cy = H / 2 - 28;
-  const L = Math.min(W * 0.36, 420);
-  const amp = 64;
+  const cy = H / 2 - 44;
+  const box = 104; // tile size in px
+  const k = box / 32; // design grid -> px
+  const x0 = cx - box / 2;
+  const y0 = cy - box / 2;
+  const gx = (v: number) => x0 + v * k;
+  const gy = (v: number) => y0 + v * k;
   const start = performance.now();
   let raf = 0;
+
+  /** The "D" with its counter (even-odd), on the shared 32-unit grid. */
+  const dPath = () => {
+    const p = new Path2D();
+    p.moveTo(gx(7), gy(8));
+    p.lineTo(gx(15), gy(8));
+    p.arc(gx(15), gy(16), 8 * k, -Math.PI / 2, Math.PI / 2);
+    p.lineTo(gx(7), gy(24));
+    p.closePath();
+    p.moveTo(gx(11.5), gy(11.9));
+    p.lineTo(gx(15), gy(11.9));
+    p.arc(gx(15), gy(16), 4.1 * k, -Math.PI / 2, Math.PI / 2);
+    p.lineTo(gx(11.5), gy(20.1));
+    p.closePath();
+    return p;
+  };
+  const D = dPath();
 
   const frame = (now: number) => {
     const t = now - start;
     ctx.clearRect(0, 0, W, H);
-    // 1) hairline draws out from the centre
-    const draw = ease.outCubic(seg(t, 120, 620));
-    // 2) bends into the EQ curve, left to right
-    const curveFade = 1 - ease.inOutCubic(seg(t, 1250, 1600));
-    if (draw > 0 && curveFade > 0) {
+    // 1) tile: the outline draws around, then the face fades in
+    const rimP = ease.inOutCubic(seg(t, 80, 640));
+    const faceP = ease.outCubic(seg(t, 420, 820));
+    const r = 7 * k;
+    if (faceP > 0) {
+      ctx.fillStyle = `rgba(18, 21, 25, ${0.96 * faceP})`;
       ctx.beginPath();
-      const half = L * draw;
-      for (let x = -half; x <= half; x += 2) {
-        const u = (x + L) / (2 * L);
-        const k = ease.outBack(seg(t, 620 + u * 260, 1020 + u * 260));
-        const y = cy - eqShape(u) * amp * k;
-        if (x === -half) ctx.moveTo(cx + x, y);
-        else ctx.lineTo(cx + x, y);
-      }
-      ctx.strokeStyle = rgba(INK, 0.92 * curveFade);
-      ctx.lineWidth = 1.5;
-      ctx.lineJoin = 'round';
+      ctx.roundRect(gx(0.5), gy(0.5), 31 * k, 31 * k, r);
+      ctx.fill();
+    }
+    if (rimP > 0) {
+      const per = 4 * (31 * k - 2 * r) + 2 * Math.PI * r;
+      ctx.save();
+      ctx.setLineDash([per * rimP, per]);
+      ctx.lineDashOffset = -per * 0.125;
+      ctx.strokeStyle = rgba(INK, 0.22 + 0.5 * (1 - faceP));
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.roundRect(gx(0.5), gy(0.5), 31 * k, 31 * k, r);
       ctx.stroke();
-      // baseline ticks (like an analyser's frequency axis)
-      const ticks = [0.05, 0.2, 0.35, 0.5, 0.65, 0.8, 0.95];
-      for (const u of ticks) {
-        const a = seg(t, 500 + u * 300, 800 + u * 300) * curveFade * 0.35;
-        ctx.fillStyle = rgba(INK, a);
-        ctx.fillRect(cx - L + u * 2 * L, cy + amp + 12, 1, 6);
+      ctx.restore();
+    }
+    // 2) the stem rises from the baseline, 3) the bowl sweeps round from the top
+    const stemP = ease.outCubic(seg(t, 560, 980));
+    const bowlP = ease.inOutCubic(seg(t, 860, 1480));
+    if (stemP > 0) {
+      ctx.save();
+      ctx.beginPath();
+      // stem region grows upward
+      ctx.rect(gx(6.5), gy(24.5) - 17 * k * stemP, (15 - 6.5) * k, 17 * k * stemP + 1);
+      if (bowlP > 0) {
+        // bowl region: a wedge opening clockwise from 12 o'clock
+        ctx.moveTo(gx(15), gy(16));
+        ctx.arc(gx(15), gy(16), 9 * k, -Math.PI / 2, -Math.PI / 2 + Math.PI * bowlP);
+        ctx.closePath();
       }
-      // 3) playhead running along the curve
-      const p = seg(t, 760, 1380);
-      if (p > 0 && p < 1) {
-        const u = p;
-        const x = cx - L + u * 2 * L;
-        const k = ease.outBack(seg(t, 620 + u * 260, 1020 + u * 260));
-        const y = cy - eqShape(u) * amp * k;
-        ctx.fillStyle = rgba(accent, 0.9 * curveFade);
+      ctx.clip();
+      ctx.fillStyle = 'rgb(243, 244, 246)';
+      ctx.fill(D, 'evenodd');
+      ctx.restore();
+    }
+    // 4) light sweep across the finished letter
+    const sweep = seg(t, 1500, 2050);
+    if (sweep > 0 && sweep < 1) {
+      ctx.save();
+      ctx.clip(D, 'evenodd');
+      const sx = gx(2) + (gx(30) - gx(2)) * ease.inOutCubic(sweep);
+      const g = ctx.createLinearGradient(sx - 6 * k, 0, sx + 6 * k, 0);
+      g.addColorStop(0, 'rgba(255,255,255,0)');
+      g.addColorStop(0.5, rgba(accent, 0.55));
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(gx(0), gy(0), 32 * k, 32 * k);
+      ctx.restore();
+    }
+    // 5) the dot drops in with a small overshoot and a ripple
+    const dotP = seg(t, 1380, 1820);
+    if (dotP > 0) {
+      const e = ease.outBack(dotP);
+      const y = gy(22.3) - (1 - e) * 10 * k;
+      ctx.fillStyle = rgba(accent, Math.min(1, dotP * 3));
+      ctx.beginPath();
+      ctx.arc(gx(25.6), y, 1.75 * k, 0, Math.PI * 2);
+      ctx.fill();
+      const rip = seg(t, 1650, 2250);
+      if (rip > 0 && rip < 1) {
+        ctx.strokeStyle = rgba(accent, 0.5 * (1 - rip));
+        ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.arc(x, y, 3.2, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = rgba(accent, 0.25 * curveFade);
-        ctx.beginPath();
-        ctx.moveTo(x, cy - amp - 18);
-        ctx.lineTo(x, cy + amp + 18);
+        ctx.arc(gx(25.6), gy(22.3), (1.75 + 5 * ease.outCubic(rip)) * k, 0, Math.PI * 2);
         ctx.stroke();
       }
     }
-    // 4) logo mark: the tile traces, then the "D" draws itself and the wave runs through it
-    const box = 74;
-    const trace = ease.inOutCubic(seg(t, 1300, 1800));
-    if (trace > 0) {
-      const r = 22;
-      const x0 = cx - box / 2;
-      const y0 = cy - box / 2;
-      const per = 4 * (box - 2 * r) + 2 * Math.PI * r;
-      ctx.save();
-      ctx.setLineDash([per * trace, per]);
-      ctx.strokeStyle = rgba(INK, 0.55);
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.roundRect(x0, y0, box, box, r);
-      ctx.stroke();
-      ctx.restore();
-      // Grid units (32x32 SVG mark) -> pixels.
-      const k = box / 30;
-      const gx = (v: number) => x0 + (v - 1) * k;
-      const gy = (v: number) => y0 + (v - 1) * k;
-      const grad = ctx.createLinearGradient(gx(8), gy(6), gx(24), gy(26));
-      grad.addColorStop(0, 'rgb(79, 216, 255)');
-      grad.addColorStop(1, 'rgb(154, 125, 255)');
-      const dLen = (16 + 4.5 + Math.PI * 8 + 4.5) * k;
-      const dp = ease.inOutCubic(seg(t, 1450, 2050));
-      if (dp > 0) {
-        ctx.save();
-        ctx.setLineDash([dLen * dp, dLen]);
-        ctx.strokeStyle = grad;
-        ctx.lineWidth = 3.1 * k;
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        ctx.shadowColor = 'rgba(110, 170, 255, 0.55)';
-        ctx.shadowBlur = 18 * dp;
-        ctx.beginPath();
-        ctx.moveTo(gx(10), gy(24));
-        ctx.lineTo(gx(10), gy(8));
-        ctx.lineTo(gx(14.5), gy(8));
-        ctx.arc(gx(14.5), gy(16), 8 * k, -Math.PI / 2, Math.PI / 2);
-        ctx.lineTo(gx(10), gy(24));
-        ctx.stroke();
-        ctx.restore();
-      }
-      const wp = ease.outCubic(seg(t, 1850, 2350));
-      if (wp > 0) {
-        ctx.save();
-        const wg = ctx.createLinearGradient(gx(13), 0, gx(20.2), 0);
-        wg.addColorStop(0, 'rgb(63, 224, 176)');
-        wg.addColorStop(1, 'rgb(79, 216, 255)');
-        ctx.strokeStyle = wg;
-        ctx.lineWidth = 2.1 * k;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        const end = 13 + 7.2 * wp;
-        for (let v = 13; v <= end + 0.001; v += 0.15) {
-          const y = 16 - 2.4 * Math.sin((Math.PI * (v - 13)) / 3.6);
-          if (v === 13) ctx.moveTo(gx(v), gy(y));
-          else ctx.lineTo(gx(v), gy(y));
-        }
-        ctx.stroke();
-        ctx.restore();
-      }
-    }    raf = requestAnimationFrame(frame);
-  };
-  raf = requestAnimationFrame(frame);
+    raf = requestAnimationFrame(frame);
+  };  raf = requestAnimationFrame(frame);
   host.classList.add('play');
 
   return new Promise((resolve) => {
