@@ -44,6 +44,10 @@ jobs:
           done
           count=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq "[.[] | select(.tag_name == \"$GITHUB_REF_NAME\")] | length")
           if [ "$count" != "1" ]; then echo "::error::Expected one release for $GITHUB_REF_NAME, found $count"; exit 1; fi
+          # A copy without the version in its name, so this link always gives the newest installer:
+          # https://github.com/<owner>/<repo>/releases/latest/download/Deism-Studio-Setup.exe
+          cp "release/Deism-Studio-Setup-${GITHUB_REF_NAME#v}.exe" release/Deism-Studio-Setup.exe
+          gh release upload "$GITHUB_REF_NAME" release/Deism-Studio-Setup.exe --clobber
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

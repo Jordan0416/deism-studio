@@ -4,5 +4,11 @@
     "label": "Owner",
     "sha256": "bc43e7b4bb307b72ed4d5e5bfe16599d5c53a8f94c2511294aaf9a4407e67ca7",
     "created": "2026-12-05"
+  },
+  {
+    "id": "761fb2e4-b561-440b-a78a-e390143f72b7",
+    "label": "Friend",
+    "sha256": "d3f9fb01217eca6a086fa08dafb26d2abe80b2cc7d8e6be58e105eb7d9c06c43",
+    "created": "2026-12-05"
   }
 ]

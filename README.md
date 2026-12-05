@@ -4,6 +4,15 @@ A Windows desktop equalizer front end for [Equalizer APO](https://sourceforge.ne
 
 > **No references were available.** No screenshots or official feature list of Deism existed when this was built. The UI is **not** a reproduction of Deism. It's a functional equivalent of the controls that were observed: preamp, a 25 Hz high-pass filter, and a 10-band GraphicEQ at 31 / 62 / 125 / 250 / 500 / 1k / 2k / 4k / 8k / 16k Hz. The old `deism.txt` is not used or recreated.
 
+## Download
+
+**[Download Deism Studio for Windows](https://github.com/Jordan0416/deism-studio/releases/latest/download/Deism-Studio-Setup.exe)** (always the newest version)
+
+1. Run `Deism-Studio-Setup.exe`. Windows SmartScreen may say "Windows protected your PC" because the app isn't code-signed: click **More info → Run anyway**.
+2. Choose where to install it. It then appears in the Start menu and Windows search.
+3. Enter the access key you were given. It's remembered on that PC.
+
+After that it updates itself: new versions download in the background and install on the next restart (Settings → Updates shows the status). All versions: [Releases](https://github.com/Jordan0416/deism-studio/releases).
 ## Features
 
 - Dark UI with a sidebar and four pages: **Dashboard**, **Equalizer**, **Presets**, **Settings**.
