@@ -3109,6 +3109,7 @@ function renderUpdates(u: UpdateStatus): void {
     idle: ['Waiting', ''],
     checking: ['Checking…', 'accent'],
     'up-to-date': ['Up to date', 'ok'],
+    available: ['Update available', 'warn'],
     downloading: ['Downloading', 'accent'],
     ready: ['Ready to install', 'warn'],
     error: ['Problem', 'bad'],
@@ -3117,18 +3118,22 @@ function renderUpdates(u: UpdateStatus): void {
   badge.textContent = label[u.state][0];
   const lines: HTMLElement[] = [el('p', { class: 'muted', text: `Version ${u.currentVersion}. ${u.reason ?? 'New versions are downloaded from GitHub automatically and installed when you restart.'}` })];
   if (u.state === 'downloading') lines.push(el('p', { text: `Downloading version ${u.version ?? ''}… ${u.progress ?? 0}%` }));
-  if (u.state === 'error' && u.error) lines.push(el('p', { class: 'dry-note', text: u.error }));
+  if ((u.state === 'error' || u.state === 'available') && u.error) lines.push(el('p', { class: 'dry-note', text: u.error }));
   if (u.checkedAt) lines.push(el('p', { class: 'muted small', text: `Last checked ${fmtTime(u.checkedAt)}` }));
   const actions = el('div', { class: 'actions' });
-  if (u.state === 'ready') actions.append(button(`Restart to update to ${u.version}`, 'primary', () => void api.updates.install()));
-  else {
-    const c = button('Check for updates', '', () => void run(api.updates.check()).then((s) => s && renderUpdates(s)));
-    c.disabled = u.state === 'disabled' || u.state === 'checking';
+  if (u.state === 'available') {
+    lines.push(el('p', { text: `Version ${u.version} is available.` }));
+    actions.append(button(`Download and install ${u.version}`, 'primary', () => void api.updates.install()));
+  } else if (u.state === 'ready' && u.reason) actions.append(el('span', { class: 'muted small', text: 'Starting the installer…' }));
+  else if (u.state === 'ready') actions.append(button(`Restart to update to ${u.version}`, 'primary', () => void api.updates.install()));
+  if (u.state !== 'ready') {
+    const c = button(u.state === 'checking' ? 'Checking…' : 'Check for updates', '', () => void run(api.updates.check()).then((s) => s && renderUpdates(s)));
+    c.disabled = u.state === 'disabled' || u.state === 'checking' || u.state === 'downloading';
     actions.append(c);
   }
   lines.push(actions);
   $('upd-body').replaceChildren(...lines);
-  if (u.state === 'ready') toast(`Update ${u.version} is ready. Restart Deism Studio to install it.`, 'info', 8000);
+  if (u.state === 'ready' && !u.reason && !u.atLaunch) toast(`Update ${u.version} is ready. Restart Deism Studio to install it.`, 'info', 8000);
 }
 
 function wireAccess(): void {

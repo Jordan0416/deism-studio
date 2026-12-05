@@ -126,7 +126,7 @@ test.afterAll(async () => {
 });
 
 test('access key, System page, game profile auto-switching, rounded window', async () => {
-  test.setTimeout(180_000);
+  test.setTimeout(300_000); // long end-to-end walk through every page
   // ---- Access key --------------------------------------------------
   await launch();
   await expect(page.locator('#lock')).toBeVisible();

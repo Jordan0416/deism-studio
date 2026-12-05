@@ -5,16 +5,22 @@
  * the background and install on the next restart (or when the user clicks
  * "Restart to update").
  */
+import { spawn } from 'node:child_process';
+import * as os from 'node:os';
 import { app } from 'electron';
 import { existsSync } from 'node:fs';
 import * as path from 'node:path';
 import type { UpdateStatus } from '../shared/types';
+import { type LatestRelease, downloadInstaller, fetchLatestRelease, isNewer } from './manualUpdate';
 
 export class Updater {
   private status: UpdateStatus;
   private updater: typeof import('electron-updater').autoUpdater | null = null;
   private launchPhase = true;
   private skipped = false;
+  /** A copy that wasn't installed: updates run the setup program instead. */
+  private manual = false;
+  private manualRelease: LatestRelease | null = null;
 
   constructor(
     private readonly onStatus: (s: UpdateStatus) => void,
@@ -22,10 +28,11 @@ export class Updater {
     private readonly launchEnabled: () => boolean = () => true,
   ) {
     const configured = app.isPackaged && existsSync(path.join(process.resourcesPath, 'app-update.yml'));
+    this.manual = app.isPackaged && !configured && !testMode;
     this.status = {
-      state: configured && !testMode ? 'idle' : 'disabled',
+      state: (configured || this.manual) && !testMode ? 'idle' : 'disabled',
       currentVersion: app.getVersion(),
-      reason: testMode ? 'Updates are off in test mode.' : !app.isPackaged ? 'Updates only run in the installed app.' : !configured ? 'This build is not linked to a GitHub repository yet.' : null,
+      reason: testMode ? 'Updates are off in test mode.' : !app.isPackaged ? 'Updates only run in the installed app.' : this.manual ? 'This copy wasn’t installed with the setup, so updating runs the installer.' : null,
       version: null,
       progress: null,
       error: null,
@@ -56,6 +63,11 @@ export class Updater {
 
   start(): void {
     if (this.status.state === 'disabled') return;
+    if (this.manual) {
+      void this.check();
+      setInterval(() => void this.check(), 6 * 60 * 60 * 1000).unref();
+      return;
+    }
     // Loaded lazily so dev/test runs never touch it.
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { autoUpdater } = require('electron-updater') as typeof import('electron-updater');
@@ -90,6 +102,7 @@ export class Updater {
   }
 
   async check(): Promise<UpdateStatus> {
+    if (this.manual) return this.manualCheck();
     if (!this.updater) return this.get();
     try {
       await this.updater.checkForUpdates();
@@ -107,7 +120,40 @@ export class Updater {
   }
 
   installNow(): void {
+    if (this.manual) {
+      void this.manualInstall();
+      return;
+    }
     // Silent install keeps the chosen folder; the app reopens afterwards.
     if (this.updater && this.status.state === 'ready') this.updater.quitAndInstall(true, true);
+  }
+
+  private async manualCheck(): Promise<UpdateStatus> {
+    if (this.status.state === 'downloading') return this.get();
+    this.set({ state: 'checking', error: null });
+    try {
+      const rel = await fetchLatestRelease();
+      const newer = isNewer(rel.version, app.getVersion());
+      this.manualRelease = newer ? rel : null;
+      this.set({ state: newer ? 'available' : 'up-to-date', version: newer ? rel.version : null, progress: null, checkedAt: new Date().toISOString() });
+    } catch (e) {
+      this.set({ state: 'error', error: e instanceof Error ? e.message : 'Update check failed' });
+    }
+    return this.get();
+  }
+
+  /** Download the installer (checksum-verified), start it, and close so it can replace this copy. */
+  private async manualInstall(): Promise<void> {
+    const rel = this.manualRelease;
+    if (!rel || this.status.state === 'downloading') return;
+    this.set({ state: 'downloading', progress: 0, error: null });
+    try {
+      const file = await downloadInstaller(rel, path.join(os.tmpdir(), 'deism-studio', 'update'), (pct) => this.set({ progress: pct }));
+      this.set({ state: 'ready', progress: 100 });
+      spawn(file, [], { detached: true, stdio: 'ignore' }).unref();
+      setTimeout(() => app.quit(), 800);
+    } catch (e) {
+      this.set({ state: 'available', progress: null, error: e instanceof Error ? e.message : 'Download failed' });
+    }
   }
 }

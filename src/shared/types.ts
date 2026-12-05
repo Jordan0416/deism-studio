@@ -95,7 +95,8 @@ export const DEFAULT_SETTINGS: Settings = Object.freeze({
 });
 
 export interface UpdateStatus {
-  state: 'disabled' | 'idle' | 'checking' | 'up-to-date' | 'downloading' | 'ready' | 'error';
+  /** 'available' = a newer version was found and waits for the user (copies not installed with the setup). */
+  state: 'disabled' | 'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'ready' | 'error';
   currentVersion: string;
   /** Why updates are disabled. */
   reason: string | null;

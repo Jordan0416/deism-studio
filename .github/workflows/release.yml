@@ -44,6 +44,11 @@ jobs:
           done
           count=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq "[.[] | select(.tag_name == \"$GITHUB_REF_NAME\")] | length")
           if [ "$count" != "1" ]; then echo "::error::Expected one release for $GITHUB_REF_NAME, found $count"; exit 1; fi
+          # Both installer targets write a latest.yml and the last upload wins. Installed apps must
+          # update from the full installer's one (release/latest.yml), so upload it last and check it.
+          v="${GITHUB_REF_NAME#v}"
+          grep -q "url: Deism-Studio-Setup-$v.exe" release/latest.yml || { echo "::error::release/latest.yml does not point to Deism-Studio-Setup-$v.exe"; cat release/latest.yml; exit 1; }
+          gh release upload "$GITHUB_REF_NAME" release/latest.yml --clobber
           # A copy without the version in its name, so this link always gives the newest installer:
           # https://github.com/<owner>/<repo>/releases/latest/download/Deism-Studio-Setup.exe
           cp "release/Deism-Studio-Setup-${GITHUB_REF_NAME#v}.exe" release/Deism-Studio-Setup.exe
