@@ -49,6 +49,7 @@ const api = {
     status: () => call(IPC.updateStatus),
     check: () => call(IPC.updateCheck),
     install: () => call(IPC.updateInstall),
+    skip: () => call(IPC.updateSkip),
     onChanged: (cb: (s: unknown) => void) => on(IPC.updateChanged, cb),
   },
   system: {

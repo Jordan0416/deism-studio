@@ -38,3 +38,28 @@ test('intro ends on "press any key to enter" and a key press enters', async () =
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('an update found at launch shows a progress screen that can be skipped', async () => {
+  const tmp = mkdtempSync(path.join(tmpdir(), 'deism-upd-'));
+  mkdirSync(path.join(tmp, 'apo'), { recursive: true });
+  writeFileSync(path.join(tmp, 'apo', 'config.txt'), 'Preamp: -6 dB\r\n');
+  const { ELECTRON_RUN_AS_NODE: _d, ...base } = process.env;
+  const app = await electron.launch({
+    ...(PACKAGED_EXE ? { executablePath: PACKAGED_EXE, args: [] } : { args: [ROOT] }),
+    env: { ...base, DEISM_STUDIO_APO_CONFIG_DIR: path.join(tmp, 'apo'), DEISM_STUDIO_USER_DATA: path.join(tmp, 'profile'), DEISM_STUDIO_FAKE_UPDATE: '1' } as Record<string, string>,
+  });
+  try {
+    const page = await app.firstWindow();
+    await expect(page.locator('#updating')).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('#upd-sub')).toContainText('Downloading version 9.9.9');
+    await expect(page.locator('#upd-pct')).toHaveText(/^([1-9]\d?)%$/, { timeout: 5000 });
+    mkdirSync(ART, { recursive: true });
+    await page.screenshot({ path: path.join(ART, '38-launch-update.png') });
+    await page.locator('#upd-skip').click();
+    await expect(page.locator('#updating')).toBeHidden();
+    await expect(page.locator('#lock')).toBeVisible({ timeout: 15_000 });
+  } finally {
+    await app.close().catch(() => undefined);
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

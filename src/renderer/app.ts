@@ -105,7 +105,7 @@ interface Api {
     forget(): R<AccessStatus>;
   };
   win: { action(a: 'minimize' | 'maximize' | 'close'): R<boolean>; onChanged(cb: (s: { maximized: boolean }) => void): () => void };
-  updates: { status(): R<UpdateStatus>; check(): R<UpdateStatus>; install(): R<boolean>; onChanged(cb: (s: UpdateStatus) => void): () => void };
+  updates: { status(): R<UpdateStatus>; check(): R<UpdateStatus>; install(): R<boolean>; skip(): R<UpdateStatus>; onChanged(cb: (s: UpdateStatus) => void): () => void };
   system: {
     state(): R<SystemSnapshot>;
     refreshSpecs(): R<SystemSnapshot>;
@@ -1450,7 +1450,7 @@ function wirePresets(): void {
   $('pr-export-all').addEventListener('click', () => void doExport(snap!.presets.filter((p) => !p.builtIn).map((p) => p.id)));
 }
 
-const BOOL_SETTINGS = ['autoHeadroom', 'liveApply', 'curveIncludesPreamp', 'globalHotkeys', 'closeToTray', 'allowSystemChanges', 'introAnimation', 'titleScreen'] as const;
+const BOOL_SETTINGS = ['autoHeadroom', 'liveApply', 'curveIncludesPreamp', 'globalHotkeys', 'closeToTray', 'allowSystemChanges', 'introAnimation', 'titleScreen', 'updateOnLaunch'] as const;
 const BG_NAMES: Record<BackgroundStyle, string> = { topo: 'Topographic', dots: 'Dot matrix', ridges: 'Ridgelines', grain: 'Grain', static: 'Still' };
 const ACCENT_NAMES: Record<Accent, string> = { cyan: 'Cyan', violet: 'Violet', mint: 'Mint', amber: 'Amber' };
 
@@ -3085,6 +3085,23 @@ function wireGames(): void {
 
 // -------------------------------------------------------- updates/access ---
 
+/** Launch update screen: shown while an update found at startup downloads and installs. */
+function renderLaunchUpdate(u: UpdateStatus): void {
+  const ov = $('updating');
+  const show = u.atLaunch && (u.state === 'downloading' || u.state === 'ready');
+  if (ov.hidden === show) {
+    ov.hidden = !show;
+    overlayOpen = Math.max(0, overlayOpen + (show ? 1 : -1));
+    reportBrowserBounds();
+  }
+  if (!show) return;
+  const pct = u.state === 'ready' ? 100 : Math.max(0, Math.min(100, u.progress ?? 0));
+  $('upd-sub').textContent = u.state === 'ready' ? `Installing version ${u.version}. Deism Studio reopens in a moment.` : `Downloading version ${u.version ?? ''} (you have ${u.currentVersion}).`;
+  $('upd-fill').style.width = `${pct}%`;
+  $('upd-pct').textContent = u.state === 'ready' ? 'Installing…' : `${pct}%`;
+  $<HTMLButtonElement>('upd-skip').hidden = u.state === 'ready';
+}
+
 function renderUpdates(u: UpdateStatus): void {
   const badge = $('upd-badge');
   const label: Record<UpdateStatus['state'], [string, string]> = {
@@ -4682,6 +4699,10 @@ function wireAi(): void {
 
 async function boot(): Promise<void> {
   wireWindowControls();
+  // An update found at launch shows its screen even over the intro and lock screen.
+  api.updates.onChanged(renderLaunchUpdate);
+  void api.updates.status().then((u) => u.ok && renderLaunchUpdate(u.data));
+  $('upd-skip').addEventListener('click', () => void api.updates.skip().then((r) => r.ok && renderLaunchUpdate(r.data)));
   // Look (accent/background/motion) is cached so the intro and lock screen match before unlock.
   const look = cachedLook();
   document.body.dataset.accent = look.accent;

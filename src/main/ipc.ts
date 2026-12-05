@@ -67,7 +67,8 @@ import type { GameArt } from './games/art';
 import type { MediaBackend } from './audio/media';
 import type { SecurityView } from '../shared/types';
 
-const OPEN_WHILE_LOCKED = new Set<string>([IPC.accessStatus, IPC.accessUnlock, IPC.windowAction]);
+// An update found at launch can show (and be skipped) before the access key is entered.
+const OPEN_WHILE_LOCKED = new Set<string>([IPC.accessStatus, IPC.accessUnlock, IPC.windowAction, IPC.updateStatus, IPC.updateSkip]);
 import type { Controller } from './controller';
 import { AppError } from './errors';
 
@@ -157,6 +158,7 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
   handle(IPC.updateStatus, (a) => (vNone(a), hooks.updater.get()));
   handle(IPC.updateCheck, (a) => (vNone(a), hooks.updater.check()));
   handle(IPC.updateInstall, (a) => (vNone(a), hooks.updater.installNow(), true));
+  handle(IPC.updateSkip, (a) => (vNone(a), hooks.updater.skipLaunchUpdate()));
 
   // ----- system ----------------------------------------------------------------
   const sys = hooks.system;

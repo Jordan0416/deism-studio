@@ -1345,3 +1345,12 @@ h2 { font-size: 14.5px; text-transform: none; letter-spacing: -0.005em; color: v
 .music.compact .m-art { grid-area: art; }
 .music.compact .m-info { grid-area: info; }
 .music.compact .m-controls { grid-area: ctl; justify-content: center; }
+/* Launch update screen */
+.updating { position: absolute; inset: 0; z-index: 95; display: grid; place-items: center; background: #07090d; }
+.updating-card { width: min(420px, 86%); display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; }
+.updating-card .brand-mark.lg { width: 64px; height: 64px; margin-bottom: 8px; }
+.updating-card h1 { font-size: 22px; }
+.updating-card p { margin: 0; }
+.upd-bar { width: 100%; height: 6px; border-radius: 999px; background: rgba(255,255,255,.08); overflow: hidden; margin-top: 10px; }
+.upd-bar span { display: block; height: 100%; width: 0; background: var(--accent); border-radius: inherit; transition: width .3s ease; }
+.upd-pct { font: 600 12px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }

@@ -93,6 +93,7 @@ export const IPC = {
   speedProgress: 'ds:speed-progress',
   linkDiag: 'ds:link-diag',
   copyText: 'ds:copy-text',
+  updateSkip: 'ds:update-skip',
   mediaState: 'ds:media-state',
   mediaCommand: 'ds:media-command',
   mediaVolume: 'ds:media-volume',

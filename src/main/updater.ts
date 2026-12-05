@@ -13,10 +13,13 @@ import type { UpdateStatus } from '../shared/types';
 export class Updater {
   private status: UpdateStatus;
   private updater: typeof import('electron-updater').autoUpdater | null = null;
+  private launchPhase = true;
+  private skipped = false;
 
   constructor(
     private readonly onStatus: (s: UpdateStatus) => void,
     testMode: boolean,
+    private readonly launchEnabled: () => boolean = () => true,
   ) {
     const configured = app.isPackaged && existsSync(path.join(process.resourcesPath, 'app-update.yml'));
     this.status = {
@@ -27,6 +30,7 @@ export class Updater {
       progress: null,
       error: null,
       checkedAt: null,
+      atLaunch: false,
     };
   }
 
@@ -39,6 +43,17 @@ export class Updater {
     this.onStatus(this.get());
   }
 
+  /** Test mode only: pretend a launch update is downloading (nothing is downloaded or installed). */
+  simulateLaunchUpdate(): void {
+    let pct = 0;
+    this.set({ state: 'downloading', version: '9.9.9', progress: 0, atLaunch: true });
+    const t = setInterval(() => {
+      if (this.skipped) return clearInterval(t);
+      pct = Math.min(95, pct + 5);
+      this.set({ progress: pct });
+    }, 400);
+  }
+
   start(): void {
     if (this.status.state === 'disabled') return;
     // Loaded lazily so dev/test runs never touch it.
@@ -49,11 +64,27 @@ export class Updater {
     autoUpdater.autoInstallOnAppQuit = true;
     autoUpdater.allowPrerelease = false;
     autoUpdater.on('checking-for-update', () => this.set({ state: 'checking', error: null }));
-    autoUpdater.on('update-available', (i) => this.set({ state: 'downloading', version: i.version, progress: 0 }));
-    autoUpdater.on('update-not-available', () => this.set({ state: 'up-to-date', checkedAt: new Date().toISOString() }));
+    autoUpdater.on('update-available', (i) => {
+      const atLaunch = this.launchPhase && this.launchEnabled() && !this.skipped;
+      this.launchPhase = false;
+      this.set({ state: 'downloading', version: i.version, progress: 0, atLaunch });
+    });
+    autoUpdater.on('update-not-available', () => {
+      this.launchPhase = false;
+      this.set({ state: 'up-to-date', checkedAt: new Date().toISOString(), atLaunch: false });
+    });
     autoUpdater.on('download-progress', (p) => this.set({ state: 'downloading', progress: Math.round(p.percent) }));
-    autoUpdater.on('update-downloaded', (i) => this.set({ state: 'ready', version: i.version, progress: 100, checkedAt: new Date().toISOString() }));
-    autoUpdater.on('error', (e) => this.set({ state: 'error', error: e?.message?.split('\n')[0] ?? 'Update check failed' }));
+    autoUpdater.on('update-downloaded', (i) => {
+      this.set({ state: 'ready', version: i.version, progress: 100, checkedAt: new Date().toISOString() });
+      // Launch update: install silently and reopen on the new version.
+      if (this.status.atLaunch && !this.skipped) setTimeout(() => this.installNow(), 900);
+    });
+    autoUpdater.on('error', (e) => {
+      this.launchPhase = false;
+      this.set({ state: 'error', error: e?.message?.split('\n')[0] ?? 'Update check failed', atLaunch: false });
+    });
+    // A slow check must never hold up opening the app.
+    setTimeout(() => (this.launchPhase = false), 8000).unref();
     void this.check();
     setInterval(() => void this.check(), 6 * 60 * 60 * 1000).unref();
   }
@@ -68,7 +99,15 @@ export class Updater {
     return this.get();
   }
 
+  /** Keep using this version for now; the downloaded update installs when the app is closed. */
+  skipLaunchUpdate(): UpdateStatus {
+    this.skipped = true;
+    this.set({ atLaunch: false });
+    return this.get();
+  }
+
   installNow(): void {
-    if (this.updater && this.status.state === 'ready') this.updater.quitAndInstall(false, true);
+    // Silent install keeps the chosen folder; the app reopens afterwards.
+    if (this.updater && this.status.state === 'ready') this.updater.quitAndInstall(true, true);
   }
 }

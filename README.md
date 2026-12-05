@@ -12,7 +12,7 @@ A Windows desktop equalizer front end for [Equalizer APO](https://sourceforge.ne
 2. Choose where to install it. It then appears in the Start menu and Windows search.
 3. Enter the access key you were given. It's remembered on that PC.
 
-After that it updates itself: new versions download in the background and install on the next restart (Settings → Updates shows the status). All versions: [Releases](https://github.com/Jordan0416/deism-studio/releases).
+After that the app is its own loader. Each time it opens it checks GitHub, and if there's a newer version it shows a progress bar, installs it and reopens, so nobody downloads a new setup again. Offline it just opens. This can be turned off in Settings → Updates; then updates download in the background and install on the next restart. All versions: [Releases](https://github.com/Jordan0416/deism-studio/releases).
 ## Features
 
 - Dark UI with a sidebar and four pages: **Dashboard**, **Equalizer**, **Presets**, **Settings**.

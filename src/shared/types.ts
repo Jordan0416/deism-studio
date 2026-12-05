@@ -53,6 +53,8 @@ export interface Settings {
   aiBridge: boolean;
   /** Show the "press any key" start screen after the intro. */
   titleScreen: boolean;
+  /** Check GitHub when the app opens and install a newer version right away. */
+  updateOnLaunch: boolean;
 }
 
 export const WIDGETS = ['health', 'music', 'usage', 'boost', 'sound', 'apo', 'storage', 'links', 'notes', 'security', 'fans', 'network', 'game', 'check', 'info'] as const;
@@ -62,7 +64,7 @@ export const DEFAULT_WIDGETS: readonly WidgetId[] = ['health', 'music', 'usage',
 export type BackgroundStyle = 'topo' | 'dots' | 'ridges' | 'grain' | 'static';
 export const BACKGROUNDS: readonly BackgroundStyle[] = ['topo', 'dots', 'ridges', 'grain', 'static'];
 
-export const BOOLEAN_SETTINGS = ['autoHeadroom', 'liveApply', 'curveIncludesPreamp', 'globalHotkeys', 'closeToTray', 'allowSystemChanges', 'autoProfiles', 'introAnimation', 'onboarded', 'gamingBoost', 'clock24', 'skipSecurityConfirm', 'keepSecurityChoices', 'aiBridge', 'titleScreen'] as const;
+export const BOOLEAN_SETTINGS = ['autoHeadroom', 'liveApply', 'curveIncludesPreamp', 'globalHotkeys', 'closeToTray', 'allowSystemChanges', 'autoProfiles', 'introAnimation', 'onboarded', 'gamingBoost', 'clock24', 'skipSecurityConfirm', 'keepSecurityChoices', 'aiBridge', 'titleScreen', 'updateOnLaunch'] as const;
 
 export const DEFAULT_SETTINGS: Settings = Object.freeze({
   autoHeadroom: true,
@@ -89,6 +91,7 @@ export const DEFAULT_SETTINGS: Settings = Object.freeze({
   keepSecurityChoices: false,
   aiBridge: false,
   titleScreen: true,
+  updateOnLaunch: true,
 });
 
 export interface UpdateStatus {
@@ -100,6 +103,8 @@ export interface UpdateStatus {
   progress: number | null;
   error: string | null;
   checkedAt: string | null;
+  /** This update was found when the app opened and installs (then reopens the app) as soon as it's downloaded. */
+  atLaunch: boolean;
 }
 
 // ----- system -----------------------------------------------------------

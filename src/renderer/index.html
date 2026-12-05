@@ -18,7 +18,16 @@
       <div class="intro-word"><span class="w1">DEISM</span><span class="w2">STUDIO</span></div>
       <div class="intro-meta"><span>sound</span><i></i><span>games</span><i></i><span>system</span></div>
     </div>
-    <div class="welcome" id="welcome" hidden aria-live="polite"><span class="welcome-greet" id="welcome-greet"></span><strong id="welcome-text"></strong></div>
+    <div class="updating" id="updating" hidden role="dialog" aria-modal="true" aria-labelledby="upd-title">
+      <div class="updating-card">
+        <svg class="brand-mark lg" viewBox="0 0 32 32" aria-hidden="true"><rect x="0.5" y="0.5" width="31" height="31" rx="7" class="mark-bg" /><path class="mark-d" fill-rule="evenodd" d="M7 8H15A8 8 0 0 1 15 24H7ZM11.5 11.9H15A4.1 4.1 0 0 1 15 20.1H11.5Z" /><circle class="mark-dot" cx="25.6" cy="22.3" r="1.75" /></svg>
+        <h1 id="upd-title">Updating Deism Studio</h1>
+        <p class="muted" id="upd-sub">Getting the newest version…</p>
+        <div class="upd-bar" aria-hidden="true"><span id="upd-fill"></span></div>
+        <p class="upd-pct" id="upd-pct" aria-live="polite">0%</p>
+        <button type="button" class="btn small ghost" id="upd-skip">Skip for now</button>
+      </div>
+    </div>    <div class="welcome" id="welcome" hidden aria-live="polite"><span class="welcome-greet" id="welcome-greet"></span><strong id="welcome-text"></strong></div>
     <header class="titlebar">
       <div class="titlebar-brand">
         <svg class="brand-mark sm" viewBox="0 0 32 32" aria-hidden="true"><rect x="0.5" y="0.5" width="31" height="31" rx="7" class="mark-bg" /><path class="mark-d" fill-rule="evenodd" d="M7 8H15A8 8 0 0 1 15 24H7ZM11.5 11.9H15A4.1 4.1 0 0 1 15 20.1H11.5Z" /><circle class="mark-dot" cx="25.6" cy="22.3" r="1.75" /></svg>
@@ -915,6 +924,10 @@
             <article class="card">
               <div class="card-head"><h2 id="sec-updates">Updates</h2><span class="badge" id="upd-badge"></span></div>
               <div id="upd-body"></div>
+              <label class="setting">
+                <input type="checkbox" role="switch" class="switch" id="set-updateOnLaunch" />
+                <span><strong>Update when the app opens</strong><span class="muted">Check GitHub each time Deism Studio opens. If there's a newer version it downloads with a progress bar, installs and reopens, so you're always on the latest. Without internet it just opens.</span></span>
+              </label>
             </article>
             <article class="card">
               <h2>Access key</h2>

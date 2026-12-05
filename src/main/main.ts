@@ -340,7 +340,7 @@ if (isCleanup) {
     );
 
     const audio = new AudioService(testMode ? new DryRunAudio(new CoreAudio()) : new CoreAudio(), { installed: listInstalled, processes: listProcesses });
-    const updater = new Updater((s) => send(IPC.updateChanged, s), testMode);
+    const updater = new Updater((s) => send(IPC.updateChanged, s), testMode, () => store.get().settings.updateOnLaunch);
     // Test mode: real read-only status, every change and scan simulated.
     const security = new SecurityService(testMode ? new DryRunSecurity(new RealSecurity()) : new RealSecurity(), path.join(dataDir, 'security-state.json'));
     // Test mode: cleanup runs inside DEISM_STUDIO_CLEAN_ROOT if given, otherwise it is simulated.
@@ -474,6 +474,7 @@ if (isCleanup) {
     createTray(ctrl);
     onUnlocked();
     updater.start();
+    if (testMode && process.env.DEISM_STUDIO_FAKE_UPDATE === '1') setTimeout(() => updater.simulateLaunchUpdate(), 500);
     setInterval(() => void pushStatusIfChanged(ctrl), 10_000).unref();
 
     let cleaned = false;
