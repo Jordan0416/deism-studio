@@ -89,9 +89,17 @@ interface PersistedSystem {
   rgbColor: string | null;
   /** Reconnect to OpenRGB automatically on start. */
   rgbAuto: boolean;
+  /** What the user switched each tweak to; re-applied on start if Windows reset it. */
+  chosen: Partial<Record<TweakId, boolean>>;
 }
 
-const EMPTY_STATE = (): PersistedSystem => ({ originals: {}, originalPlan: null, baseColor: null, origVibrance: null, rgbColor: null, rgbAuto: false });
+const EMPTY_STATE = (): PersistedSystem => ({ originals: {}, originalPlan: null, baseColor: null, origVibrance: null, rgbColor: null, rgbAuto: false, chosen: {} });
+const TWEAK_ID_LIST: readonly TweakId[] = ['gameMode', 'gameDvr', 'mouseAccel', 'highPerformance'];
+const boolMap = (v: unknown): Partial<Record<TweakId, boolean>> => {
+  const out: Partial<Record<TweakId, boolean>> = {};
+  if (typeof v === 'object' && v) for (const id of TWEAK_ID_LIST) if (typeof (v as Record<string, unknown>)[id] === 'boolean') out[id] = (v as Record<TweakId, boolean>)[id];
+  return out;
+};
 
 export class SystemService {
   private specs: PcSpecs | null = null;
@@ -129,12 +137,13 @@ export class SystemService {
         base = null;
       }
       this.state = {
-        originals: typeof o.originals === 'object' && o.originals ? o.originals : {},
+        originals: boolMap(o.originals),
         originalPlan: typeof o.originalPlan === 'string' ? o.originalPlan : null,
         baseColor: base,
         origVibrance: Array.isArray(o.origVibrance) && o.origVibrance.every((n) => Number.isInteger(n)) ? o.origVibrance : null,
         rgbColor: typeof o.rgbColor === 'string' && /^#[0-9a-f]{6}$/i.test(o.rgbColor) ? o.rgbColor : null,
         rgbAuto: o.rgbAuto === true,
+        chosen: boolMap(o.chosen),
       };
     } catch {
       /* first run */
@@ -154,7 +163,10 @@ export class SystemService {
 
   private async save(): Promise<void> {
     await fs.mkdir(path.dirname(this.stateFile), { recursive: true });
-    await fs.writeFile(this.stateFile, JSON.stringify(this.state, null, 2));
+    // Write then rename, so a crash or power cut never leaves a half-written file.
+    const tmp = `${this.stateFile}.tmp`;
+    await fs.writeFile(tmp, JSON.stringify(this.state, null, 2));
+    await fs.rename(tmp, this.stateFile);
   }
 
   private requireAllow(): void {
@@ -245,6 +257,7 @@ export class SystemService {
       if (cur.on !== null) this.state.originals[id] = cur.on;
     }
     await this.writeTweak(id, on);
+    this.state.chosen = { ...this.state.chosen, [id]: on };
     await this.save();
   }
 
@@ -256,9 +269,26 @@ export class SystemService {
       await this.writeTweak(id, on);
       n++;
     }
-    this.state = { ...this.state, originals: {}, originalPlan: null };
+    this.state = { ...this.state, originals: {}, originalPlan: null, chosen: {} };
     await this.save();
     return n;
+  }
+
+  /** Switches the user set that Windows has since put back (e.g. after an update). */
+  private async reapplyChosen(): Promise<number> {
+    let n = 0;
+    for (const [id, want] of Object.entries(this.state.chosen) as [TweakId, boolean][]) {
+      const cur = await this.readTweak(id).catch(() => null);
+      if (!cur?.available || cur.on === null || cur.on === want) continue;
+      await this.writeTweak(id, want).catch(() => undefined);
+      n++;
+    }
+    return n;
+  }
+
+  /** The switches whose chosen value is saved and kept. */
+  get chosenTweaks(): Partial<Record<TweakId, boolean>> {
+    return { ...this.state.chosen };
   }
 
   // ----- Gaming Boost: every recommended switch in one go ---------------------------
@@ -294,6 +324,7 @@ export class SystemService {
   async startup(boost: boolean): Promise<void> {
     if (!this.opts.allow()) return;
     if (boost && !(await this.boostActive())) await this.setBoost(true).catch(() => undefined);
+    await this.reapplyChosen().catch(() => 0);
     if (this.state.baseColor) {
       try {
         this.applyColor(this.state.baseColor);

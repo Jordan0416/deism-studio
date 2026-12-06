@@ -125,7 +125,7 @@ export function recommendations(specs: PcSpecs | null, tweaks: TweakState[]): Re
         id: 'ram-xmp',
         level: 'suggest',
         title: `Memory runs at ${running} MT/s, but the kit is rated ${kit} MT/s`,
-        detail: `The part number (${mods[0]!.part || 'unknown'}) indicates a ${kit} MT/s kit. Enabling XMP/EXPO in the BIOS usually helps CPU-bound games. If the PC becomes unstable, turn it back off. Deism Studio cannot change BIOS settings.`,
+        detail: `The part number (${mods[0]!.part || 'unknown'}) indicates a ${kit} MT/s kit. Enabling XMP/EXPO in the BIOS usually helps CPU-bound games. If the PC becomes unstable, turn it back off. The BIOS card below shows where it is and can restart you straight into the BIOS.`,
         action: null,
       });
     } else if (kit > 0) {

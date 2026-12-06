@@ -118,6 +118,10 @@ const api = {
     set: (id: string, percent: number | null) => call(IPC.fansSet, { id, percent }),
     preset: (name: string) => call(IPC.fansPreset, name),
   },
+  firmware: {
+    state: (refresh: boolean) => call(IPC.firmwareState, refresh),
+    restart: (target: 'firmware' | 'advanced') => call(IPC.firmwareRestart, target),
+  },
   games: {
     state: () => call(IPC.gamesState),
     detect: () => call(IPC.gamesDetect),

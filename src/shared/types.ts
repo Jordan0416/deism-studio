@@ -235,6 +235,57 @@ export interface FanSnapshot {
   /** Each fan with its speed and, if adjustable, its control percentage. */
   fans: { id: string; name: string; hardware: string; rpm: number | null; controlId: string | null; percent: number | null }[];
   temps: { id: string; name: string; hardware: string; celsius: number | null }[];
+  /** Speeds the user chose (control id → percent); re-applied after restarts. */
+  saved: Record<string, number>;
+}
+
+// ----- BIOS / firmware --------------------------------------------------
+
+export type FirmwareVendor = 'msi' | 'asus' | 'gigabyte' | 'asrock' | 'other';
+
+/** What Windows can read about the BIOS (read-only, no admin). */
+export interface FirmwareInfo {
+  biosVendor: string;
+  biosVersion: string;
+  biosDate: string | null;
+  boardMaker: string;
+  boardModel: string;
+  mode: 'UEFI' | 'Legacy' | null;
+  secureBoot: boolean | null;
+  virtualization: boolean | null;
+  cpuVendor: 'intel' | 'amd' | null;
+  cpuName: string;
+  memory: { runningMts: number; kitMts: number | null; ddr: 4 | 5 | null; part: string } | null;
+  tpm: { present: boolean; version: string | null; ready: boolean | null } | null;
+  /** NVIDIA only (read from nvidia-smi): BAR1 the size of the VRAM means Resizable BAR is on. */
+  rebar: { on: boolean; gpu: string; bar1Mb: number; vramMb: number } | null;
+}
+
+export type FirmwareCheckId = 'memory' | 'rebar' | 'secureBoot' | 'tpm' | 'virtualization' | 'biosAge' | 'mode';
+
+export interface FirmwareCheck {
+  id: FirmwareCheckId;
+  title: string;
+  /** good = set well; change = worth changing in the BIOS; info = optional; unknown = Windows can't tell. */
+  status: 'good' | 'change' | 'info' | 'unknown';
+  reading: string;
+  why: string;
+  /** Where to find it in this board's BIOS. */
+  steps: string[];
+}
+
+export interface FirmwareSnapshot {
+  info: FirmwareInfo | null;
+  vendor: FirmwareVendor;
+  vendorName: string;
+  /** Key to press while the PC starts to open the BIOS. */
+  bootKey: string;
+  checks: FirmwareCheck[];
+  /** What changed since the last check (e.g. after a visit to the BIOS). */
+  changes: string[];
+  dryRun: boolean;
+  checkedAt: string | null;
+  error: string | null;
 }
 
 export interface NetworkSnapshot {

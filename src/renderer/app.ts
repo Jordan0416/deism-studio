@@ -53,6 +53,7 @@ import {
   type TweakId,
   type UpdateStatus,
   type FanSnapshot,
+  type FirmwareSnapshot,
   type SecurityView,
   type SecuritySnapshot,
   type OptimizeSnapshot,
@@ -151,6 +152,7 @@ interface Api {
     setDefault(id: string): R<AudioSnapshot>;
   };
   fans: { state(): R<FanSnapshot>; set(id: string, percent: number | null): R<FanSnapshot>; preset(name: string): R<FanSnapshot> };
+  firmware: { state(refresh: boolean): R<FirmwareSnapshot>; restart(target: 'firmware' | 'advanced'): R<'restarting' | 'cancelled'> };
   games: {
     state(): R<GamesSnapshot>;
     detect(): R<DetectedGame[]>;
@@ -182,8 +184,29 @@ declare global {
   }
 }
 
-const api = window.deism;
+// Every settings change goes through here, so the Settings page can say whether it was saved.
+const api: Api = {
+  ...window.deism,
+  updateSettings: async (p) => {
+    const r = await window.deism.updateSettings(p);
+    showSaved(r.ok ? 'saved' : 'failed');
+    return r;
+  },
+};
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+
+let savedTimer: number | undefined;
+/** "Saved" chip in the Settings header (and the sidebar footer) after each settings write. */
+function showSaved(state: 'saved' | 'failed'): void {
+  const chip = document.getElementById('set-saved');
+  if (!chip) return;
+  chip.hidden = false;
+  chip.className = `badge ${state === 'saved' ? 'ok' : 'bad'}`;
+  chip.textContent = state === 'saved' ? 'Saved' : 'Not saved';
+  chip.title = state === 'saved' ? 'Written to disk. It stays this way after you close the app or restart the PC.' : 'This change could not be saved. Nothing was changed.';
+  window.clearTimeout(savedTimer);
+  if (state === 'saved') savedTimer = window.setTimeout(() => (chip.textContent = 'All changes saved'), 2500);
+}
 const SVGNS = 'http://www.w3.org/2000/svg';
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -308,6 +331,8 @@ async function run<T>(p: R<T>, okMsg?: string): Promise<T | null> {
 async function act(p: R<AppSnapshot>, okMsg?: string): Promise<boolean> {
   const s = await run(p, okMsg);
   if (s) applySnapshot(s);
+  // Failed: put switches and pickers back to what is really saved, so nothing looks applied that isn't.
+  else if (snap) applySnapshot(snap);
   return Boolean(s);
 }
 
@@ -336,6 +361,7 @@ function navigate(to: string): void {
   if (to === 'system') {
     void loadSystem();
     void loadFans();
+    void loadBios(false);
   }
   if (to === 'network') {
     void loadNetwork(false);
@@ -370,7 +396,7 @@ const NAV_SECTIONS: Record<string, [string, string][]> = {
   security: [['Status', 'sec-title'], ['Scans', 'sec-scans'], ['Findings', 'sec-findings'], ['Threat history', 'sec-threats'], ['Protection settings', 'sec-protection']],
   audio: [['Music', 'aud-music-h'], ['Devices', 'aud-devices'], ['Mixer', 'aud-mixer'], ['Off & unplugged', 'aud-other'], ['Mixer apps', 'aud-apps']],
   games: [['Profiles', 'games-list'], ['Find my games', 'games-detect']],
-  system: [['Gaming Boost', 'sys-boost'], ['Overview', 'sys-overview'], ['Performance', 'sys-performance'], ['Display', 'sys-display'], ['Lighting', 'sys-lighting'], ['Fans', 'sys-fans'], ['Fan & RGB apps', 'sys-apps']],
+  system: [['Gaming Boost', 'sys-boost'], ['Overview', 'sys-overview'], ['BIOS', 'sys-bios'], ['Performance', 'sys-performance'], ['Display', 'sys-display'], ['Lighting', 'sys-lighting'], ['Fans', 'sys-fans'], ['Fan & RGB apps', 'sys-apps']],
   network: [['Speed test', 'net-speed'], ['Ethernet & Wi-Fi', 'net-link'], ['History', 'net-history'], ['Game servers', 'sys-network']],
   settings: [['Sound', 'sec-sound'], ['Appearance', 'sec-appearance'], ['Integration', 'sec-integration'], ['Browser', 'sec-browser'], ['Updates', 'sec-updates'], ['About', 'sec-about']],
 };
@@ -2509,7 +2535,15 @@ function renderFanLive(s: FanSnapshot): void {
         : el('p', { class: 'muted', text: 'LibreHardwareMonitor is running but reports no fans. Run it as administrator, or your fans may be on a USB hub (see Fan & RGB apps below).' }),
       allow ? null : el('p', { class: 'muted small', text: 'Turn on "Allow changes to this PC" above to adjust fan speeds.' }),
       el('div', { class: 'temp-row', id: 'fan-temps' }),
+      el('p', { class: 'fan-saved', id: 'fan-saved' }),
     ].filter((n) => n !== null));
+  }
+  const nSaved = Object.keys(s.saved ?? {}).length;
+  const savedEl = document.getElementById('fan-saved');
+  if (savedEl) {
+    savedEl.textContent = nSaved
+      ? `${nSaved} fan speed${nSaved === 1 ? '' : 's'} saved. Deism Studio puts ${nSaved === 1 ? 'it' : 'them'} back automatically after the app, LibreHardwareMonitor or the PC restarts. Press Auto to hand a fan back to the BIOS.`
+      : 'Speeds you set here are saved and put back automatically after a restart.';
   }
   const hot = (c: number | null) => (c === null ? '' : c >= 85 ? 'bad' : c >= 70 ? 'warn' : 'ok');
   const temps = [...s.temps].filter((t) => t.celsius !== null).sort((a, b) => (b.celsius ?? 0) - (a.celsius ?? 0)).slice(0, 12);
@@ -2526,6 +2560,93 @@ function wireFans(): void {
     const r = await run(api.fans.preset(b.dataset.preset!), `Fans set to ${b.textContent}`);
     if (r) renderFanLive(r);
   });
+}
+
+// ------------------------------------------------------------------- BIOS ---
+
+let biosSnap: FirmwareSnapshot | null = null;
+
+async function loadBios(refresh: boolean): Promise<void> {
+  if (biosSnap && !refresh) return renderBios();
+  const b = $<HTMLButtonElement>('bios-recheck');
+  b.disabled = true;
+  if (refresh) $('bios-badge').textContent = 'Checking…';
+  const r = await api.firmware.state(refresh);
+  b.disabled = false;
+  if (r.ok) biosSnap = r.data;
+  else toast(r.error.message, 'error');
+  renderBios();
+}
+
+const BIOS_STATUS: Record<FirmwareSnapshot['checks'][number]['status'], { text: string; cls: string }> = {
+  good: { text: 'Good', cls: 'ok' },
+  change: { text: 'Worth changing', cls: 'warn' },
+  info: { text: 'Optional', cls: '' },
+  unknown: { text: 'Unknown', cls: '' },
+};
+
+function renderBios(): void {
+  const s = biosSnap;
+  const badge = $('bios-badge');
+  const list = $('bios-list');
+  if (!s) return;
+  if (!s.info) {
+    badge.className = 'badge';
+    badge.textContent = 'Not readable';
+    $('bios-lede').textContent = s.error ?? 'Windows did not report firmware information.';
+    list.replaceChildren();
+    return;
+  }
+  const i = s.info;
+  const todo = s.checks.filter((c) => c.status === 'change').length;
+  badge.className = `badge ${todo ? 'warn' : 'ok'}`;
+  badge.textContent = todo ? `${todo} worth changing` : 'All set';
+  const maker = i.boardMaker.replace(/Micro-Star International Co\., Ltd\./i, 'MSI').replace(/,? (Inc|Ltd|Co)\.?$/i, '');
+  $('bios-lede').textContent =
+    `${maker} ${i.boardModel} · BIOS ${i.biosVersion}${i.mode ? ` · ${i.mode} mode` : ''}. ` +
+    `Motherboards like this don't let Windows apps change BIOS settings, so Deism Studio checks them, shows where each one is, and restarts you straight into the BIOS (or press ${s.bootKey} while the PC starts). When you're back, it checks again.`;
+  $('bios-changes').replaceChildren(
+    ...(s.changes.length ? [el('div', { class: 'bios-changed' }, el('strong', { text: 'Since your last visit to the BIOS' }), el('ul', {}, ...s.changes.map((c) => el('li', { text: c }))))] : []),
+  );
+  list.replaceChildren(
+    ...s.checks.map((c) => {
+      const st = BIOS_STATUS[c.status];
+      const body = el('div', { class: 'body' }, el('div', { class: 'bios-title' }, el('strong', { text: c.title }), el('span', { class: `badge ${st.cls}`, text: st.text })), el('span', { class: 'bios-reading', text: c.reading }));
+      if (c.why) body.append(el('span', { class: 'muted small', text: c.why }));
+      if (c.steps.length) {
+        const det = el('details', { class: 'bios-how' }, el('summary', { text: `How to change it in the ${s.vendorName}` }), el('ol', { class: 'steps' }, ...c.steps.map((t) => el('li', { text: t }))));
+        if (c.status === 'change') (det as HTMLDetailsElement).open = true;
+        body.append(det);
+      }
+      return el('li', { class: `bios-row ${c.status}`, 'data-check': c.id }, el('span', { class: 'lvl', 'aria-hidden': 'true' }), body);
+    }),
+  );
+}
+
+async function restartIntoBios(): Promise<void> {
+  const s = biosSnap;
+  const todo = s?.checks.filter((c) => c.status === 'change') ?? [];
+  const body: Node[] = [
+    el('p', { text: `Save anything you have open first. Windows asks for permission, then the PC restarts in 5 seconds and opens the ${s?.vendorName ?? 'BIOS'}.` }),
+  ];
+  if (todo.length) {
+    body.push(el('p', { text: 'While you are there:' }), el('ul', { class: 'steps' }, ...todo.map((c) => el('li', { text: `${c.title}: ${c.steps.filter((t) => !/^Press F\d+ (if|and)/.test(t))[0] ?? ''}` }))));
+  }
+  body.push(el('p', { class: 'muted small', text: 'When you are done, press F10 and choose Yes to save. Back in Windows, open System → BIOS to see your changes. If restarting straight into the BIOS doesn\'t work on this PC, "Advanced startup" opens Windows\' recovery menu: Troubleshoot → Advanced options → UEFI Firmware Settings.' }));
+  const r = await openDialog('Restart into the BIOS?', body, [
+    { label: 'Restart now', kind: 'primary', value: 'firmware', id: 'dialog-ok' },
+    { label: 'Advanced startup', value: 'advanced' },
+    { label: 'Cancel', value: 'cancel' },
+  ]);
+  if (r !== 'firmware' && r !== 'advanced') return;
+  const res = await run(api.firmware.restart(r));
+  if (res === 'cancelled') toast('Restart cancelled', 'info');
+  else if (res === 'restarting') toast(biosSnap?.dryRun ? 'Test mode: the restart was simulated' : 'Restarting in 5 seconds…', 'success');
+}
+
+function wireBios(): void {
+  $('bios-recheck').addEventListener('click', () => void loadBios(true));
+  $('bios-restart').addEventListener('click', () => void restartIntoBios());
 }
 
 // ---------------------------------------------------------------- network ---
@@ -3847,17 +3968,29 @@ function wireHome(): void {
     }),
   );
   const ta = $<HTMLTextAreaElement>('w-notes-text');
+  let notesDirty = false;
+  const saveNotes = async () => {
+    window.clearTimeout(notesTimer);
+    if (!notesDirty) return;
+    notesDirty = false;
+    const r = await api.updateSettings({ notes: ta.value });
+    if (r.ok) {
+      snap = { ...snap!, settings: { ...snap!.settings, notes: r.data.settings.notes } };
+      $('w-notes-badge').textContent = 'Saved';
+    } else {
+      notesDirty = true;
+      toast(r.error.message, 'error');
+    }
+  };
   ta.addEventListener('input', () => {
     $('w-notes-badge').textContent = 'Typing…';
+    notesDirty = true;
     window.clearTimeout(notesTimer);
-    notesTimer = window.setTimeout(async () => {
-      const r = await api.updateSettings({ notes: ta.value });
-      if (r.ok) {
-        snap = { ...snap!, settings: { ...snap!.settings, notes: r.data.settings.notes } };
-        $('w-notes-badge').textContent = 'Saved';
-      } else toast(r.error.message, 'error');
-    }, 600);
+    notesTimer = window.setTimeout(() => void saveNotes(), 600);
   });
+  // Don't lose the last words when leaving the box or closing the window right after typing.
+  ta.addEventListener('blur', () => void saveNotes());
+  window.addEventListener('pagehide', () => void saveNotes());
   $('w-security-scan').addEventListener('click', () => void startScan('quick'));
   $('w-network-test').addEventListener('click', async () => {
     $<HTMLButtonElement>('w-network-test').disabled = true;
@@ -4723,6 +4856,7 @@ async function boot(): Promise<void> {
   wireNetwork();
   wireAudio();
   wireFans();
+  wireBios();
   wireHome();
   wireOptimize();
   wireSecurity();

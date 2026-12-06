@@ -588,11 +588,25 @@
             <article class="card">
               <div class="card-head"><h2>Quick switches</h2><button type="button" class="btn small" id="sys-restore">Restore originals</button></div>
               <div class="tweak-list" id="sys-tweaks"></div>
+              <p class="muted small">Your choices are saved and put back automatically if a Windows update resets them. "Restore originals" returns everything to how it was before.</p>
             </article>
           </div>
           <article class="card">
             <div class="card-head"><h2 id="sys-overview">Your PC</h2><span class="muted small" id="sys-specs-time"></span></div>
             <div class="spec-grid" id="sys-specs"></div>
+          </article>
+          <article class="card bios-card">
+            <div class="card-head">
+              <h2 id="sys-bios">BIOS</h2>
+              <span class="badge" id="bios-badge">Checking…</span>
+              <div class="bios-actions">
+                <button type="button" class="btn small" id="bios-recheck">Check again</button>
+                <button type="button" class="btn small primary" id="bios-restart">Restart into BIOS</button>
+              </div>
+            </div>
+            <p class="muted small bios-lede" id="bios-lede">Reading your firmware…</p>
+            <div id="bios-changes"></div>
+            <ul class="bios-list" id="bios-list"></ul>
           </article>
           <div class="grid-2">
             <article class="card">
@@ -801,7 +815,7 @@
           <header class="page-head">
             <p class="eyebrow">Preferences</p>
             <h1 id="h-settings">Settings</h1>
-            <p class="lede">Settings are saved automatically.</p>
+            <p class="lede">Every change is saved the moment you make it and stays after you close the app or restart the PC. <span class="badge ok" id="set-saved" role="status" aria-live="polite">All changes saved</span></p>
           </header>
           <div class="grid-2">
             <article class="card">

@@ -541,6 +541,25 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 999px; }
 .rec.good .lvl { background: var(--ok); }
 .rec .body { flex: 1; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
 .rec .body span { color: var(--muted); font-size: 12.5px; }
+/* BIOS card */
+.bios-card .card-head { flex-wrap: wrap; gap: 8px 10px; }
+.bios-card .card-head h2 { margin-right: 2px; }
+.bios-actions { display: flex; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+.bios-lede { margin: 0 0 12px; max-width: 78ch; }
+.bios-changed { border: 1px solid rgb(var(--ok-rgb) / 0.35); background: rgb(var(--ok-rgb) / 0.06); border-radius: 12px; padding: 10px 14px; margin-bottom: 12px; font-size: 13px; }
+.bios-changed ul { margin: 6px 0 0 1.1em; padding: 0; display: grid; gap: 3px; }
+.bios-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 8px; }
+.bios-row { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border-radius: 14px; background: rgba(255, 255, 255, 0.025); border: 1px solid var(--line); min-width: 0; }
+.bios-row .lvl { flex: none; width: 8px; height: 8px; border-radius: 50%; margin-top: 7px; background: var(--muted); }
+.bios-row.good .lvl { background: var(--ok); }
+.bios-row.change { border-color: rgb(var(--warn-rgb) / 0.35); }
+.bios-row.change .lvl { background: var(--warn); }
+.bios-row .body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.bios-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.bios-reading { color: var(--text); overflow-wrap: anywhere; }
+.bios-how summary { cursor: pointer; color: var(--accent); font-size: 12.5px; margin-top: 2px; }
+.bios-how .steps { margin: 8px 0 2px 1.2em; font-size: 12.5px; }
+.fan-saved { font-size: 11px; color: var(--muted); }
 .tweak-list { display: flex; flex-direction: column; gap: 4px; }
 .tweak { display: flex; align-items: center; gap: 12px; padding: 10px 4px; border-bottom: 1px solid var(--line); }
 .tweak:last-child { border-bottom: 0; }

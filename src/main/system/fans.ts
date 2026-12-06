@@ -7,7 +7,9 @@
  *  - GET /Sensor?action=Set&id=<sensorId>&value=<%>  set a fan control
  *  - GET /Sensor?action=ResetToDefault&id=<sensorId> hand control back (auto)
  */
+import * as fs from 'node:fs/promises';
 import { request } from 'node:http';
+import * as path from 'node:path';
 import type { FanSnapshot } from '../../shared/types';
 
 interface Node {
@@ -38,7 +40,7 @@ export function numberFrom(v: string | undefined): number | null {
 }
 
 /** Turn LibreHardwareMonitor's tree into fans (paired with their controls) and temperatures. */
-export function parseLhm(root: Node): Omit<FanSnapshot, 'connected' | 'error' | 'source' | 'checkedAt'> {
+export function parseLhm(root: Node): Pick<FanSnapshot, 'fans' | 'temps'> {
   const fans: FanSnapshot['fans'] = [];
   const temps: FanSnapshot['temps'] = [];
   const controls = new Map<string, { id: string; percent: number | null }>();
@@ -86,15 +88,75 @@ function get(path: string, port: number, timeoutMs = 2000): Promise<string> {
 }
 
 const SENSOR_ID = /^\/[A-Za-z0-9/_\-{}.]{1,120}$/;
+const isControlId = (id: string) => SENSOR_ID.test(id) && /\/control\/\d+$/.test(id);
 
+export interface FanOptions {
+  /** Where chosen fan speeds are saved (re-applied after a restart). */
+  file?: string;
+  /** False = remember choices but never send them to the hardware (test mode without a fake server). */
+  writes?: boolean;
+  /** The "Allow changes to this PC" switch. */
+  allow?: () => boolean;
+}
+
+/**
+ * LibreHardwareMonitor forgets manual fan speeds when it (or the PC) restarts,
+ * so the speeds the user picks are saved here and put back automatically.
+ */
 export class FanController {
-  constructor(private readonly port = 8085) {}
+  private chosen: Record<string, number> = {};
+  private wasConnected = false;
+  private saving: Promise<void> = Promise.resolve();
+
+  constructor(
+    private readonly port = 8085,
+    private readonly opts: FanOptions = {},
+  ) {}
+
+  async load(): Promise<void> {
+    if (!this.opts.file) return;
+    try {
+      const o = JSON.parse(await fs.readFile(this.opts.file, 'utf8')) as { chosen?: Record<string, unknown> };
+      for (const [id, v] of Object.entries(o.chosen ?? {})) {
+        if (isControlId(id) && typeof v === 'number' && Number.isFinite(v)) this.chosen[id] = Math.round(Math.min(100, Math.max(0, v)));
+      }
+    } catch {
+      /* first run */
+    }
+  }
+
+  /** The saved speeds (control id → percent). */
+  get saved(): Record<string, number> {
+    return { ...this.chosen };
+  }
+
+  private save(): Promise<void> {
+    const file = this.opts.file;
+    if (!file) return Promise.resolve();
+    const body = JSON.stringify({ chosen: this.chosen }, null, 2);
+    this.saving = this.saving
+      .catch(() => undefined)
+      .then(async () => {
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        const tmp = `${file}.tmp`;
+        await fs.writeFile(tmp, body);
+        await fs.rename(tmp, file);
+      });
+    return this.saving;
+  }
 
   async snapshot(): Promise<FanSnapshot> {
     try {
       const data = JSON.parse(await get('/data.json', this.port)) as Node;
-      return { source: 'LibreHardwareMonitor', connected: true, error: null, checkedAt: new Date().toISOString(), ...parseLhm(data) };
+      const snap: FanSnapshot = { source: 'LibreHardwareMonitor', connected: true, error: null, checkedAt: new Date().toISOString(), ...parseLhm(data), saved: this.saved };
+      // LibreHardwareMonitor just came back (started, or restarted): put the saved speeds back.
+      if (!this.wasConnected) {
+        this.wasConnected = true;
+        if ((await this.reapply(snap)) > 0) return this.snapshot();
+      }
+      return snap;
     } catch (e) {
+      this.wasConnected = false;
       return {
         source: null,
         connected: false,
@@ -102,16 +164,48 @@ export class FanController {
         checkedAt: new Date().toISOString(),
         fans: [],
         temps: [],
+        saved: this.saved,
       };
     }
   }
 
-  /** Set a fan control to a percentage, or `null` to hand it back to automatic control. */
-  async set(controlId: string, percent: number | null): Promise<void> {
-    if (!SENSOR_ID.test(controlId) || !/\/control\/\d+$/.test(controlId)) throw new Error('Unknown fan control');
+  /** Send one control to the hardware (no saving). */
+  private async write(controlId: string, percent: number | null): Promise<void> {
+    if (this.opts.writes === false) return;
     const id = encodeURIComponent(controlId);
     if (percent === null) await get(`/Sensor?action=ResetToDefault&id=${id}`, this.port);
     else await get(`/Sensor?action=Set&id=${id}&value=${Math.round(Math.min(100, Math.max(0, percent)))}`, this.port);
+  }
+
+  /** Set a fan control to a percentage (saved), or `null` to hand it back to automatic control (forgotten). */
+  async set(controlId: string, percent: number | null): Promise<void> {
+    if (!isControlId(controlId)) throw new Error('Unknown fan control');
+    await this.write(controlId, percent);
+    if (percent === null) delete this.chosen[controlId];
+    else this.chosen[controlId] = Math.round(Math.min(100, Math.max(0, percent)));
+    await this.save();
+  }
+
+  /**
+   * Put saved speeds back where the hardware no longer matches them (after
+   * LibreHardwareMonitor or the PC restarted). Returns how many were set.
+   */
+  async reapply(current?: FanSnapshot): Promise<number> {
+    if (!Object.keys(this.chosen).length || this.opts.writes === false || (this.opts.allow && !this.opts.allow())) return 0;
+    const snap = current ?? (await this.snapshot());
+    if (!snap.connected) return 0;
+    let n = 0;
+    for (const f of snap.fans) {
+      const want = f.controlId ? this.chosen[f.controlId] : undefined;
+      if (want === undefined || (f.percent !== null && Math.abs(f.percent - want) <= 2)) continue;
+      try {
+        await this.write(f.controlId!, want);
+        n++;
+      } catch {
+        /* try again on the next check */
+      }
+    }
+    return n;
   }
 }
 

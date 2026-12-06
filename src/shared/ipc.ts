@@ -74,6 +74,8 @@ export const IPC = {
   fansState: 'ds:fans-state',
   fansSet: 'ds:fans-set',
   fansPreset: 'ds:fans-preset',
+  firmwareState: 'ds:firmware-state',
+  firmwareRestart: 'ds:firmware-restart',
   securityState: 'ds:security-state',
   securitySet: 'ds:security-set',
   securityFix: 'ds:security-fix',
@@ -300,6 +302,11 @@ export function vFanSet(v: unknown): { id: string; percent: number | null } {
 export function vFanPreset(v: unknown): 'quiet' | 'balanced' | 'performance' | 'auto' {
   if (v === 'quiet' || v === 'balanced' || v === 'performance' || v === 'auto') return v;
   throw new ValidationError('Unknown fan preset');
+}
+
+export function vRestartTarget(v: unknown): 'firmware' | 'advanced' {
+  if (v === 'firmware' || v === 'advanced') return v;
+  throw new ValidationError('Unknown restart option');
 }
 
 export function vLatency(v: unknown): { host: string | null } {

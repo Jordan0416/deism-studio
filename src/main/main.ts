@@ -22,6 +22,7 @@ import { registerIpc } from './ipc';
 import { OpenRgbClient } from './rgb/openrgb';
 import { DryRunBackend, RealBackend } from './system/backend';
 import { FanController } from './system/fans';
+import { DryRunFirmware, FirmwareService, RealFirmware } from './system/firmware';
 
 const lhmPortEnv = Number(process.env.DEISM_STUDIO_LHM_PORT);
 const lhmPort = process.env.DEISM_STUDIO_APO_CONFIG_DIR && Number.isInteger(lhmPortEnv) && lhmPortEnv > 1024 && lhmPortEnv < 65536 ? lhmPortEnv : null;
@@ -366,6 +367,16 @@ if (isCleanup) {
     const media = testMode ? new DryRunMedia() : new WindowsMedia();
     const syncAi = () => void (access.isUnlocked && store.get().settings.aiBridge ? ai.start() : ai.stop()).catch(() => undefined);
     const optimizer = new Optimizer(defaultCategories(process.env, cleanRoot), { dryRun: testMode && !cleanRoot, fixture: cleanRoot !== null });
+    // Fan speeds the user picks are saved and put back after LibreHardwareMonitor or the PC restarts.
+    // Test mode reads/writes only a fake LibreHardwareMonitor given by DEISM_STUDIO_LHM_PORT.
+    const fans = new FanController(lhmPort ?? 8085, {
+      file: path.join(dataDir, 'fans.json'),
+      writes: !testMode || lhmPort !== null,
+      allow: () => store.get().settings.allowSystemChanges,
+    });
+    await fans.load();
+    // BIOS / firmware: read-only checks; "Restart into BIOS" is simulated in test mode.
+    const firmware = new FirmwareService(testMode ? new DryRunFirmware() : new RealFirmware(), path.join(dataDir, 'firmware-last.json'));
 
     const onUnlocked = () => {
       if (access.isUnlocked) {
@@ -373,6 +384,7 @@ if (isCleanup) {
         void system.getSpecs();
         // Re-apply what the user turned on last time (Boost, screen colour, RGB).
         void system.startup(store.get().settings.gamingBoost).catch(() => undefined);
+        void fans.reapply().catch(() => undefined);
         // Keep the user's security choices (only re-applied when it needs no prompt).
         if (store.get().settings.keepSecurityChoices) void security.reapply().catch(() => undefined);
         syncAi();
@@ -388,9 +400,8 @@ if (isCleanup) {
     registerIpc(ctrl, () => mainWindow, rendererUrl, {
       access,
       audio,
-      // Test mode reads/writes only a fake LibreHardwareMonitor given by DEISM_STUDIO_LHM_PORT.
-      fans: new FanController(lhmPort ?? 8085),
-      fanWrites: !testMode || lhmPort !== null,
+      fans,
+      firmware,
       // DEISM_STUDIO_FORCE_TITLE lets one e2e test see the "press any key" screen.
       testMode: testMode && !process.env.DEISM_STUDIO_FORCE_TITLE,
       updater,
@@ -476,6 +487,8 @@ if (isCleanup) {
     updater.start();
     if (testMode && process.env.DEISM_STUDIO_FAKE_UPDATE === '1') setTimeout(() => updater.simulateLaunchUpdate(), 500);
     setInterval(() => void pushStatusIfChanged(ctrl), 10_000).unref();
+    // Saved fan speeds: put them back if LibreHardwareMonitor restarted (it forgets them).
+    setInterval(() => void (access.isUnlocked ? fans.reapply() : null)?.catch(() => undefined), 60_000).unref();
 
     let cleaned = false;
     app.on('will-quit', (e) => {

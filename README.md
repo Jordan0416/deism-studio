@@ -110,6 +110,16 @@ Notes:
   - **How:** through [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)'s built-in web server (`http://127.0.0.1:8085`: `/data.json` to read, `/Sensor?action=Set` and `ResetToDefault` to write). LibreHardwareMonitor does the hardware access, so Deism Studio installs no driver of its own. When it isn't running, the panel shows setup steps: run it as administrator, then Options → Remote Web Server → Run.
   - **Gated:** changing speeds requires "Allow changes to this PC". Only IDs ending in `/control/N` are accepted, and values are clamped to 0–100.
   - **Limits:** fans on a USB hub (Lian Li UNI FAN / L-Connect, Corsair iCUE, NZXT CAM) are driven by the hub, not the motherboard, so only their own app can set them; they're listed under **Fan & RGB apps** with an Open button. Some kernel anti-cheats (such as Riot Vanguard) block hardware monitors while they run.
+  - **Saved:** speeds you set are saved to `fans.json` and put back automatically when the app starts, when LibreHardwareMonitor comes back after a restart (it forgets manual speeds), and on a check every minute. **Auto** forgets the saved speed for that fan.
+- **BIOS.** Reads what Windows can see about the firmware, read-only and without admin rights:
+  - board, BIOS version and date, UEFI or Legacy mode
+  - memory running speed vs. the kit's rating (XMP/EXPO)
+  - Resizable BAR (NVIDIA cards, from `nvidia-smi`: BAR1 the size of the VRAM means on)
+  - Secure Boot (registry), TPM (`tpmtool`), CPU virtualization
+  - BIOS age
+
+  Each item is marked Good, Worth changing, Optional or Unknown, with the menu path for MSI, ASUS, GIGABYTE or ASRock BIOSes (generic hints for other brands). **Restart into BIOS** runs Windows' `shutdown /r /fw /t 5` after an administrator prompt; **Advanced startup** (`shutdown /r /o`) is the fallback. Back in Windows, the card compares the new reading with the last one and lists what changed (for example "Memory now runs at 6000 MT/s (was 4800)").
+  - **What it can't do:** consumer motherboards don't let Windows apps change BIOS settings, so Deism Studio never writes to the firmware. You make the change in the BIOS yourself; the card shows where.
 
 ## Game profiles
 
@@ -261,7 +271,10 @@ Turning it on also turns on "Allow changes". The original values are saved first
 - **Screen colour and vibrance** chosen on the System page are saved and re-applied on every start. Reset forgets them.
 - **RGB** reconnects to OpenRGB automatically and re-applies your colour once you've connected.
 - **Game profiles** still apply temporarily and return to *your saved* colour/RGB when the game closes, not to neutral.
-- **EQ, presets, Boost and every setting** persist in `%APPDATA%\Deism Studio`.
+- **Quick switches** you set (Game Mode, Game DVR, mouse acceleration, power plan) are remembered and re-applied on start if a Windows update put them back. Restore originals stops that.
+- **Fan speeds** are saved and re-applied (see Fans above).
+- **EQ, presets, Boost and every setting** persist in `%APPDATA%\Deism Studio`. Every file is written to a temp file and then renamed, so a crash or power cut can't leave a half-written settings file.
+- The Settings page shows **Saved** after each change. If a change ever can't be saved, the switch flips back and it says **Not saved**, so nothing looks applied that isn't.
 
 ## Installers
 
@@ -470,7 +483,11 @@ What was run on the development PC (Windows 10 Pro 19045, Node 24.15, Electron 4
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | passes |
-| `npm test`: 252 Vitest tests in 18 files | all pass |
+| `npm test`: 274 Vitest tests in 20 files | all pass |
+| BIOS reading, read-only on the development PC (MSI MAG Z790 Tomahawk) | read in under 1 s: UEFI, Secure Boot on, TPM 2.0, virtualization on, Resizable BAR on (RTX 4080, BAR1 16 GB), BIOS H.I0 from March 2026; memory flagged at 4800 MT/s against a 6000 MT/s kit (XMP off) |
+| Settings persistence e2e | switches, accent, background and search engine changed in the UI were all still set after closing and reopening the app |
+| Fan / switch persistence (unit, fake LibreHardwareMonitor and dry-run backend) | saved speed written to disk and re-applied after a simulated LibreHardwareMonitor restart and after a new app run; nothing sent with "Allow changes" off; Auto forgets; switches reset by a "Windows update" re-applied on start; Restore originals stops it |
+| BIOS e2e (test mode) | card shows the XMP item with the MSI path; Restart into BIOS dialog lists it; the restart was simulated |
 | Layout audit e2e (every page at 1300×880 and the minimum 1000×660) | no clipped text, nothing sticking out of its card, no overlapping controls, sidebar never cut off |
 | Music, read-only on the development PC | found Spotify, read title/artist/album and album art (PNG); no play/pause/skip was sent |
 | Game pictures against real Steam (read-only) | Rainbow Six Siege by app id and by name, Counter-Strike 2 by name; VALORANT correctly not matched |
@@ -484,7 +501,7 @@ What was run on the development PC (Windows 10 Pro 19045, Node 24.15, Electron 4
 | Home / Optimize / Security e2e (test mode) | name shown in the welcome; widgets hidden and added; cleanup deleted the fixture junk while keeping a fresh temp file and the browser's Login Data; firewall switch and its Fix were simulated, and the real firewall state was identical before and after |
 | Fans against a fake LibreHardwareMonitor server (unit + e2e) | readings parsed (comma and dot locales, older trees without `Type`), fans paired with their controls, slider/preset/Auto sent the right requests, non-control IDs refused without a request |
 | Audio page e2e (test mode: real device list, simulated changes) | mute flips on screen within 250 ms of the click; mic filter; a turned-off device can be turned on (simulated) |
-| `npm run test:e2e`: 5 Playwright tests driving the real Electron app against a temp fixture and a local HTTP test server (no internet) | all pass (dev build) |
+| `npm run test:e2e`: 10 Playwright tests driving the real Electron app against a temp fixture and a local HTTP test server (no internet) | all pass (dev build) |
 | Game auto-switch e2e: a renamed copy of `node.exe` started as `DeismFakeGame.exe` | profile applied (EQ → Voice) within seconds; restored to Flat after the process exited |
 | System page in test mode | real read-only scan; toggling a switch was simulated and the real registry value was unchanged |
 | Native bindings, read-only | displays and max refresh, gamma ramp, mouse setting and NVIDIA vibrance all read correctly |
@@ -557,6 +574,7 @@ The main e2e tests cover:
 - **Security changes and scans not run live:** the protection switches, fixes, admin cleanup and Defender scans were run only in test mode (simulated). Their fixed scripts are unit-tested, and status reading was verified on the real PC. Real cleanup was verified only inside a temp fixture folder.
 - **Windows update age** comes from `Get-HotFix`, which doesn't list every kind of update, so "overdue" can be a false alarm.
 - **Fan control** is verified against a fake LibreHardwareMonitor server built from its web API, not a real install: LibreHardwareMonitor isn't installed on the development PC, and its fans are on a Lian Li hub. Whether a given motherboard chip accepts software fan control depends on LibreHardwareMonitor's support for it.
+- **Restart into BIOS** was only simulated (test mode), because a real run restarts the PC. The menu paths are written from each brand's current BIOS layout and can differ slightly between BIOS versions.
 - **Turning audio devices on/off** uses Windows' undocumented `IPolicyConfig` interface (the same one Sound settings and common tools use). It was exercised in test mode only, never on the real devices.
 - **OpenRGB** is verified against a fake SDK server built from the protocol (version 0), not a real OpenRGB install. Effects other than a static colour aren't supported.
 - **Gamma ramps:** Windows rejects extreme ramps (the app reports which monitor refused), and some games in exclusive fullscreen reset them.

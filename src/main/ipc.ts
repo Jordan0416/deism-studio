@@ -33,6 +33,7 @@ import {
   vSearchText,
   vAudioVolumeOnly,
   vProfileId,
+  vRestartTarget,
   type SECURITY_PAGES,
   vEndpoint,
   vHexColor,
@@ -58,6 +59,7 @@ import { FAN_PRESETS, type FanController } from './system/fans';
 import type { BrowserManager } from './browser';
 import type { GameManager } from './games/manager';
 import type { SystemService } from './system/service';
+import type { FirmwareService } from './system/firmware';
 import type { Updater } from './updater';
 import type { SecurityService } from './security/security';
 import type { Optimizer } from './optimize/optimizer';
@@ -83,8 +85,7 @@ export interface IpcHooks {
   access: AccessManager;
   audio: AudioService;
   fans: FanController;
-  /** False in test mode unless a fake LibreHardwareMonitor is in use. */
-  fanWrites: boolean;
+  firmware: FirmwareService;
   testMode: boolean;
   updater: Updater;
   system: SystemService;
@@ -198,7 +199,7 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
   handle(IPC.fansSet, async (a) => {
     const r = vFanSet(a);
     requireAllow();
-    if (hooks.fanWrites) await hooks.fans.set(r.id, r.percent);
+    await hooks.fans.set(r.id, r.percent); // saved, and re-applied after restarts
     return hooks.fans.snapshot();
   });
   handle(IPC.fansPreset, async (a) => {
@@ -206,9 +207,12 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
     requireAllow();
     const s = await hooks.fans.snapshot();
     if (!s.connected) throw new ValidationError(s.error ?? 'LibreHardwareMonitor is not connected.');
-    if (hooks.fanWrites) for (const f of s.fans) if (f.controlId) await hooks.fans.set(f.controlId, FAN_PRESETS[name]!);
+    for (const f of s.fans) if (f.controlId) await hooks.fans.set(f.controlId, FAN_PRESETS[name]!);
     return hooks.fans.snapshot();
   });
+  // ----- BIOS / firmware (read-only checks; restart is an explicit, confirmed action) -----
+  handle(IPC.firmwareState, (a) => hooks.firmware.snapshot(vBool(a, 'refresh')), true);
+  handle(IPC.firmwareRestart, (a) => hooks.firmware.restart(vRestartTarget(a)));
   // ----- security --------------------------------------------------------------
   const sec = hooks.security;
   const view = async (): Promise<SecurityView> => {
