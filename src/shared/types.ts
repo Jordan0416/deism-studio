@@ -545,7 +545,62 @@ export interface DeepFinding {
   fix: FixId | null;
 }
 
-export type FixId = 'firewall-on' | 'realtime-on' | 'rdp-off' | 'smb1-off' | 'uac-default' | 'smartscreen-on' | 'update-signatures' | 'proxy-off' | 'remove-threats';
+export type FixId = 'firewall-on' | 'realtime-on' | 'rdp-off' | 'smb1-off' | 'uac-default' | 'smartscreen-on' | 'update-signatures' | 'proxy-off' | 'remove-threats' | 'offline-scan';
+
+/** Threat hunt: a file or scheduled task that looks like malware hiding. */
+export interface HuntFinding {
+  id: string;
+  kind: 'file' | 'task';
+  name: string;
+  path: string;
+  /** Where it was found, e.g. "AppData (Roaming)" or "Scheduled task". */
+  where: string;
+  severity: 'high' | 'medium' | 'low';
+  reasons: string[];
+  signature: 'valid' | 'unsigned' | 'invalid' | 'unknown';
+  signer: string | null;
+  sizeBytes: number | null;
+  modified: string | null;
+  /** Scheduled tasks: the command it runs. */
+  command: string | null;
+}
+
+export interface HuntState {
+  running: boolean;
+  startedAt: string | null;
+  finishedAt: string | null;
+  phase: string;
+  filesChecked: number;
+  tasksChecked: number;
+  findings: HuntFinding[];
+  error: string | null;
+  dryRun: boolean;
+}
+
+export interface BigFile {
+  id: string;
+  name: string;
+  path: string;
+  folder: string;
+  sizeBytes: number;
+  modified: string;
+}
+
+export interface AppUpdate {
+  id: string;
+  name: string;
+  current: string;
+  available: string;
+  source: string;
+}
+
+export interface QuarantineItem {
+  id: string;
+  name: string;
+  originalPath: string;
+  quarantinedAt: string;
+  sizeBytes: number;
+}
 
 export interface DeepCheck {
   checkedAt: string;

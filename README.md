@@ -169,11 +169,23 @@ The first page is a personal home screen:
   - **Safety:** only fixed locations, with the renderer sending category ids and never paths. Every path is checked to be inside its folder. Links and junctions are never followed. Browser cleanup removes cache folders only; cookies, history, logins and passwords are never touched. Files in use are skipped. After cleaning, everything is measured again, so the "freed" number is real.
 - **Startup apps.** Lists Run-key and Startup-folder entries. Per-user entries can be switched off and on the same way Task Manager does it (the `StartupApproved` registry key, nothing is deleted). All-user entries open Task Manager. Needs "Allow changes to this PC".
 - **Storage.** Free space per drive.
+- **App updates.** **Check** lists installed apps that have a newer version, using Windows' own package manager (`winget upgrade`). **Update** or **Update all** (one at a time) runs `winget upgrade --id <id> --exact --silent`. Only ids from the last check are accepted. Some installers show their own Windows prompt. Needs winget ("App Installer" from the Microsoft Store).
+- **Big files.** The 40 largest files over 100 MB in Downloads, Desktop, Documents, Videos, Pictures and Music. Links are never followed, and `node_modules` and dot-folders (like `.git`) are skipped. **Show** opens the file's folder in Explorer. **Remove** moves the file to the Recycle Bin, so you can get it back. The renderer only sends ids from the list, never paths.
 
 ## Security
 
 - **Status tiles.** Antivirus (Microsoft Defender, or whichever antivirus is registered with Windows), firewall per network type, admin prompts (UAC level), SmartScreen, Tamper Protection, Secure Boot, newest Windows update, and the last quick/full scan. All are read as the normal user.
 - **Scans.** Quick, Full and Scan-a-folder run Microsoft Defender's own scanner (`MpCmdRun.exe`), with live elapsed time and Cancel. The folder is picked in a Windows dialog; the renderer never sends paths. There is also **Update virus definitions**.
+- **Offline scan.** Starts Microsoft Defender Offline (`Start-MpWDOScan`, through the Windows administrator prompt). The PC restarts and Defender scans it before Windows loads, so rootkits that hide while Windows runs can't hide. It takes about 15 minutes, and results show in Threat history. It asks first and needs "Allow changes to this PC".
+- **Threat hunt** (Deism Studio's own, read-only until you act). It looks for the places malware hides, including new malware Defender has no definition for yet:
+  - programs sitting directly in AppData, Temp, ProgramData or Public, where installed apps don't normally live;
+  - hidden or system-flagged programs in those folders;
+  - fake file types (`invoice.pdf.exe`, long runs of spaces before the real extension) and hidden right-to-left characters in names;
+  - scripts in the Startup folders;
+  - scheduled tasks that run encoded or downloaded PowerShell, run hidden windows, skip PowerShell's script safety setting, or start unsigned programs from user folders. Medium-level findings in Windows' own `\Microsoft\` task folder are left out, because Windows itself does that.
+
+  Signatures and file attributes come from Windows (`Get-AuthenticodeSignature`, `Get-Item -Force`). Programs with a valid publisher signature aren't flagged for their location. Each finding says why it was flagged and has **Scan with Defender** (a Defender scan of that one file), **Show** (Explorer), **Quarantine** (files) or **Open Task Scheduler** (tasks), and **It's fine**. It searches a few thousand files and takes a couple of seconds.
+- **Quarantine.** Moves the file into `%APPDATA%\Deism Studio\quarantine\<id>\` and renames it `file.quarantined`, so it can't run. The list shows **Put back**, which refuses if a new file has taken its place, and **Delete** (for good, after a confirm). Files in use are refused with a clear message.
 - **Deep check** (Deism Studio's own, read-only):
   - unsigned programs running from folders anyone can write to (Temp, Downloads, Desktop, Public), or from AppData;
   - startup entries that point to missing files, are unsigned, or launch hidden/encoded scripts;
@@ -286,6 +298,10 @@ Turning it on also turns on "Allow changes". The original values are saved first
 - **Intro ("Signal").** A hairline draws out and bends into an EQ curve with a playhead, resolves into the logo mark, and the wordmark wipes in. Skip with a click or any key, or turn it off (Settings → Appearance).
 - **Backgrounds.** Topographic contours, Dot matrix, Ridgelines (animated, 24 fps cap, paused when hidden), Grain or Still.
 - **Motion.** Follows Windows' "Show animations" setting, and Settings → Reduce motion freezes everything.
+
+## Sidebar
+
+Pages are grouped under small labels: **Home**; **Sound** (Equalizer, Presets, Audio); **PC** (Optimize, Security, System, Network); **Play** (Games, Watch, Browser); then **Settings**. The arrow next to a page opens a list of its sections. A group stays open only if you pin it, so the sidebar stays short.
 
 ## Window
 
@@ -473,6 +489,8 @@ If nothing changes audibly while the badge says *Connected*:
 | `DEISM_STUDIO_AI_PORT` | Test mode only: port for the AI bridge (default 47822 in test mode, 47821 normally). |
 | `DEISM_STUDIO_FORCE_TITLE` | Test mode only: show the "press any key" start screen (normally skipped in test mode). |
 | `DEISM_STUDIO_LHM_PORT` | Test mode only: reads and writes fans through a fake LibreHardwareMonitor server on this port. In test mode without this variable, fan speed changes are never sent. |
+| `DEISM_STUDIO_HUNT_ROOT` | Test mode only: the threat hunt searches this fixture folder (sub-folders `Temp`, `Roaming`, `Local`, `ProgramData`, `Public`, `Downloads`, `Startup`) and skips scheduled tasks. In test mode without it, the hunt searches nothing. |
+| `DEISM_STUDIO_FILES_ROOT` | Test mode only: Big files looks only in this folder, and Remove deletes the fixture file instead of using the real Recycle Bin. App updates are always simulated in test mode (winget is never run). |
 
 Automated tests always set both, so they never touch the real Equalizer APO config or your real profile.
 
@@ -483,7 +501,12 @@ What was run on the development PC (Windows 10 Pro 19045, Node 24.15, Electron 4
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | passes |
-| `npm test`: 274 Vitest tests in 20 files | all pass |
+| `npm test`: 286 Vitest tests in 21 files | all pass |
+| Threat hunt, read-only on the development PC | 1.5 s: 3,672 files and 85 scheduled tasks looked at, 2 findings, both medium: the "Spicetify Auto Apply" task (PowerShell with a hidden window and the script safety setting skipped) and `SpotifyWindowHelper.vbs` in the Startup folder. Both are Spotify add-ons the owner installed. Nothing was moved |
+| App updates, read-only on the development PC | `winget upgrade` output parsed: 23 apps with updates (names, ids, versions); nothing was updated |
+| Threat hunt e2e (fixture folder) | found the hidden `hid.exe` and `invoice.pdf.exe` (high), a Startup `.vbs` and an unsigned `svchost.exe` in Roaming (medium); a normal app folder wasn't flagged; Scan with Defender (simulated) started; Quarantine moved the file out and Put back restored it; It's fine removed a row |
+| Offline scan e2e | refused with a clear message while "Allow changes" was off; with it on, asked first, then simulated |
+| App updates / Big files e2e (test mode) | simulated winget list updated with Update all; two large fixture files listed largest first; Remove deleted the fixture file |
 | BIOS reading, read-only on the development PC (MSI MAG Z790 Tomahawk) | read in under 1 s: UEFI, Secure Boot on, TPM 2.0, virtualization on, Resizable BAR on (RTX 4080, BAR1 16 GB), BIOS H.I0 from March 2026; memory flagged at 4800 MT/s against a 6000 MT/s kit (XMP off) |
 | Settings persistence e2e | switches, accent, background and search engine changed in the UI were all still set after closing and reopening the app |
 | Fan / switch persistence (unit, fake LibreHardwareMonitor and dry-run backend) | saved speed written to disk and re-applied after a simulated LibreHardwareMonitor restart and after a new app run; nothing sent with "Allow changes" off; Auto forgets; switches reset by a "Windows update" re-applied on start; Restore originals stops it |
@@ -501,7 +524,7 @@ What was run on the development PC (Windows 10 Pro 19045, Node 24.15, Electron 4
 | Home / Optimize / Security e2e (test mode) | name shown in the welcome; widgets hidden and added; cleanup deleted the fixture junk while keeping a fresh temp file and the browser's Login Data; firewall switch and its Fix were simulated, and the real firewall state was identical before and after |
 | Fans against a fake LibreHardwareMonitor server (unit + e2e) | readings parsed (comma and dot locales, older trees without `Type`), fans paired with their controls, slider/preset/Auto sent the right requests, non-control IDs refused without a request |
 | Audio page e2e (test mode: real device list, simulated changes) | mute flips on screen within 250 ms of the click; mic filter; a turned-off device can be turned on (simulated) |
-| `npm run test:e2e`: 10 Playwright tests driving the real Electron app against a temp fixture and a local HTTP test server (no internet) | all pass (dev build) |
+| `npm run test:e2e`: 13 Playwright tests driving the real Electron app against a temp fixture and a local HTTP test server (no internet) | all pass (dev build) |
 | Game auto-switch e2e: a renamed copy of `node.exe` started as `DeismFakeGame.exe` | profile applied (EQ → Voice) within seconds; restored to Flat after the process exited |
 | System page in test mode | real read-only scan; toggling a switch was simulated and the real registry value was unchanged |
 | Native bindings, read-only | displays and max refresh, gamma ramp, mouse setting and NVIDIA vibrance all read correctly |
@@ -572,6 +595,8 @@ The main e2e tests cover:
 - **Not tried against real services:** the speed test (only the local fake server; Cloudflare's endpoints weren't called from tests). The AI bridge was used by a scripted MCP client, not by Claude Code itself. The Start-menu self-registration only runs in packaged builds and wasn't run here, to avoid changing the real Start menu.
 - **Protected video:** the built-in browser has no Widevine DRM, so services like Netflix won't play inside it.
 - **Security changes and scans not run live:** the protection switches, fixes, admin cleanup and Defender scans were run only in test mode (simulated). Their fixed scripts are unit-tested, and status reading was verified on the real PC. Real cleanup was verified only inside a temp fixture folder.
+- **Threat hunt is a second opinion, not an antivirus.** It flags *where* and *how* a file hides, not what the file does. Expect some false alarms (unsigned tools and mod launchers look like malware hiding), and it can miss malware that is signed or sits in a normal app folder. Use **Scan with Defender** or the Offline scan for a verdict. It was run on the real PC read-only; Quarantine, Put back and Delete were only run on fixture files.
+- **Offline scan and app updates not run live:** the offline scan restarts the PC, and updating apps changes them, so both ran simulated only. The winget list was read on the real PC.
 - **Windows update age** comes from `Get-HotFix`, which doesn't list every kind of update, so "overdue" can be a false alarm.
 - **Fan control** is verified against a fake LibreHardwareMonitor server built from its web API, not a real install: LibreHardwareMonitor isn't installed on the development PC, and its fans are on a Lian Li hub. Whether a given motherboard chip accepts software fan control depends on LibreHardwareMonitor's support for it.
 - **Restart into BIOS** was only simulated (test mode), because a real run restarts the PC. The menu paths are written from each brand's current BIOS layout and can differ slightly between BIOS versions.

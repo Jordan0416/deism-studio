@@ -269,6 +269,10 @@ Set-ItemProperty -LiteralPath $k -Name PromptOnSecureDesktop -Value ${op.on ? 1 
       case 'remove-threats':
         body = 'Remove-MpThreat';
         break;
+      case 'offline-scan':
+        // Microsoft Defender Offline: restarts the PC and scans before Windows (and any rootkit) loads.
+        body = 'Start-MpWDOScan';
+        break;
       case 'proxy-off':
         throw new Error('proxy-off runs without elevation');
     }

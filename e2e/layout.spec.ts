@@ -25,6 +25,11 @@ function audit(): string[] {
       const s = getComputedStyle(e);
       if (s.display === 'none' || s.visibility === 'hidden' || Number(s.opacity) === 0) return false;
       if ((e as HTMLElement).hidden) return false;
+      // Scrolled out of view inside a scrolling list (e.g. the startup list): not on screen.
+      if (e !== el && e !== page && s.overflowY !== 'visible' && e.scrollHeight > e.clientHeight + 1) {
+        const c = e.getBoundingClientRect();
+        if (r.bottom <= c.top + 1 || r.top >= c.bottom - 1) return false;
+      }
     }
     return true;
   };

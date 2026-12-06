@@ -118,6 +118,28 @@ const api = {
     set: (id: string, percent: number | null) => call(IPC.fansSet, { id, percent }),
     preset: (name: string) => call(IPC.fansPreset, name),
   },
+  hunt: {
+    state: () => call(IPC.huntState),
+    start: () => call(IPC.huntStart),
+    cancel: () => call(IPC.huntCancel),
+    dismiss: (id: string) => call(IPC.huntDismiss, id),
+    scan: (id: string) => call(IPC.huntScan, id),
+    reveal: (id: string) => call(IPC.huntReveal, id),
+    quarantine: (id: string) => call(IPC.huntQuarantine, id),
+    quarantined: () => call(IPC.quarantineList),
+    restore: (id: string) => call(IPC.quarantineRestore, id),
+    purge: (id: string) => call(IPC.quarantinePurge, id),
+    onChanged: (cb: (s: unknown) => void) => on(IPC.huntChanged, cb),
+  },
+  files: {
+    big: () => call(IPC.bigFiles),
+    reveal: (id: string) => call(IPC.bigFileReveal, id),
+    trash: (id: string) => call(IPC.bigFileTrash, id),
+  },
+  apps: {
+    updates: () => call(IPC.appUpdates),
+    upgrade: (id: string) => call(IPC.appUpgrade, id),
+  },
   firmware: {
     state: (refresh: boolean) => call(IPC.firmwareState, refresh),
     restart: (target: 'firmware' | 'advanced') => call(IPC.firmwareRestart, target),

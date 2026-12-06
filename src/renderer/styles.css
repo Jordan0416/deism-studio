@@ -541,6 +541,20 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 999px; }
 .rec.good .lvl { background: var(--ok); }
 .rec .body { flex: 1; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
 .rec .body span { color: var(--muted); font-size: 12.5px; }
+/* Threat hunt, quarantine, app updates, big files */
+.card-head:has(.push) { justify-content: flex-start; }
+.card-head .push { margin-left: auto; }
+.hunt-status { display: flex; align-items: center; gap: 10px; padding: 10px 14px; margin: 4px 0 10px; border-radius: 12px; border: 1px solid var(--line); background: rgba(0,0,0,.2); font-size: 13px; }
+.hunt-status[hidden] { display: none; }
+.spinner { flex: none; width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line-strong); border-top-color: var(--accent); animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.finding.hunt { align-items: flex-start; }
+.finding.hunt .sev { margin-top: 2px; }
+.finding .mono { font-family: var(--mono); font-size: 11.5px; overflow-wrap: anywhere; }
+.finding .reasons { margin: 4px 0 2px 1.1em; padding: 0; display: grid; gap: 2px; font-size: 12.5px; }
+.finding .row-actions { margin: 6px 0 0; }
+.big-size { flex: none; min-width: 64px; font: 600 13px var(--mono); }
+.app-row .body span, .big-row .body strong { overflow-wrap: anywhere; }
 /* BIOS card */
 .bios-card .card-head { flex-wrap: wrap; gap: 8px 10px; }
 .bios-card .card-head h2 { margin-right: 2px; }
@@ -706,6 +720,8 @@ body.maximized .shell { border-radius: 0; border: 0; }
 .onb-option:hover { border-color: rgb(var(--accent-rgb) / .35); }
 
 /* ============================== Nav dropdowns ============================== */
+.nav-label { margin: 12px 0 3px 14px; font-size: 10.5px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
+.nav-sep { height: 1px; background: var(--line); margin: 10px 8px 6px; }
 .nav-group { display: flex; flex-direction: column; }
 .nav-row { position: relative; display: flex; align-items: center; }
 .nav-row .nav-item { flex: 1; padding-right: 34px; }

@@ -23,6 +23,9 @@ import { OpenRgbClient } from './rgb/openrgb';
 import { DryRunBackend, RealBackend } from './system/backend';
 import { FanController } from './system/fans';
 import { DryRunFirmware, FirmwareService, RealFirmware } from './system/firmware';
+import { HuntService, defaultHuntRoots, powershellInspector } from './security/hunt';
+import { AppUpdates, DryRunUpdater, WingetUpdater, defaultBigFileRoots } from './optimize/extras';
+import * as fsp from 'node:fs/promises';
 
 const lhmPortEnv = Number(process.env.DEISM_STUDIO_LHM_PORT);
 const lhmPort = process.env.DEISM_STUDIO_APO_CONFIG_DIR && Number.isInteger(lhmPortEnv) && lhmPortEnv > 1024 && lhmPortEnv < 65536 ? lhmPortEnv : null;
@@ -375,6 +378,22 @@ if (isCleanup) {
       allow: () => store.get().settings.allowSystemChanges,
     });
     await fans.load();
+    // Threat hunt: test mode looks only inside a fixture folder (DEISM_STUDIO_HUNT_ROOT), never at the real PC, and skips scheduled tasks.
+    const fixtureDir = (v: string | undefined) => (testMode && v && path.isAbsolute(v) ? v : null);
+    const huntFixture = fixtureDir(process.env.DEISM_STUDIO_HUNT_ROOT);
+    const hunt = new HuntService({
+      roots: testMode && !huntFixture ? [] : defaultHuntRoots(process.env, huntFixture),
+      inspector: powershellInspector,
+      tasks: !testMode,
+      quarantineDir: path.join(dataDir, 'quarantine'),
+      dryRun: testMode,
+      skip: [process.execPath],
+      onChange: (s) => send(IPC.huntChanged, s),
+    });
+    // Big files: test mode only inside DEISM_STUDIO_FILES_ROOT. App updates: simulated in test mode.
+    const filesFixture = fixtureDir(process.env.DEISM_STUDIO_FILES_ROOT);
+    const bigFileRoots = testMode && !filesFixture ? [] : defaultBigFileRoots(process.env, filesFixture);
+    const apps = new AppUpdates(testMode ? new DryRunUpdater() : new WingetUpdater());
     // BIOS / firmware: read-only checks; "Restart into BIOS" is simulated in test mode.
     const firmware = new FirmwareService(testMode ? new DryRunFirmware() : new RealFirmware(), path.join(dataDir, 'firmware-last.json'));
 
@@ -402,6 +421,10 @@ if (isCleanup) {
       audio,
       fans,
       firmware,
+      hunt,
+      bigFileRoots,
+      apps,
+      trash: (p) => (testMode ? fsp.rm(p, { force: true }) : shell.trashItem(p)),
       // DEISM_STUDIO_FORCE_TITLE lets one e2e test see the "press any key" screen.
       testMode: testMode && !process.env.DEISM_STUDIO_FORCE_TITLE,
       updater,
@@ -435,6 +458,8 @@ if (isCleanup) {
           await shell.openExternal(svc.url);
         } else if (t === 'taskmgr') {
           spawn('taskmgr.exe', ['/0', '/startup'], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
+        } else if (t === 'taskschd') {
+          spawn('mmc.exe', ['taskschd.msc'], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
         } else if (t === 'lhm-site') {
           await shell.openExternal('https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases');
         } else if (t === 'equalizerapo-site') {

@@ -74,6 +74,22 @@ export const IPC = {
   fansState: 'ds:fans-state',
   fansSet: 'ds:fans-set',
   fansPreset: 'ds:fans-preset',
+  huntState: 'ds:hunt-state',
+  huntStart: 'ds:hunt-start',
+  huntCancel: 'ds:hunt-cancel',
+  huntDismiss: 'ds:hunt-dismiss',
+  huntScan: 'ds:hunt-scan',
+  huntReveal: 'ds:hunt-reveal',
+  huntQuarantine: 'ds:hunt-quarantine',
+  quarantineList: 'ds:quarantine-list',
+  quarantineRestore: 'ds:quarantine-restore',
+  quarantinePurge: 'ds:quarantine-purge',
+  bigFiles: 'ds:big-files',
+  bigFileReveal: 'ds:big-file-reveal',
+  bigFileTrash: 'ds:big-file-trash',
+  appUpdates: 'ds:app-updates',
+  appUpgrade: 'ds:app-upgrade',
+  huntChanged: 'ds:hunt-changed',
   firmwareState: 'ds:firmware-state',
   firmwareRestart: 'ds:firmware-restart',
   securityState: 'ds:security-state',
@@ -258,7 +274,7 @@ export function vHexColor(v: unknown): string {
 }
 
 /** Windows Settings pages / web pages the renderer may ask main to open, plus detected vendor apps ("vendor:<id>"). */
-export const OPEN_TARGETS = ['ms-settings:display-advanced', 'ms-settings:display-advancedgraphics', 'ms-settings:gaming-gamemode', 'ms-settings:sound', 'openrgb-site', 'equalizerapo-site', 'lhm-site', 'taskmgr'] as const;
+export const OPEN_TARGETS = ['ms-settings:display-advanced', 'ms-settings:display-advancedgraphics', 'ms-settings:gaming-gamemode', 'ms-settings:sound', 'openrgb-site', 'equalizerapo-site', 'lhm-site', 'taskmgr', 'taskschd'] as const;
 export type OpenTarget = (typeof OPEN_TARGETS)[number] | `vendor:${string}` | `mixer:${string}` | `watch:${string}`;
 
 export function vOpenTarget(v: unknown): OpenTarget {
@@ -404,7 +420,13 @@ export function vFolder(v: unknown): FolderKind {
 }
 
 export const PROTECTIONS: readonly ProtectionId[] = ['realtime', 'firewall', 'smartscreen', 'uac'];
-export const FIXES: readonly FixId[] = ['firewall-on', 'realtime-on', 'rdp-off', 'smb1-off', 'uac-default', 'smartscreen-on', 'update-signatures', 'proxy-off', 'remove-threats'];
+export const FIXES: readonly FixId[] = ['firewall-on', 'realtime-on', 'rdp-off', 'smb1-off', 'uac-default', 'smartscreen-on', 'update-signatures', 'proxy-off', 'remove-threats', 'offline-scan'];
+
+/** Ids the main process hands out for hunt findings and quarantine items. */
+export function vHexId(v: unknown): string {
+  if (typeof v !== 'string' || !/^[0-9a-f]{16}$/.test(v)) throw new ValidationError('Unknown item');
+  return v;
+}
 
 export function vProtectionSet(v: unknown): { id: ProtectionId; on: boolean } {
   const o = obj(v, 'request');

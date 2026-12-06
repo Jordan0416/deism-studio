@@ -87,6 +87,7 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13h7V4H4zm9 7h7V11h-7zM4 20h7v-5H4zm9-11h7V4h-7z" /></svg>
             <span>Home</span>
           </button>
+          <p class="nav-label">Sound</p>
           <button class="nav-item" data-nav="equalizer" type="button">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v6M6 14v6M12 4v2M12 10v10M18 4v10M18 18v2M3.5 12h5M9.5 8h5M15.5 16h5" /></svg>
             <span>Equalizer</span>
@@ -99,10 +100,7 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14v-2a8 8 0 0 1 16 0v2M4 14a2 2 0 0 1 2-2h1v7H6a2 2 0 0 1-2-2zm16 0a2 2 0 0 0-2-2h-1v7h1a2 2 0 0 0 2-2z" /></svg>
             <span>Audio</span>
           </button>
-          <button class="nav-item" data-nav="games" type="button">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8h10a5 5 0 0 1 4.8 6.4l-.6 2A3 3 0 0 1 16 17.6L14.6 16H9.4L8 17.6a3 3 0 0 1-5.2-1.2l-.6-2A5 5 0 0 1 7 8zM7.5 11v3M6 12.5h3M15.5 12h.01M17.5 13.5h.01" /></svg>
-            <span>Games</span>
-          </button>
+          <p class="nav-label">PC</p>
           <button class="nav-item" data-nav="optimize" type="button">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12z" /></svg>
             <span>Optimize</span>
@@ -111,13 +109,18 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5.5c0 4.6 3 8 7 9.5 4-1.5 7-4.9 7-9.5V6z" /><path d="m9 12 2.2 2.2L15.5 10" /></svg>
             <span>Security</span>
           </button>
+          <button class="nav-item" data-nav="system" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" /><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4" /></svg>
+            <span>System</span>
+          </button>
           <button class="nav-item" data-nav="network" type="button">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M2 9a14.5 14.5 0 0 1 20 0" /><circle cx="12" cy="19.2" r="1.2" /></svg>
             <span>Network</span>
           </button>
-          <button class="nav-item" data-nav="system" type="button">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" /><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4" /></svg>
-            <span>System</span>
+          <p class="nav-label">Play</p>
+          <button class="nav-item" data-nav="games" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8h10a5 5 0 0 1 4.8 6.4l-.6 2A3 3 0 0 1 16 17.6L14.6 16H9.4L8 17.6a3 3 0 0 1-5.2-1.2l-.6-2A5 5 0 0 1 7 8zM7.5 11v3M6 12.5h3M15.5 12h.01M17.5 13.5h.01" /></svg>
+            <span>Games</span>
           </button>
           <button class="nav-item" data-nav="watch" type="button">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="12" rx="2" /><path d="M8 21h8M12 17v4M10.5 9v4l3.5-2z" /></svg>
@@ -127,6 +130,7 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c2.5 2.6 3.6 5.4 3.6 8.5s-1.1 5.9-3.6 8.5c-2.5-2.6-3.6-5.4-3.6-8.5S9.5 6.1 12 3.5z" /></svg>
             <span>Browser</span>
           </button>
+          <div class="nav-sep" aria-hidden="true"></div>
           <button class="nav-item" data-nav="settings" type="button">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm7.4-3a7.4 7.4 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-2-1.2L14.5 3h-5l-.4 2.6a7.6 7.6 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6a7.4 7.4 0 0 0 0 2.4l-2 1.6 2 3.4 2.4-1c.6.5 1.3.9 2 1.2l.4 2.6h5l.4-2.6c.7-.3 1.4-.7 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2z" /></svg>
             <span>Settings</span>
@@ -342,6 +346,18 @@
               <div class="drive-list" id="opt-drives"></div>
             </article>
           </div>
+          <div class="grid-2">
+            <article class="card" aria-labelledby="opt-apps">
+              <div class="card-head"><h2 id="opt-apps">App updates</h2><span class="badge" id="apps-badge">Not checked</span><button type="button" class="btn small push" id="apps-check">Check</button></div>
+              <p class="muted small">Apps with a newer version, from Windows' own package manager (winget). Some installers show their own Windows prompt.</p>
+              <ul class="finding-list" id="apps-list"></ul>
+            </article>
+            <article class="card" aria-labelledby="opt-big">
+              <div class="card-head"><h2 id="opt-big">Big files</h2><span class="badge" id="big-badge">Not checked</span><button type="button" class="btn small push" id="big-check">Find</button></div>
+              <p class="muted small">The largest files in Downloads, Desktop, Documents, Videos, Pictures and Music. Removing one moves it to the Recycle Bin, so you can get it back.</p>
+              <ul class="finding-list" id="big-list"></ul>
+            </article>
+          </div>
         </section>
 
         <!-- Security -->
@@ -372,9 +388,25 @@
               <button type="button" class="scan-opt" id="sec-full"><strong>Full scan</strong><span>Every file on every drive. Can take an hour or more.</span></button>
               <button type="button" class="scan-opt" id="sec-custom"><strong>Scan a folder</strong><span>Pick a folder, e.g. Downloads.</span></button>
               <button type="button" class="scan-opt" id="sec-deep"><strong>Deep check</strong><span>Running programs, startup entries, hosts file, proxy and settings.</span></button>
+              <button type="button" class="scan-opt" id="sec-offline"><strong>Offline scan</strong><span>Restarts the PC and scans before Windows loads, to catch rootkits that hide.</span></button>
             </div>
             <div class="scan-status" id="sec-scan-status" hidden></div>
             <div class="actions"><button type="button" class="btn small" id="sec-update">Update virus definitions</button><button type="button" class="btn small" id="sec-open-defender">Open Windows Security</button></div>
+          </article>
+          <article class="card" aria-labelledby="sec-hunt">
+            <div class="card-head">
+              <h2 id="sec-hunt">Threat hunt</h2>
+              <span class="badge" id="hunt-badge">Not run</span>
+              <button type="button" class="btn small primary push" id="hunt-go">Hunt for hidden threats</button>
+            </div>
+            <p class="muted small">Looks where malware hides and new malware slips past virus definitions: hidden programs, fake file types like <em>invoice.pdf.exe</em>, unsigned programs dropped into AppData, Temp or ProgramData, scripts in Startup, and scheduled tasks that run hidden or downloaded commands. Nothing is changed by looking.</p>
+            <div class="hunt-status" id="hunt-status" hidden></div>
+            <ul class="finding-list" id="hunt-list"></ul>
+          </article>
+          <article class="card" aria-labelledby="sec-quarantine" id="quarantine-card" hidden>
+            <div class="card-head"><h2 id="sec-quarantine">Quarantine</h2><span class="badge" id="quarantine-badge"></span></div>
+            <p class="muted small">Files moved here can't run. Put one back if it turns out to be something you need, or delete it for good.</p>
+            <ul class="finding-list" id="quarantine-list"></ul>
           </article>
           <article class="card" aria-labelledby="sec-findings">
             <div class="card-head"><h2 id="sec-findings">Findings</h2><span class="badge" id="sec-findings-badge">Not checked</span></div>

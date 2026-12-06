@@ -54,6 +54,11 @@ import {
   type UpdateStatus,
   type FanSnapshot,
   type FirmwareSnapshot,
+  type HuntState,
+  type HuntFinding,
+  type QuarantineItem,
+  type BigFile,
+  type AppUpdate,
   type SecurityView,
   type SecuritySnapshot,
   type OptimizeSnapshot,
@@ -153,6 +158,21 @@ interface Api {
   };
   fans: { state(): R<FanSnapshot>; set(id: string, percent: number | null): R<FanSnapshot>; preset(name: string): R<FanSnapshot> };
   firmware: { state(refresh: boolean): R<FirmwareSnapshot>; restart(target: 'firmware' | 'advanced'): R<'restarting' | 'cancelled'> };
+  hunt: {
+    state(): R<HuntState>;
+    start(): R<HuntState>;
+    cancel(): R<HuntState>;
+    dismiss(id: string): R<HuntState>;
+    scan(id: string): R<ScanState>;
+    reveal(id: string): R<boolean>;
+    quarantine(id: string): R<{ hunt: HuntState; quarantine: QuarantineItem[] }>;
+    quarantined(): R<QuarantineItem[]>;
+    restore(id: string): R<QuarantineItem[]>;
+    purge(id: string): R<QuarantineItem[]>;
+    onChanged(cb: (s: HuntState) => void): () => void;
+  };
+  files: { big(): R<{ files: BigFile[]; scanned: number }>; reveal(id: string): R<boolean>; trash(id: string): R<{ files: BigFile[]; scanned: number }> };
+  apps: { updates(): R<{ dryRun: boolean; apps: AppUpdate[] }>; upgrade(id: string): R<{ dryRun: boolean; apps: AppUpdate[] }> };
   games: {
     state(): R<GamesSnapshot>;
     detect(): R<DetectedGame[]>;
@@ -383,7 +403,8 @@ function navigate(to: string): void {
   }
   if (to === 'optimize') void loadOptimizePage();
   if (to === 'security') void loadSecurityPage();
-  document.querySelectorAll('.nav-group').forEach((g) => g.classList.toggle('open', (g as HTMLElement).dataset.group === to || g.classList.contains('pinned')));
+  // Sections stay folded unless you open them with the arrow: a short, calm sidebar.
+  document.querySelectorAll('.nav-group').forEach((g) => g.classList.toggle('open', g.classList.contains('pinned')));
   $('content').scrollTop = 0;
   reportBrowserBounds();
 }
@@ -392,8 +413,8 @@ let drawTimer: number | undefined;
 /** Sidebar dropdowns: sections inside each page. */
 const NAV_SECTIONS: Record<string, [string, string][]> = {
   dashboard: [['Widgets', 'home-widgets'], ['Current sound', 'h-sound'], ['Equalizer APO', 'h-conn'], ['Processing check', 'h-check']],
-  optimize: [['PC health', 'opt-overview'], ['Junk files', 'opt-clean'], ['Startup apps', 'opt-startup'], ['Storage', 'opt-storage']],
-  security: [['Status', 'sec-title'], ['Scans', 'sec-scans'], ['Findings', 'sec-findings'], ['Threat history', 'sec-threats'], ['Protection settings', 'sec-protection']],
+  optimize: [['PC health', 'opt-overview'], ['Junk files', 'opt-clean'], ['Startup apps', 'opt-startup'], ['Storage', 'opt-storage'], ['App updates', 'opt-apps'], ['Big files', 'opt-big']],
+  security: [['Status', 'sec-title'], ['Scans', 'sec-scans'], ['Threat hunt', 'sec-hunt'], ['Findings', 'sec-findings'], ['Threat history', 'sec-threats'], ['Protection settings', 'sec-protection']],
   audio: [['Music', 'aud-music-h'], ['Devices', 'aud-devices'], ['Mixer', 'aud-mixer'], ['Off & unplugged', 'aud-other'], ['Mixer apps', 'aud-apps']],
   games: [['Profiles', 'games-list'], ['Find my games', 'games-detect']],
   system: [['Gaming Boost', 'sys-boost'], ['Overview', 'sys-overview'], ['BIOS', 'sys-bios'], ['Performance', 'sys-performance'], ['Display', 'sys-display'], ['Lighting', 'sys-lighting'], ['Fans', 'sys-fans'], ['Fan & RGB apps', 'sys-apps']],
@@ -4278,6 +4299,7 @@ async function loadSecurityPage(force = false): Promise<void> {
   await refreshSecurity(force);
   renderSecurity();
   if (secView?.scan.running) watchScan();
+  void loadHunt();
   if (!deepRes) {
     if (await fetchDeep(false, true)) renderSecurity();
   }
@@ -4527,6 +4549,268 @@ function wireSecurity(): void {
   for (const k of ['keepSecurityChoices', 'skipSecurityConfirm'] as const) {
     $<HTMLInputElement>(`set-${k}`).addEventListener('change', (e) => void act(api.updateSettings({ [k]: (e.target as HTMLInputElement).checked })));
   }
+}
+
+// ----------------------------------------------------------- threat hunt ---
+
+let huntSt: HuntState | null = null;
+let quarantine: QuarantineItem[] = [];
+
+async function loadHunt(): Promise<void> {
+  const [h, q] = await Promise.all([api.hunt.state(), api.hunt.quarantined()]);
+  if (h.ok) huntSt = h.data;
+  if (q.ok) quarantine = q.data;
+  renderHunt();
+}
+
+function huntRow(f: HuntFinding): HTMLElement {
+  const meta = [f.where, f.signer ? `signed by ${f.signer}` : null, f.sizeBytes !== null ? fmtBytes(f.sizeBytes) : null, f.modified ? `changed ${fmtTime(f.modified)}` : null].filter(Boolean).join(' · ');
+  const scan = button('Scan with Defender', 'small', async () => {
+    const r = await run(api.hunt.scan(f.id), 'Microsoft Defender is scanning it');
+    if (r) {
+      if (secView) secView = { ...secView, scan: r };
+      renderScan(r);
+      watchScan();
+    }
+  });
+  const acts: HTMLElement[] = [scan, button('Show', 'small', () => void run(api.hunt.reveal(f.id)))];
+  if (f.kind === 'file') {
+    acts.push(button('Quarantine', 'small danger', async () => {
+      const ok = await openDialog(`Quarantine ${f.name}?`, [
+        el('p', { text: `It moves out of ${f.where} into Deism Studio's quarantine folder and is renamed so it can't run. You can put it back from the Quarantine list.` }),
+        el('p', { class: 'muted small', text: 'If it belongs to an app you use, that app may stop working until you put it back.' }),
+      ], [{ label: 'Quarantine', kind: 'danger', value: 'ok', id: 'dialog-ok' }, { label: 'Cancel', value: 'cancel' }]);
+      if (ok !== 'ok') return;
+      const r = await run(api.hunt.quarantine(f.id), `${f.name} quarantined`);
+      if (r) {
+        huntSt = r.hunt;
+        quarantine = r.quarantine;
+        renderHunt();
+      }
+    }));
+  } else {
+    acts.push(button('Open Task Scheduler', 'small', () => void run(api.system.open('taskschd'))));
+  }
+  acts.push(button("It's fine", 'small ghost', async () => {
+    const r = await run(api.hunt.dismiss(f.id));
+    if (r) {
+      huntSt = r;
+      renderHunt();
+    }
+  }));
+  return el(
+    'li',
+    { class: `finding hunt ${f.severity}`, 'data-hunt': f.id },
+    el('span', { class: 'sev', text: f.severity }),
+    el(
+      'div',
+      { class: 'body' },
+      el('strong', { text: f.name }),
+      el('span', { class: 'muted small mono', text: f.kind === 'task' ? (f.command ?? f.path) : f.path }),
+      el('ul', { class: 'reasons' }, ...f.reasons.map((r) => el('li', { text: r }))),
+      el('span', { class: 'muted small', text: meta }),
+      el('div', { class: 'row-actions' }, ...acts),
+    ),
+  );
+}
+
+function renderHunt(): void {
+  const s = huntSt;
+  const badge = $('hunt-badge');
+  const status = $('hunt-status');
+  const go = $<HTMLButtonElement>('hunt-go');
+  const list = $('hunt-list');
+  if (!s) return;
+  go.textContent = s.running ? 'Stop' : s.finishedAt ? 'Hunt again' : 'Hunt for hidden threats';
+  go.classList.toggle('primary', !s.running);
+  if (s.running) {
+    badge.className = 'badge accent';
+    badge.textContent = 'Hunting…';
+    status.hidden = false;
+    status.replaceChildren(el('span', { class: 'spinner', 'aria-hidden': 'true' }), el('span', { text: `${s.phase}${s.filesChecked ? ` · ${s.filesChecked.toLocaleString()} files looked at` : ''}` }));
+  } else if (s.finishedAt) {
+    const high = s.findings.filter((f) => f.severity === 'high').length;
+    badge.className = `badge ${high ? 'bad' : s.findings.length ? 'warn' : 'ok'}`;
+    badge.textContent = s.error ? 'Failed' : s.findings.length ? `${s.findings.length} to review` : 'Nothing found';
+    status.hidden = false;
+    status.replaceChildren(
+      el('span', {
+        text: s.error
+          ? `The hunt stopped: ${s.error}`
+          : `Looked at ${s.filesChecked.toLocaleString()} files${s.tasksChecked ? ` and ${s.tasksChecked} scheduled tasks` : ''}. ${s.findings.length ? 'Review each item: scan it with Microsoft Defender, quarantine it, or mark it as fine.' : 'No hidden or disguised programs found.'}${s.dryRun ? ' (Test mode: only a test folder was searched.)' : ''}`,
+      }),
+    );
+  } else {
+    badge.className = 'badge';
+    badge.textContent = 'Not run';
+    status.hidden = true;
+  }
+  list.replaceChildren(...s.findings.map(huntRow));
+  // Quarantine
+  $('quarantine-card').hidden = quarantine.length === 0;
+  $('quarantine-badge').textContent = `${quarantine.length} file${quarantine.length === 1 ? '' : 's'}`;
+  $('quarantine-list').replaceChildren(
+    ...quarantine.map((q) =>
+      el(
+        'li',
+        { class: 'finding', 'data-quarantine': q.id },
+        el('span', { class: 'sev', text: 'held' }),
+        el('div', { class: 'body' }, el('strong', { text: q.name }), el('span', { class: 'muted small mono', text: q.originalPath }), el('span', { class: 'muted small', text: `${fmtBytes(q.sizeBytes)} · quarantined ${fmtTime(q.quarantinedAt)}` })),
+        el(
+          'div',
+          { class: 'row-actions' },
+          button('Put back', 'small', async () => {
+            const r = await run(api.hunt.restore(q.id), `${q.name} put back`);
+            if (r) {
+              quarantine = r;
+              renderHunt();
+            }
+          }),
+          button('Delete', 'small danger', async () => {
+            const ok = await openDialog(`Delete ${q.name} for good?`, [el('p', { text: 'This can\'t be undone.' })], [{ label: 'Delete', kind: 'danger', value: 'ok', id: 'dialog-ok' }, { label: 'Cancel', value: 'cancel' }]);
+            if (ok !== 'ok') return;
+            const r = await run(api.hunt.purge(q.id), 'Deleted');
+            if (r) {
+              quarantine = r;
+              renderHunt();
+            }
+          }),
+        ),
+      ),
+    ),
+  );
+}
+
+async function offlineScan(): Promise<void> {
+  if (snap?.settings.allowSystemChanges !== true) {
+    toast('Turn on "Allow changes to this PC" on the System page to run an offline scan.', 'error');
+    return;
+  }
+  const ok = await openDialog('Run a Microsoft Defender Offline scan?', [
+    el('p', { text: 'Your PC restarts and Microsoft Defender scans it before Windows starts, so malware that hides while Windows runs (rootkits) can\'t hide. It takes about 15 minutes, then Windows starts again by itself.' }),
+    el('p', { text: 'Save anything you have open first. Windows asks for permission, and the restart follows within a minute.' }),
+    el('p', { class: 'muted small', text: 'Results appear in Threat history on this page (and in Windows Security → Protection history).' }),
+  ], [{ label: 'Restart and scan', kind: 'primary', value: 'ok', id: 'dialog-ok' }, { label: 'Cancel', value: 'cancel' }]);
+  if (ok !== 'ok') return;
+  const r = await run(api.security.fix('offline-scan'));
+  if (r) toast(r.status.dryRun ? 'Test mode: the offline scan was simulated' : 'Offline scan scheduled: your PC will restart shortly', 'success');
+}
+
+function wireHunt(): void {
+  $('hunt-go').addEventListener('click', async () => {
+    const r = await run(huntSt?.running ? api.hunt.cancel() : api.hunt.start());
+    if (r) {
+      huntSt = r;
+      renderHunt();
+    }
+  });
+  api.hunt.onChanged((s) => {
+    const wasRunning = huntSt?.running;
+    huntSt = s;
+    if (page === 'security') renderHunt();
+    if (wasRunning && !s.running && !s.error) {
+      const high = s.findings.filter((f) => f.severity === 'high').length;
+      toast(s.findings.length ? `Threat hunt: ${s.findings.length} item${s.findings.length === 1 ? '' : 's'} to review${high ? ` (${high} high)` : ''}` : 'Threat hunt: nothing hidden found', s.findings.length ? 'warning' : 'success');
+    }
+  });
+  $('sec-offline').addEventListener('click', () => void offlineScan());
+}
+
+// ------------------------------------------------- app updates + big files ---
+
+let appList: AppUpdate[] | null = null;
+let appsDry = false;
+const upgrading = new Set<string>();
+
+async function checkApps(): Promise<void> {
+  const b = $<HTMLButtonElement>('apps-check');
+  b.disabled = true;
+  $('apps-badge').textContent = 'Checking…';
+  const r = await run(api.apps.updates());
+  b.disabled = false;
+  if (r) {
+    appList = r.apps;
+    appsDry = r.dryRun;
+  }
+  renderApps();
+}
+
+async function upgradeApp(a: AppUpdate): Promise<boolean> {
+  upgrading.add(a.id);
+  renderApps();
+  const r = await run(api.apps.upgrade(a.id), appsDry ? `Test mode: ${a.name} update simulated` : `${a.name} updated to ${a.available}`);
+  upgrading.delete(a.id);
+  if (r) appList = r.apps;
+  renderApps();
+  return Boolean(r);
+}
+
+function renderApps(): void {
+  const badge = $('apps-badge');
+  const list = $('apps-list');
+  if (!appList) return;
+  badge.className = `badge ${appList.length ? 'warn' : 'ok'}`;
+  badge.textContent = appList.length ? `${appList.length} update${appList.length === 1 ? '' : 's'}` : 'All up to date';
+  const rows: HTMLElement[] = appList.map((a) => {
+    const busy = upgrading.has(a.id);
+    const btn = button(busy ? 'Updating…' : 'Update', 'small', () => void upgradeApp(a));
+    btn.disabled = upgrading.size > 0;
+    return el('li', { class: 'finding app-row', 'data-app': a.id }, el('div', { class: 'body' }, el('strong', { text: a.name }), el('span', { class: 'muted small', text: `${a.current} → ${a.available}` })), btn);
+  });
+  if (appList.length > 1) {
+    const all = button(upgrading.size ? 'Updating…' : 'Update all', 'small primary', async () => {
+      for (const a of [...(appList ?? [])]) if (!(await upgradeApp(a))) break;
+    });
+    all.disabled = upgrading.size > 0;
+    rows.unshift(el('li', { class: 'foot' }, all));
+  }
+  list.replaceChildren(...rows);
+}
+
+let bigList: BigFile[] | null = null;
+
+async function findBig(): Promise<void> {
+  const b = $<HTMLButtonElement>('big-check');
+  b.disabled = true;
+  $('big-badge').textContent = 'Looking…';
+  const r = await run(api.files.big());
+  b.disabled = false;
+  if (r) bigList = r.files;
+  renderBig();
+}
+
+function renderBig(): void {
+  if (!bigList) return;
+  const total = bigList.reduce((n, f) => n + f.sizeBytes, 0);
+  $('big-badge').className = 'badge';
+  $('big-badge').textContent = bigList.length ? `${fmtBytes(total)} in ${bigList.length}` : 'None over 100 MB';
+  $('big-list').replaceChildren(
+    ...bigList.map((f) =>
+      el(
+        'li',
+        { class: 'finding big-row', 'data-big': f.id },
+        el('b', { class: 'big-size', text: fmtBytes(f.sizeBytes) }),
+        el('div', { class: 'body' }, el('strong', { text: f.name }), el('span', { class: 'muted small', text: `${f.folder} · ${fmtTime(f.modified)}` })),
+        el(
+          'div',
+          { class: 'row-actions' },
+          button('Show', 'small', () => void run(api.files.reveal(f.id))),
+          button('Remove', 'small', async () => {
+            const r = await run(api.files.trash(f.id), `${f.name} moved to the Recycle Bin`);
+            if (r) {
+              bigList = r.files;
+              renderBig();
+            }
+          }),
+        ),
+      ),
+    ),
+  );
+}
+
+function wireExtras(): void {
+  $('apps-check').addEventListener('click', () => void checkApps());
+  $('big-check').addEventListener('click', () => void findBig());
 }
 
 // ------------------------------------------------------------ speed test ---
@@ -4857,6 +5141,8 @@ async function boot(): Promise<void> {
   wireAudio();
   wireFans();
   wireBios();
+  wireHunt();
+  wireExtras();
   wireHome();
   wireOptimize();
   wireSecurity();

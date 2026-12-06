@@ -34,6 +34,7 @@ import {
   vAudioVolumeOnly,
   vProfileId,
   vRestartTarget,
+  vHexId,
   type SECURITY_PAGES,
   vEndpoint,
   vHexColor,
@@ -60,6 +61,8 @@ import type { BrowserManager } from './browser';
 import type { GameManager } from './games/manager';
 import type { SystemService } from './system/service';
 import type { FirmwareService } from './system/firmware';
+import type { HuntService } from './security/hunt';
+import { type AppUpdates, type BigFile, type BigFileRoot, findBigFiles } from './optimize/extras';
 import type { Updater } from './updater';
 import type { SecurityService } from './security/security';
 import type { Optimizer } from './optimize/optimizer';
@@ -86,6 +89,11 @@ export interface IpcHooks {
   audio: AudioService;
   fans: FanController;
   firmware: FirmwareService;
+  hunt: HuntService;
+  bigFileRoots: BigFileRoot[];
+  apps: AppUpdates;
+  /** Move a file to the Recycle Bin (test mode: delete the fixture file instead). */
+  trash: (p: string) => Promise<void>;
   testMode: boolean;
   updater: Updater;
   system: SystemService;
@@ -192,23 +200,72 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
     return { system: await sys.snapshot(), state: await ctrl.getState() };
   });
   // ----- fans (via LibreHardwareMonitor) ----------------------------------------
-  const requireAllow = () => {
-    if (!ctrl.settings.allowSystemChanges) throw new ValidationError('Turn on "Allow changes to this PC" on the System page to adjust fans.');
+  const requireAllow = (what = 'make this change') => {
+    if (!ctrl.settings.allowSystemChanges) throw new ValidationError(`Turn on "Allow changes to this PC" on the System page to ${what}.`);
   };
   handle(IPC.fansState, (a) => (vNone(a), hooks.fans.snapshot()), true);
   handle(IPC.fansSet, async (a) => {
     const r = vFanSet(a);
-    requireAllow();
+    requireAllow('adjust fans');
     await hooks.fans.set(r.id, r.percent); // saved, and re-applied after restarts
     return hooks.fans.snapshot();
   });
   handle(IPC.fansPreset, async (a) => {
     const name = vFanPreset(a);
-    requireAllow();
+    requireAllow('adjust fans');
     const s = await hooks.fans.snapshot();
     if (!s.connected) throw new ValidationError(s.error ?? 'LibreHardwareMonitor is not connected.');
     for (const f of s.fans) if (f.controlId) await hooks.fans.set(f.controlId, FAN_PRESETS[name]!);
     return hooks.fans.snapshot();
+  });
+  // ----- threat hunt + quarantine (paths only ever come from the hunt's own results) -----
+  const hunt = hooks.hunt;
+  const huntFile = (a: unknown) => {
+    const f = hunt.finding(vHexId(a));
+    if (!f) throw new ValidationError('That item is no longer in the list. Run the hunt again.');
+    return f;
+  };
+  handle(IPC.huntState, (a) => (vNone(a), hunt.state()), true);
+  handle(IPC.huntStart, (a) => {
+    vNone(a);
+    void hunt.start();
+    return hunt.state();
+  });
+  handle(IPC.huntCancel, (a) => (vNone(a), hunt.cancel()));
+  handle(IPC.huntDismiss, (a) => hunt.dismiss(vHexId(a)));
+  handle(IPC.huntScan, (a) => hooks.security.startScan('custom', huntFile(a).path));
+  handle(IPC.huntReveal, (a) => (shell.showItemInFolder(huntFile(a).path), true), true);
+  handle(IPC.huntQuarantine, async (a) => {
+    await hunt.quarantine(vHexId(a));
+    return { hunt: hunt.state(), quarantine: await hunt.quarantined() };
+  });
+  handle(IPC.quarantineList, (a) => (vNone(a), hunt.quarantined()), true);
+  handle(IPC.quarantineRestore, (a) => hunt.restore(vHexId(a)));
+  handle(IPC.quarantinePurge, (a) => hunt.purge(vHexId(a)));
+  // ----- big files (Recycle Bin, so it can be undone) and app updates (winget) -----
+  let bigFiles: BigFile[] = [];
+  const bigFile = (a: unknown) => {
+    const f = bigFiles.find((x) => x.id === vHexId(a));
+    if (!f) throw new ValidationError('That file is no longer in the list. Look again.');
+    return f;
+  };
+  handle(IPC.bigFiles, async (a) => {
+    vNone(a);
+    const r = await findBigFiles(hooks.bigFileRoots);
+    bigFiles = r.files;
+    return r;
+  }, true);
+  handle(IPC.bigFileReveal, (a) => (shell.showItemInFolder(bigFile(a).path), true), true);
+  handle(IPC.bigFileTrash, async (a) => {
+    const f = bigFile(a);
+    await hooks.trash(f.path);
+    bigFiles = bigFiles.filter((x) => x.id !== f.id);
+    return { files: bigFiles, scanned: 0 };
+  });
+  handle(IPC.appUpdates, async (a) => (vNone(a), { dryRun: hooks.apps.dryRun, apps: await hooks.apps.list() }), true);
+  handle(IPC.appUpgrade, async (a) => {
+    if (typeof a !== 'string' || !/^[A-Za-z0-9][\w.+-]{1,127}$/.test(a)) throw new ValidationError('Unknown app');
+    return { dryRun: hooks.apps.dryRun, apps: await hooks.apps.upgrade(a) };
   });
   // ----- BIOS / firmware (read-only checks; restart is an explicit, confirmed action) -----
   handle(IPC.firmwareState, (a) => hooks.firmware.snapshot(vBool(a, 'refresh')), true);
@@ -222,13 +279,13 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
   handle(IPC.securityState, (a) => (vNone(a), view()), true);
   handle(IPC.securitySet, async (a) => {
     const r = vProtectionSet(a);
-    requireAllow();
+    requireAllow('change security settings');
     await sec.setProtection(r.id, r.on);
     return view();
   });
   handle(IPC.securityFix, async (a) => {
     const id = vFix(a);
-    requireAllow();
+    requireAllow(id === 'offline-scan' ? 'run an offline scan' : 'fix security settings');
     await sec.fix(id);
     return view();
   });
