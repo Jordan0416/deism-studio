@@ -35,6 +35,10 @@ import {
   vProfileId,
   vRestartTarget,
   vHexId,
+  vAlertId,
+  vAlertIds,
+  vAlertReport,
+  vGameTuneApply,
   type SECURITY_PAGES,
   vEndpoint,
   vHexColor,
@@ -71,6 +75,10 @@ import type { AiBridge } from './ai/bridge';
 import type { GameArt } from './games/art';
 import type { MediaBackend } from './audio/media';
 import type { SecurityView } from '../shared/types';
+import type { CrashService } from './system/crashes';
+import type { GraphicsService } from './system/nvidia';
+import type { AlertCenter } from './alerts';
+import { vCpuPriority, vNvChange } from '../shared/nvidia';
 
 // An update found at launch can show (and be skipped) before the access key is entered.
 const OPEN_WHILE_LOCKED = new Set<string>([IPC.accessStatus, IPC.accessUnlock, IPC.windowAction, IPC.updateStatus, IPC.updateSkip]);
@@ -119,6 +127,9 @@ export interface IpcHooks {
   /** Folder/file picker for a custom scan (main-process dialog; the renderer never sends paths). */
   pickScanTarget: () => Promise<string | null>;
   openSecurityPage: (page: (typeof SECURITY_PAGES)[number]) => Promise<void>;
+  crashes: CrashService;
+  graphics: GraphicsService;
+  alerts: AlertCenter;
 }
 
 export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | null, rendererUrlPrefix: string, hooks: IpcHooks): void {
@@ -143,7 +154,10 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
         if (!quiet) hooks.afterChange();
         return { ok: true, data };
       } catch (err) {
-        return toResult<T>(err);
+        const r = toResult<T>(err);
+        // Unexpected failures (not "you can't do that" answers) go to the notification center.
+        if (!r.ok && r.error.code === 'INTERNAL') hooks.alerts.pushError(channel.replace(/^ds:/, '').replace(/-/g, ' '), r.error.message);
+        return r;
       }
     });
   };
@@ -267,6 +281,39 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
     if (typeof a !== 'string' || !/^[A-Za-z0-9][\w.+-]{1,127}$/.test(a)) throw new ValidationError('Unknown app');
     return { dryRun: hooks.apps.dryRun, apps: await hooks.apps.upgrade(a) };
   });
+  // ----- crashes (read-only) ------------------------------------------------------
+  handle(IPC.crashReport, (a) => hooks.crashes.report(vBool(a, 'refresh')), true);
+  // ----- NVIDIA settings and per-game CPU priority --------------------------------------
+  const profileById = (id: string) => {
+    const p = hooks.games.snapshot().profiles.find((x) => x.id === id);
+    if (!p) throw new ValidationError('That game profile no longer exists');
+    return p;
+  };
+  handle(IPC.nvState, (a) => (vNone(a), hooks.graphics.state()), true);
+  handle(IPC.nvGlobalApply, async (a) => {
+    const change = vNvChange(a);
+    requireAllow('change NVIDIA settings');
+    return hooks.graphics.applyGlobal(change);
+  });
+  handle(IPC.gameTune, (a) => hooks.graphics.gameView(profileById(vProfileId(a))), true);
+  handle(IPC.gameTuneApply, async (a) => {
+    const r = vGameTuneApply(a);
+    const change = vNvChange(r.nvidia);
+    const cpu = r.cpu === undefined ? undefined : vCpuPriority(r.cpu);
+    requireAllow('change graphics settings');
+    return hooks.graphics.applyGame(profileById(r.id), change, cpu);
+  });
+  // ----- notification center ----------------------------------------------------------------
+  handle(IPC.alertsState, (a) => (vNone(a), hooks.alerts.state()), true);
+  handle(IPC.alertsRefresh, (a) => (vNone(a), hooks.alerts.refresh()), true);
+  handle(IPC.alertsRead, (a) => hooks.alerts.markRead(vAlertIds(a)), true);
+  handle(IPC.alertsDismiss, (a) => hooks.alerts.dismiss(vAlertId(a)), true);
+  handle(IPC.alertsClear, (a) => (vNone(a), hooks.alerts.clearAll()), true);
+  handle(IPC.alertsReport, (a) => {
+    const r = vAlertReport(a);
+    hooks.alerts.pushError(r.where, r.message);
+    return true;
+  }, true);
   // ----- BIOS / firmware (read-only checks; restart is an explicit, confirmed action) -----
   handle(IPC.firmwareState, (a) => hooks.firmware.snapshot(vBool(a, 'refresh')), true);
   handle(IPC.firmwareRestart, (a) => hooks.firmware.restart(vRestartTarget(a)));

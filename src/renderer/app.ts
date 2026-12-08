@@ -78,7 +78,12 @@ import {
   type MediaState,
   WIDGETS,
   DEFAULT_WIDGETS,
+  type AlertsState,
+  type AppAlert,
+  type TweakState,
 } from '../shared/types';
+import type { CrashReport, CrashKind } from '../shared/crash';
+import { NV_SETTINGS, type NvChange, type NvKey, type NvValue, type NvidiaState, type GameTuneView, type CpuPriority, nvValueLabel } from '../shared/nvidia';
 
 type R<T> = Promise<IpcResult<T>>;
 interface Api {
@@ -195,6 +200,23 @@ interface Api {
     clearData(): R<BrowserState>;
     onChanged(cb: (s: BrowserState) => void): () => void;
   };
+  crashes: { report(refresh: boolean): R<CrashReport> };
+  graphics: {
+    state(): R<NvidiaState>;
+    applyGlobal(change: NvChange): R<NvidiaState>;
+    game(profileId: string): R<GameTuneView>;
+    applyGame(req: { id: string; nvidia: NvChange; cpu?: CpuPriority }): R<GameTuneView>;
+  };
+  alerts: {
+    state(): R<AlertsState>;
+    refresh(): R<AlertsState>;
+    read(ids: string[] | 'all'): R<AlertsState>;
+    dismiss(id: string): R<AlertsState>;
+    clear(): R<AlertsState>;
+    report(where: string, message: string): R<boolean>;
+    onChanged(cb: (s: AlertsState) => void): () => void;
+    onOpen(cb: (id: unknown) => void): () => void;
+  };
   onStateChanged(cb: (s: AppSnapshot) => void): () => void;
 }
 
@@ -265,12 +287,43 @@ let overlayOpen = 0;
 /** Device chosen in the processing check ('' = no specific device; undefined = not chosen yet). */
 let chosenDevice: string | undefined;
 
-function toast(message: string, kind: 'info' | 'success' | 'error' | 'warning' = 'info', ms = 4500): void {
-  const t = el('div', { class: `toast ${kind}`, role: kind === 'error' ? 'alert' : 'status', text: message });
+const TOAST_ICONS: Record<string, string> = {
+  info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8h.01"/>',
+  success: '<circle cx="12" cy="12" r="8.5"/><path d="m8.5 12.2 2.4 2.4 4.6-4.9"/>',
+  error: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.5M12 16.2h.01"/>',
+  warning: '<path d="M12 4 21 19.5H3Z"/><path d="M12 10v4.2M12 16.8h.01"/>',
+};
+
+/** Small message in the corner. Its text is exactly `message` (plus the action's label), so tests and screen readers read it as-is. */
+function toast(message: string, kind: 'info' | 'success' | 'error' | 'warning' = 'info', ms = 4500, action?: { label: string; run: () => void }): void {
+  const icon = el('span', { class: 'toast-icon', 'aria-hidden': 'true' });
+  icon.innerHTML = `<svg viewBox="0 0 24 24">${TOAST_ICONS[kind]}</svg>`; // fixed markup, no user text
+  const t = el('div', { class: `toast ${kind}`, role: kind === 'error' ? 'alert' : 'status' }, icon, el('span', { class: 'toast-msg', text: message }));
+  const close = () => {
+    t.classList.add('leaving');
+    window.setTimeout(() => t.remove(), 160);
+  };
+  if (action) {
+    const b = el('button', { type: 'button', class: 'toast-act', text: action.label });
+    b.addEventListener('click', (e) => {
+      e.stopPropagation(); // a document click closes popovers such as the notification panel this may open
+      action.run();
+      close();
+    });
+    t.append(b);
+  }
+  const x = el('button', { type: 'button', class: 'toast-x', 'aria-label': 'Dismiss' });
+  x.innerHTML = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="m3 3 6 6m0-6-6 6"/></svg>';
+  x.addEventListener('click', close);
+  t.append(x);
   const host = $('toasts');
   host.append(t);
   while (host.children.length > 3) host.firstElementChild?.remove();
-  window.setTimeout(() => t.remove(), kind === 'error' ? Math.max(ms, 7000) : ms);
+  const life = kind === 'error' ? Math.max(ms, 7000) : ms;
+  let timer = window.setTimeout(close, life);
+  // Hovering keeps it open so it can be read.
+  t.addEventListener('mouseenter', () => window.clearTimeout(timer));
+  t.addEventListener('mouseleave', () => (timer = window.setTimeout(close, 2000)));
 }
 
 // Undo/redo history of committed curves (renderer-side, this session only).
@@ -382,6 +435,8 @@ function navigate(to: string): void {
     void loadSystem();
     void loadFans();
     void loadBios(false);
+    void loadCrashes(false);
+    void loadNvidia();
   }
   if (to === 'network') {
     void loadNetwork(false);
@@ -417,7 +472,7 @@ const NAV_SECTIONS: Record<string, [string, string][]> = {
   security: [['Status', 'sec-title'], ['Scans', 'sec-scans'], ['Threat hunt', 'sec-hunt'], ['Findings', 'sec-findings'], ['Threat history', 'sec-threats'], ['Protection settings', 'sec-protection']],
   audio: [['Music', 'aud-music-h'], ['Devices', 'aud-devices'], ['Mixer', 'aud-mixer'], ['Off & unplugged', 'aud-other'], ['Mixer apps', 'aud-apps']],
   games: [['Profiles', 'games-list'], ['Find my games', 'games-detect']],
-  system: [['Gaming Boost', 'sys-boost'], ['Overview', 'sys-overview'], ['BIOS', 'sys-bios'], ['Performance', 'sys-performance'], ['Display', 'sys-display'], ['Lighting', 'sys-lighting'], ['Fans', 'sys-fans'], ['Fan & RGB apps', 'sys-apps']],
+  system: [['Gaming Boost', 'sys-boost'], ['Performance', 'sys-performance'], ['PC tweaks', 'sys-tweaks-h'], ['Crashes & blue screens', 'sys-crash'], ['Overview', 'sys-overview'], ['BIOS', 'sys-bios'], ['Display', 'sys-display'], ['Lighting', 'sys-lighting'], ['NVIDIA', 'sys-nvidia'], ['Fans', 'sys-fans'], ['Fan & RGB apps', 'sys-apps']],
   network: [['Speed test', 'net-speed'], ['Ethernet & Wi-Fi', 'net-link'], ['History', 'net-history'], ['Game servers', 'sys-network']],
   settings: [['Sound', 'sec-sound'], ['Appearance', 'sec-appearance'], ['Integration', 'sec-integration'], ['Browser', 'sec-browser'], ['Updates', 'sec-updates'], ['About', 'sec-about']],
 };
@@ -1497,7 +1552,7 @@ function wirePresets(): void {
   $('pr-export-all').addEventListener('click', () => void doExport(snap!.presets.filter((p) => !p.builtIn).map((p) => p.id)));
 }
 
-const BOOL_SETTINGS = ['autoHeadroom', 'liveApply', 'curveIncludesPreamp', 'globalHotkeys', 'closeToTray', 'allowSystemChanges', 'introAnimation', 'titleScreen', 'updateOnLaunch'] as const;
+const BOOL_SETTINGS = ['autoHeadroom', 'liveApply', 'curveIncludesPreamp', 'globalHotkeys', 'closeToTray', 'allowSystemChanges', 'introAnimation', 'titleScreen', 'updateOnLaunch', 'desktopAlerts'] as const;
 const BG_NAMES: Record<BackgroundStyle, string> = { topo: 'Topographic', dots: 'Dot matrix', ridges: 'Ridgelines', grain: 'Grain', static: 'Still' };
 const ACCENT_NAMES: Record<Accent, string> = { cyan: 'Cyan', violet: 'Violet', mint: 'Mint', amber: 'Amber' };
 
@@ -2246,18 +2301,28 @@ function renderSystem(): void {
     }),
   );
 
-  // Tweaks
+  // Tweaks, in two groups
+  const tweakRow = (t: TweakState) => {
+    const sw = el('input', { type: 'checkbox', role: 'switch', class: 'switch', 'aria-label': t.title, 'data-tweak': t.id });
+    sw.checked = t.on === true;
+    sw.disabled = !allow || !t.available || t.on === null;
+    const later = t.applies === 'signin' ? ' Takes effect after you sign out and back in.' : '';
+    sw.addEventListener('change', () => void run(api.system.setTweak(t.id, sw.checked), `${t.title}: ${sw.checked ? 'on' : 'off'}${later ? ' (after you sign in again)' : ''}`).then((r) => (r ? applySys(r) : renderSystem())));
+    const rec = t.recommended === null ? el('span', { class: 'badge', text: 'Optional' }) : el('span', { class: `badge ${t.on === t.recommended ? 'ok' : 'accent'}`, text: `Recommended ${t.recommended ? 'on' : 'off'}` });
+    const note = t.original !== null && t.original !== t.on ? ` · Changed by Deism Studio (was ${t.original ? 'on' : 'off'})` : '';
+    return el('div', { class: 'tweak' }, el('div', { class: 'body' }, el('strong', { text: t.title }), el('span', { text: `${t.description}${t.available ? '' : ' Not available on this PC.'}${later}${note}` })), rec, sw);
+  };
+  const groups: [TweakState['group'], string][] = [['gaming', 'Gaming'], ['windows', 'Windows']];
   $('sys-tweaks').replaceChildren(
-    ...s.tweaks.map((t) => {
-      const sw = el('input', { type: 'checkbox', role: 'switch', class: 'switch', 'aria-label': t.title, 'data-tweak': t.id });
-      sw.checked = t.on === true;
-      sw.disabled = !allow || !t.available || t.on === null;
-      sw.addEventListener('change', () => void run(api.system.setTweak(t.id, sw.checked), `${t.title}: ${sw.checked ? 'on' : 'off'}`).then((r) => (r ? applySys(r) : renderSystem())));
-      const rec = t.recommended === null ? el('span', { class: 'badge', text: 'Optional' }) : el('span', { class: `badge ${t.on === t.recommended ? 'ok' : 'accent'}`, text: `Recommended ${t.recommended ? 'on' : 'off'}` });
-      const note = t.original !== null && t.original !== t.on ? ` · Changed by Deism Studio (was ${t.original ? 'on' : 'off'})` : '';
-      return el('div', { class: 'tweak' }, el('div', { class: 'body' }, el('strong', { text: t.title }), el('span', { text: `${t.description}${t.available ? '' : ' Not available on this PC.'}${note}` })), rec, sw);
+    ...groups.map(([g, label]) => {
+      const items = s.tweaks.filter((t) => t.group === g);
+      return el('section', { class: 'tweak-group', 'data-group': g }, el('h3', { text: label }), el('div', { class: 'tweak-list' }, ...items.map(tweakRow)));
     }),
   );
+  const off = s.tweaks.filter((t) => t.available && t.recommended !== null && t.on !== null && t.on !== t.recommended).length;
+  const tc = $('sys-tweak-count');
+  tc.className = `badge ${off ? 'accent' : 'ok'}`;
+  tc.textContent = off ? `${off} not as recommended` : 'All as recommended';
   ($('sys-restore') as HTMLButtonElement).disabled = !allow || !s.tweaks.some((t) => t.original !== null);
 
   // Specs
@@ -2266,6 +2331,7 @@ function renderSystem(): void {
   renderRgb(s);
   renderFans(s);
   renderBoost();
+  if (nvSt) renderNvidia();
   if (s.dryRun) {
     const host = $('sys-tweaks');
     if (!host.querySelector('.dry-note')) host.prepend(el('p', { class: 'dry-note', text: 'Test mode: changes are simulated and not applied to Windows.' }));
@@ -2291,6 +2357,523 @@ function renderSpecs(s: SystemSnapshot): void {
   if (sp.os) items.push(card('Windows', sp.os.name.replace(/^Microsoft /, ''), `build ${sp.os.build}`));
   items.push(card('Hardware errors (30 days)', sp.wheaLast30Days === null ? 'Unknown' : String(sp.wheaLast30Days), 'Windows WHEA-Logger events'));
   $('sys-specs').replaceChildren(...items);
+}
+
+/** "5 min ago", "3 d ago", or a date. */
+function ago(iso: string | null): string {
+  if (!iso) return '';
+  const t = new Date(iso).getTime();
+  if (!Number.isFinite(t)) return '';
+  const s = Math.max(0, (Date.now() - t) / 1000);
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  if (s < 86400 * 30) return `${Math.floor(s / 86400)} d ago`;
+  return new Date(t).toLocaleDateString();
+}
+
+// ------------------------------------------------------- crash analyzer ---
+
+let crashRep: CrashReport | null = null;
+let crashLoading = false;
+let crashShowAll = false;
+
+const CRASH_KIND: Record<CrashKind, string> = {
+  bluescreen: 'Blue screen',
+  'sudden-restart': 'Restarted without warning',
+  'forced-off': 'Turned off with the power button',
+  'gpu-reset': 'Graphics driver reset',
+  'hardware-error': 'Hardware error',
+  disk: 'Drive error',
+};
+
+async function loadCrashes(refresh: boolean): Promise<void> {
+  if (crashLoading || (crashRep && !refresh)) {
+    if (crashRep) renderCrashes();
+    return;
+  }
+  crashLoading = true;
+  const b = $<HTMLButtonElement>('crash-refresh');
+  b.disabled = true;
+  b.textContent = 'Checking…';
+  try {
+    const r = await api.crashes.report(refresh);
+    if (r.ok) {
+      crashRep = r.data;
+      renderCrashes();
+    } else toast(r.error.message, 'error');
+  } finally {
+    crashLoading = false;
+    b.disabled = false;
+    b.textContent = 'Check again';
+  }
+}
+
+function renderCrashes(): void {
+  const r = crashRep;
+  if (!r) return;
+  const badge = $('crash-badge');
+  const bad = r.counts.bluescreens + r.counts.suddenRestarts;
+  badge.className = `badge ${r.verdict.level === 'ok' ? 'ok' : r.verdict.level === 'bad' ? 'bad' : 'warn'}`;
+  badge.textContent = r.error ? 'Could not read' : bad ? `${bad} crash${bad === 1 ? '' : 'es'} in ${r.days} days` : `No crashes in ${r.days} days`;
+
+  const parts: (HTMLElement | null)[] = [];
+  if (r.dryRun) parts.push(el('p', { class: 'dry-note', text: 'Test mode: these are sample records, not your PC\'s.' }));
+  parts.push(el('div', { class: `crash-verdict ${r.verdict.level}` }, el('strong', { text: r.verdict.title }), el('p', { text: r.verdict.detail })));
+
+  const c = r.counts;
+  const chip = (n: number, label: string, tone: string, hint: string) => el('div', { class: `crash-count ${n ? tone : 'zero'}`, title: hint }, el('b', { text: String(n) }), el('span', { text: label }));
+  parts.push(
+    el(
+      'div',
+      { class: 'crash-counts' },
+      chip(c.bluescreens, 'Blue screens', 'bad', 'Windows stopped with a stop code (BSOD).'),
+      chip(c.suddenRestarts, 'Restarted without warning', 'bad', 'The PC lost power or reset with no blue screen. Usually hardware: CPU, power supply or overheating.'),
+      chip(c.forcedOff, 'Power button held', 'warn', 'Someone held the power button, usually because the PC froze.'),
+      chip(c.gpuResets, 'Graphics driver resets', 'warn', 'The screen went black and came back: Windows reset the graphics driver.'),
+      chip(c.hardwareErrors, 'Hardware errors', 'warn', 'Errors reported by the CPU, memory or PCIe devices (WHEA).'),
+      chip(c.diskErrors, 'Drive errors', 'warn', 'Read or write errors from a drive or its controller.'),
+      chip(c.appCrashes, 'App crashes', 'warn', 'Programs and games that closed because of an error.'),
+      chip(c.cleanShutdowns, 'Normal shutdowns', 'ok', 'Shutdowns and restarts that went normally.'),
+    ),
+  );
+
+  if (r.causes.length) {
+    parts.push(
+      el('h3', { class: 'crash-h', text: 'Most likely causes' }),
+      el(
+        'ol',
+        { class: 'crash-causes' },
+        ...r.causes.map((k, i) =>
+          el(
+            'li',
+            { class: `crash-cause${i === 0 ? ' top' : ''}`, 'data-cause': k.cause },
+            el('div', { class: 'cause-head' }, el('strong', { text: k.label }), i === 0 ? el('span', { class: 'badge accent', text: 'Start here' }) : null),
+            el('p', { class: 'muted', text: k.why }),
+            k.steps.length ? el('ul', { class: 'cause-steps' }, ...k.steps.map((s) => el('li', { text: s }))) : null,
+          ),
+        ),
+      ),
+    );
+  }
+
+  if (r.events.length) {
+    const shown = crashShowAll ? r.events : r.events.slice(0, 8);
+    parts.push(
+      el('h3', { class: 'crash-h', text: 'What happened' }),
+      el(
+        'ul',
+        { class: 'crash-timeline' },
+        ...shown.map((e) =>
+          el(
+            'li',
+            { class: `ev ${e.kind}` },
+            el('span', { class: 'ev-dot', 'aria-hidden': 'true' }),
+            el('div', { class: 'ev-body' }, el('div', { class: 'ev-top' }, el('strong', { text: e.title }), e.code ? el('code', { text: e.code }) : null, el('span', { class: 'ev-time', text: fmtTime(e.at), title: ago(e.at) })), el('span', { class: 'muted', text: e.detail })),
+          ),
+        ),
+      ),
+    );
+    if (r.events.length > 8) {
+      parts.push(button(crashShowAll ? 'Show fewer' : `Show all ${r.events.length}`, 'small ghost', () => {
+        crashShowAll = !crashShowAll;
+        renderCrashes();
+      }));
+    }
+  }
+
+  if (r.apps.length) {
+    parts.push(
+      el('h3', { class: 'crash-h', text: 'Apps and games that crash' }),
+      el(
+        'ul',
+        { class: 'crash-apps' },
+        ...r.apps.map((a) =>
+          el(
+            'li',
+            {},
+            el('div', { class: 'app-top' }, el('strong', { text: a.name }), el('span', { class: 'muted small', text: [a.crashes ? `${a.crashes} crash${a.crashes === 1 ? '' : 'es'}` : '', a.hangs ? `${a.hangs} freeze${a.hangs === 1 ? '' : 's'}` : '', `last ${ago(a.last)}`].filter(Boolean).join(' · ') })),
+            a.modules.length
+              ? el('div', { class: 'app-mods' }, ...a.modules.slice(0, 3).map((m) => el('span', { class: 'mod' }, el('code', { text: m.name }), m.hint ? ` ${m.hint}` : '', m.count > 1 ? el('span', { class: 'muted', text: ` ×${m.count}` }) : null)))
+              : null,
+          ),
+        ),
+      ),
+    );
+  }
+
+  const d = r.dumps;
+  const onOff = (v: boolean | null) => (v === null ? 'unknown' : v ? 'on' : 'off');
+  parts.push(
+    el(
+      'p',
+      { class: 'muted small crash-dumps' },
+      `Crash dumps: ${onOff(d.enabled)}. Restart automatically after a blue screen: ${onOff(d.autoReboot)}.`,
+      d.enabled === false ? ' Without crash dumps Windows cannot record which driver caused a blue screen; turn them on in System Properties → Advanced → Startup and Recovery.' : '',
+      ` Checked ${ago(r.collectedAt)}.`,
+    ),
+  );
+  if (r.error) parts.push(el('p', { class: 'muted small', text: `Details: ${r.error}` }));
+  $('crash-body').replaceChildren(...parts.filter((p): p is HTMLElement => p !== null));
+}
+
+function wireCrashes(): void {
+  $('crash-refresh').addEventListener('click', () => void loadCrashes(true));
+  document.querySelectorAll<HTMLButtonElement>('[data-open-target]').forEach((b) =>
+    b.addEventListener('click', async () => {
+      const target = b.dataset.openTarget!;
+      if (target === 'mdsched') {
+        const ok = await openDialog('Test your memory', [el('p', { text: 'Windows Memory Diagnostic asks to restart the PC and checks your RAM before Windows starts (about 15–30 minutes). Save your work first. The result appears after you sign in again.' })], [
+          { label: 'Open Memory Diagnostic', kind: 'primary', value: 'ok', id: 'dialog-ok' },
+          { label: 'Cancel', value: 'cancel' },
+        ]);
+        if (ok !== 'ok') return;
+      }
+      await run(api.system.open(target));
+    }),
+  );
+}
+
+// -------------------------------------------------------- NVIDIA (global) ---
+
+let nvSt: NvidiaState | null = null;
+const nvDraft = new Map<NvKey, number | null>();
+
+async function loadNvidia(): Promise<void> {
+  const r = await api.graphics.state();
+  if (!r.ok) {
+    toast(r.error.message, 'error');
+    return;
+  }
+  nvSt = r.data;
+  nvDraft.clear();
+  renderNvidia();
+}
+
+const valueOf = (list: NvValue[], k: NvKey): number | null => list.find((v) => v.key === k)?.value ?? null;
+
+/** A select (plus a fps box for the frame cap) for one NVIDIA setting. `first` is the "not set here" choice. */
+function nvControl(key: NvKey, current: number | null, first: string, idPrefix: string, onChange: (v: number | null) => void, disabled: boolean): HTMLElement {
+  const def = NV_SETTINGS.find((s) => s.key === key)!;
+  const sel = el('select', { id: `${idPrefix}-${key}`, 'aria-label': def.label });
+  sel.append(el('option', { value: '', text: first }));
+  if (def.kind === 'fps') {
+    sel.append(el('option', { value: '0', text: 'Off' }), el('option', { value: 'custom', text: 'Cap at…' }));
+    const num = el('input', { type: 'number', min: 20, max: 1000, step: 1, class: 'fps-input', 'aria-label': `${def.label} (fps)`, id: `${idPrefix}-${key}-fps` });
+    num.value = current && current > 0 ? String(current) : '141';
+    sel.value = current === null ? '' : current === 0 ? '0' : 'custom';
+    num.hidden = sel.value !== 'custom';
+    const emit = () => {
+      num.hidden = sel.value !== 'custom';
+      if (sel.value === '') onChange(null);
+      else if (sel.value === '0') onChange(0);
+      else {
+        const n = Math.round(Number(num.value));
+        onChange(Number.isFinite(n) ? clamp(n, 20, 1000) : 141);
+      }
+    };
+    sel.addEventListener('change', emit);
+    num.addEventListener('change', () => {
+      num.value = String(clamp(Math.round(Number(num.value)) || 141, 20, 1000));
+      emit();
+    });
+    sel.disabled = num.disabled = disabled;
+    return el('div', { class: 'nv-ctl' }, sel, num);
+  }
+  for (const o of def.options) sel.append(el('option', { value: String(o.value >>> 0), text: o.label }));
+  // A value we don't list (set by another tool) stays visible rather than being silently replaced.
+  if (current !== null && !def.options.some((o) => o.value >>> 0 === current >>> 0)) sel.append(el('option', { value: String(current >>> 0), text: nvValueLabel(key, current) }));
+  sel.value = current === null ? '' : String(current >>> 0);
+  sel.addEventListener('change', () => onChange(sel.value === '' ? null : Number(sel.value)));
+  sel.disabled = disabled;
+  return el('div', { class: 'nv-ctl' }, sel);
+}
+
+function renderNvidia(): void {
+  const s = nvSt;
+  if (!s) return;
+  const badge = $('nv-badge');
+  const apply = $<HTMLButtonElement>('nv-apply');
+  const allow = sysSnap?.allowChanges ?? snap?.settings.allowSystemChanges ?? false;
+  if (!s.available) {
+    badge.className = 'badge';
+    badge.textContent = 'Not available';
+    apply.hidden = true;
+    $('nv-body').replaceChildren(el('p', { class: 'muted', text: s.reason ?? 'No NVIDIA graphics driver was found on this PC.' }));
+    return;
+  }
+  apply.hidden = false;
+  badge.className = 'badge ok';
+  badge.textContent = s.dryRun ? 'Test mode' : 'NVIDIA driver found';
+  const rows = NV_SETTINGS.map((def) => {
+    const cur = valueOf(s.global, def.key);
+    const shown = nvDraft.has(def.key) ? nvDraft.get(def.key)! : cur;
+    const ctl = nvControl(def.key, shown, 'Driver default', 'nv', (v) => {
+      if (v === cur) nvDraft.delete(def.key);
+      else nvDraft.set(def.key, v);
+      apply.disabled = !allow || nvDraft.size === 0;
+    }, !allow);
+    return el('div', { class: 'nv-row' }, el('div', { class: 'nv-label' }, el('strong', { text: def.label }), el('span', { class: 'muted small', text: def.help })), ctl);
+  });
+  $('nv-body').replaceChildren(...(allow ? [] : [el('p', { class: 'muted small', text: 'Turn on "Allow Deism Studio to make changes to this PC" above to change these.' })]), ...rows);
+  apply.disabled = !allow || nvDraft.size === 0;
+}
+
+function wireNvidia(): void {
+  $('nv-apply').addEventListener('click', async () => {
+    if (!nvDraft.size) return;
+    const change: NvChange = Object.fromEntries(nvDraft);
+    const b = $<HTMLButtonElement>('nv-apply');
+    b.disabled = true;
+    b.textContent = 'Applying…';
+    const r = await run(api.graphics.applyGlobal(change), `NVIDIA settings saved${nvSt?.dryRun ? ' (test mode: simulated)' : ''}`);
+    b.textContent = 'Apply';
+    if (r) {
+      nvSt = r;
+      nvDraft.clear();
+    }
+    renderNvidia();
+  });
+}
+
+// --------------------------------------------------- per-game graphics ---
+
+const CPU_OPTIONS: [string, string][] = [['', 'Normal (Windows default)'], ['above', 'Above normal'], ['high', 'High']];
+
+async function openGameGraphics(p: GameProfile): Promise<void> {
+  if (!p.exes.length) {
+    toast('Add the game\'s program name (.exe) with "Edit…" first.', 'warning');
+    return;
+  }
+  const r = await api.graphics.game(p.id);
+  if (!r.ok) {
+    toast(r.error.message, 'error');
+    return;
+  }
+  const v = r.data;
+  const allow = sysSnap?.allowChanges ?? snap?.settings.allowSystemChanges ?? false;
+  const draft = new Map<NvKey, number | null>();
+  let cpu: CpuPriority = v.cpuPriority;
+
+  const body: HTMLElement[] = [];
+  body.push(el('p', { class: 'muted small', text: `Settings for ${p.exes.join(', ')}. They apply every time the game runs, even when Deism Studio is closed.` }));
+  if (v.dryRun) body.push(el('p', { class: 'dry-note', text: 'Test mode: changes are simulated and not saved to the NVIDIA driver.' }));
+  if (!allow) body.push(el('p', { class: 'nv-warn', text: 'Turn on "Allow Deism Studio to make changes to this PC" on the System page to change these.' }));
+
+  const n = v.nvidia;
+  if (n.available) {
+    body.push(el('div', { class: 'nv-prof' }, el('span', { class: 'muted small', text: 'NVIDIA profile' }), el('strong', { text: n.profileName ?? 'None yet — one is created when you apply' })));
+    const rows = NV_SETTINGS.map((def) => {
+      const here = n.values.find((x) => x.key === def.key);
+      const cur = here?.value ?? null;
+      const g = valueOf(n.global, def.key);
+      const ctl = nvControl(def.key, cur, `Use global setting (${g === null ? 'driver default' : nvValueLabel(def.key, g)})`, 'nvg', (val) => {
+        if (val === cur) draft.delete(def.key);
+        else draft.set(def.key, val);
+      }, !allow);
+      return el(
+        'div',
+        { class: 'nv-row' },
+        el('div', { class: 'nv-label' }, el('strong', { text: def.label }, here?.nvidiaDefault ? el('span', { class: 'badge', text: 'Set by NVIDIA', title: 'NVIDIA\'s driver ships this value for the game. Choosing "Use global setting" removes it.' }) : null), el('span', { class: 'muted small', text: def.help })),
+        ctl,
+      );
+    });
+    body.push(el('div', { class: 'nv-grid in-dialog' }, ...rows));
+  } else {
+    body.push(el('p', { class: 'muted', text: `NVIDIA settings: ${n.reason ?? 'not available on this PC'}.` }));
+  }
+
+  const cpuSel = el('select', { id: 'nvg-cpu', 'aria-label': 'CPU priority' });
+  for (const [val, label] of CPU_OPTIONS) cpuSel.append(el('option', { value: val, text: label }));
+  cpuSel.value = cpu ?? '';
+  cpuSel.disabled = !allow;
+  cpuSel.addEventListener('change', () => (cpu = cpuSel.value === '' ? null : (cpuSel.value as CpuPriority)));
+  body.push(
+    el(
+      'div',
+      { class: 'nv-row cpu' },
+      el('div', { class: 'nv-label' }, el('strong', { text: 'CPU priority' }), el('span', { class: 'muted small', text: 'Windows gives the game more CPU time than background apps. Set by Windows each time the game starts. Asks for administrator permission.' })),
+      el('div', { class: 'nv-ctl' }, cpuSel),
+    ),
+  );
+
+  const dlg = $<HTMLDialogElement>('dialog');
+  dlg.classList.add('nv-dialog');
+  const choice = await openDialog(
+    `${p.name} — graphics`,
+    body,
+    [
+      { label: 'Apply', kind: 'primary', value: 'apply', id: 'dialog-ok' },
+      { label: 'Restore defaults', value: 'reset', id: 'nvg-reset' },
+      { label: 'Cancel', value: 'cancel' },
+    ],
+  );
+  dlg.classList.remove('nv-dialog');
+  if (choice !== 'apply' && choice !== 'reset') return;
+  if (!allow) {
+    toast('Turn on "Allow changes" on the System page first.', 'warning');
+    return;
+  }
+  const req: { id: string; nvidia: NvChange; cpu?: CpuPriority } = { id: p.id, nvidia: {} };
+  if (choice === 'reset') {
+    if (n.available) for (const x of n.values) if (x.value !== null) req.nvidia[x.key] = null;
+    if (v.cpuPriority !== null) req.cpu = null;
+  } else {
+    req.nvidia = Object.fromEntries(draft);
+    if (cpu !== v.cpuPriority) req.cpu = cpu;
+  }
+  if (!Object.keys(req.nvidia).length && !('cpu' in req)) {
+    toast('Nothing to change.', 'info', 2500);
+    return;
+  }
+  await run(api.graphics.applyGame(req), `${p.name}: graphics settings ${choice === 'reset' ? 'restored' : 'saved'}${v.dryRun ? ' (test mode: simulated)' : ''}`);
+}
+
+// ------------------------------------------------------- notifications ---
+
+let alertsSt: AlertsState | null = null;
+const alertsSeen = new Set<string>();
+let alertsReadTimer: number | undefined;
+
+const ALERT_SOURCE: Record<AppAlert['source'], string> = { crash: 'Crash', security: 'Security', updates: 'Updates', system: 'PC', app: 'App error', todo: 'To do' };
+
+/** Alerts that already popped up as a toast (kept across launches so each one pops up once). */
+function toastedAlerts(): Set<string> {
+  try {
+    const v = JSON.parse(localStorage.getItem('ds-alerts-toasted') ?? '[]');
+    return new Set(Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function applyAlerts(s: AlertsState | null): void {
+  if (!s) return;
+  alertsSt = s;
+  renderAlerts();
+  const done = toastedAlerts();
+  // App errors already showed their own message where they happened.
+  const fresh = s.items.filter((a) => !a.read && a.source !== 'app' && a.level !== 'info' && !done.has(a.id) && !alertsSeen.has(a.id));
+  for (const a of s.items) alertsSeen.add(a.id);
+  if (!fresh.length || alertsPanelOpen()) return;
+  if (fresh.length > 2) toast(`${fresh.length} things need your attention`, fresh.some((a) => a.level === 'bad') ? 'error' : 'warning', 7000, { label: 'View', run: openAlerts });
+  else for (const a of fresh) toast(a.title, a.level === 'bad' ? 'error' : 'warning', 7000, { label: 'View', run: openAlerts });
+  try {
+    localStorage.setItem('ds-alerts-toasted', JSON.stringify([...done, ...fresh.map((a) => a.id)].slice(-300)));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function alertsPanelOpen(): boolean {
+  return !$('alerts-panel').hidden;
+}
+
+function renderAlerts(): void {
+  const s = alertsSt;
+  if (!s) return;
+  const count = $('alerts-count');
+  count.hidden = s.unread === 0;
+  count.textContent = s.unread > 9 ? '9+' : String(s.unread);
+  const btn = $('alerts-btn');
+  btn.setAttribute('aria-label', s.unread ? `Notifications, ${s.unread} unread` : 'Notifications');
+  btn.classList.toggle('has-bad', s.items.some((a) => !a.read && a.level === 'bad'));
+  $('alerts-checked').textContent = s.checkedAt ? `Checked ${ago(s.checkedAt)}` : '';
+  const list = $('alerts-list');
+  if (!s.items.length) {
+    list.replaceChildren(el('li', { class: 'alerts-empty' }, el('strong', { text: 'All clear' }), el('span', { class: 'muted', text: 'Crashes, threats, updates and things to fix show up here.' })));
+    return;
+  }
+  list.replaceChildren(
+    ...s.items.map((a) => {
+      const li = el('li', { class: `alert ${a.level}${a.read ? '' : ' unread'}`, 'data-alert-id': a.id });
+      const x = el('button', { type: 'button', class: 'alert-x', 'aria-label': `Dismiss "${a.title}"` });
+      x.innerHTML = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="m3 3 6 6m0-6-6 6"/></svg>';
+      x.addEventListener('click', () => void run(api.alerts.dismiss(a.id)).then(applyAlerts));
+      const meta = el('div', { class: 'alert-meta' }, el('span', { class: 'alert-src', text: ALERT_SOURCE[a.source] ?? a.source }), el('span', { text: ago(a.at) }), a.count > 1 ? el('span', { text: `×${a.count}` }) : null);
+      const bodyEl = el('div', { class: 'alert-body' }, meta, el('strong', { text: a.title }), a.detail ? el('p', { text: a.detail }) : null);
+      if (a.action) {
+        const act = a.action;
+        bodyEl.append(button(act.label, 'small', () => {
+          closeAlerts();
+          if (act.section) goToSection(act.page, act.section);
+          else navigate(act.page);
+        }));
+      }
+      li.append(bodyEl, x);
+      return li;
+    }),
+  );
+}
+
+function openAlerts(): void {
+  const panel = $('alerts-panel');
+  if (!panel.hidden) return;
+  panel.hidden = false;
+  $('alerts-btn').setAttribute('aria-expanded', 'true');
+  overlayOpen++;
+  reportBrowserBounds();
+  renderAlerts();
+  // Opening the list counts as reading it; unread items keep their marker while it's open.
+  window.clearTimeout(alertsReadTimer);
+  alertsReadTimer = window.setTimeout(() => {
+    if (alertsSt?.unread) void api.alerts.read('all').then((r) => {
+      if (!r.ok) return;
+      const keep = new Set(alertsSt?.items.filter((a) => !a.read).map((a) => a.id));
+      alertsSt = r.data;
+      for (const a of r.data.items) alertsSeen.add(a.id);
+      renderAlerts();
+      // Keep the "new" look on what was unread until the panel closes.
+      document.querySelectorAll<HTMLElement>('#alerts-list .alert').forEach((li) => li.classList.toggle('unread', keep.has(li.dataset.alertId!)));
+    });
+  }, 1200);
+}
+
+function closeAlerts(): void {
+  const panel = $('alerts-panel');
+  if (panel.hidden) return;
+  panel.hidden = true;
+  $('alerts-btn').setAttribute('aria-expanded', 'false');
+  window.clearTimeout(alertsReadTimer);
+  overlayOpen = Math.max(0, overlayOpen - 1);
+  reportBrowserBounds();
+}
+
+function wireAlerts(): void {
+  $('alerts-btn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (alertsPanelOpen()) closeAlerts();
+    else openAlerts();
+  });
+  $('alerts-panel').addEventListener('click', (e) => e.stopPropagation());
+  document.addEventListener('click', () => closeAlerts());
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && alertsPanelOpen()) closeAlerts();
+  });
+  $('alerts-check').addEventListener('click', async () => {
+    const b = $<HTMLButtonElement>('alerts-check');
+    b.disabled = true;
+    b.textContent = 'Checking…';
+    applyAlerts(await run(api.alerts.refresh()));
+    b.disabled = false;
+    b.textContent = 'Check now';
+  });
+  $('alerts-readall').addEventListener('click', () => void run(api.alerts.read('all')).then(applyAlerts));
+  $('alerts-clear').addEventListener('click', () => void run(api.alerts.clear()).then(applyAlerts));
+  api.alerts.onChanged(applyAlerts);
+  api.alerts.onOpen(() => openAlerts());
+  void api.alerts.state().then((r) => r.ok && applyAlerts(r.data));
+
+  // Errors in this window go to the list too, so bugs don't vanish silently. At most a few a minute.
+  let sent = 0;
+  window.setInterval(() => (sent = 0), 60_000);
+  const report = (msg: string) => {
+    if (sent++ >= 5 || !msg) return;
+    void api.alerts.report('screen', msg);
+    toast('Something went wrong on this screen. It was added to your notifications.', 'error', 7000, { label: 'View', run: openAlerts });
+  };
+  window.addEventListener('error', (e) => report(e.message || String(e.error ?? '')));
+  window.addEventListener('unhandledrejection', (e) => report(e.reason instanceof Error ? e.reason.message : String(e.reason ?? '')));
 }
 
 const COLOR_FIELDS: { key: keyof Omit<DisplayColor, 'vibrance'>; label: string; min: number; max: number; fmt: (v: number) => string }[] = [
@@ -3093,6 +3676,7 @@ function renderGames(): void {
             'div',
             { class: 'actions' },
             button('Edit…', 'small', () => void editProfile(p)),
+            button('Graphics…', 'small', () => void openGameGraphics(p)),
             isActive && g.activeReason === 'manual'
               ? button('Stop', 'small', () => void run(api.games.stop()).then(applyGames))
               : button('Test now', 'small primary', () => void run(api.games.test(p.id), `Testing "${p.name}"`).then(applyGames)),
@@ -5142,6 +5726,9 @@ async function boot(): Promise<void> {
   wireFans();
   wireBios();
   wireHunt();
+  wireCrashes();
+  wireNvidia();
+  wireAlerts();
   wireExtras();
   wireHome();
   wireOptimize();

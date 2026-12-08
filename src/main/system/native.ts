@@ -138,6 +138,50 @@ export function setMouseAccel(on: boolean): boolean {
   return Boolean(a.SystemParametersInfoW(0x0004, 0, v, 0x1 | 0x2)); // SPIF_UPDATEINIFILE | SPIF_SENDCHANGE
 }
 
+/**
+ * The Sticky Keys (Shift x5), Filter Keys (hold right Shift) and Toggle Keys
+ * (hold Num Lock) shortcuts: the "do you want to turn on…" pop-ups that throw
+ * you out of games. True if any of the three shortcuts is active.
+ * SPI_GET/SETSTICKYKEYS 0x3A/0x3B, FILTERKEYS 0x32/0x33, TOGGLEKEYS 0x34/0x35;
+ * the shortcut flag is 0x4 in all three structs (the first field is cbSize, then dwFlags).
+ */
+const ACCESS_KEYS = [
+  { get: 0x3a, set: 0x3b, size: 2 },
+  { get: 0x32, set: 0x33, size: 6 },
+  { get: 0x34, set: 0x35, size: 2 },
+] as const;
+const HOTKEYACTIVE = 0x4;
+
+export function getAccessibilityShortcuts(): boolean | null {
+  const a = win();
+  if (!a) return null;
+  let any = false;
+  for (const k of ACCESS_KEYS) {
+    const v = new Int32Array(k.size);
+    v[0] = k.size * 4;
+    if (!a.SystemParametersInfoW(k.get, v[0], v, 0)) return null;
+    if (v[1]! & HOTKEYACTIVE) any = true;
+  }
+  return any;
+}
+
+export function setAccessibilityShortcuts(on: boolean): boolean {
+  const a = win();
+  if (!a) return false;
+  let ok = true;
+  for (const k of ACCESS_KEYS) {
+    const v = new Int32Array(k.size);
+    v[0] = k.size * 4;
+    if (!a.SystemParametersInfoW(k.get, v[0], v, 0)) {
+      ok = false;
+      continue;
+    }
+    v[1] = on ? v[1]! | HOTKEYACTIVE : v[1]! & ~HOTKEYACTIVE;
+    if (!a.SystemParametersInfoW(k.set, v[0], v, 0x1 | 0x2)) ok = false;
+  }
+  return ok;
+}
+
 // ----- NVIDIA digital vibrance (NVAPI) ------------------------------------
 
 let nv: { handles: unknown[]; get: (h: unknown) => { cur: number; max: number } | null; set: (h: unknown, lvl: number) => boolean } | null | undefined;

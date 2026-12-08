@@ -344,7 +344,7 @@ test('access key, System page, game profile auto-switching, rounded window', asy
   await expect(page.locator('[data-tweak="gameDvr"]')).toBeDisabled();
   await page.locator('#set-allowSystemChanges').check();
   await expect(page.locator('[data-tweak="gameDvr"]')).toBeEnabled();
-  await expect(page.locator('.dry-note', { hasText: 'Test mode' })).toBeVisible();
+  await expect(page.locator('#sys-tweaks .dry-note', { hasText: 'Test mode' })).toBeVisible();
   const before = regValue();
   const sw = page.locator('[data-tweak="gameDvr"]');
   const wasOn = await sw.isChecked();

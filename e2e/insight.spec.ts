@@ -1,0 +1,154 @@
+/**
+ * Crash analyzer card (sample records in test mode), grouped PC tweaks, the
+ * global NVIDIA card and per-game "Graphics…" panel (in-memory driver, nothing
+ * reaches the real NVIDIA driver or registry), and the notification bell.
+ */
+import { _electron as electron, type ElectronApplication, type Page, expect, test } from '@playwright/test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import * as path from 'node:path';
+
+const ROOT = path.resolve(__dirname, '..');
+const ART = path.join(__dirname, '.artifacts');
+const PACKAGED_EXE = process.env.DEISM_E2E_EXE ? path.resolve(process.env.DEISM_E2E_EXE) : null;
+
+let tmp = '';
+let app: ElectronApplication;
+let page: Page;
+
+test.beforeAll(async () => {
+  tmp = mkdtempSync(path.join(tmpdir(), 'deism-insight-'));
+  mkdirSync(path.join(tmp, 'apo'), { recursive: true });
+  writeFileSync(path.join(tmp, 'apo', 'config.txt'), 'Preamp: -6 dB\r\n');
+  const { ELECTRON_RUN_AS_NODE: _d, ...base } = process.env;
+  app = await electron.launch({
+    ...(PACKAGED_EXE ? { executablePath: PACKAGED_EXE, args: [] } : { args: [ROOT] }),
+    env: { ...base, DEISM_STUDIO_APO_CONFIG_DIR: path.join(tmp, 'apo'), DEISM_STUDIO_USER_DATA: path.join(tmp, 'profile') } as Record<string, string>,
+  });
+  page = await app.firstWindow();
+  await page.waitForFunction(() => document.body.dataset.ready === 'true' || !document.getElementById('lock')!.hidden);
+  if (await page.locator('#lock').isVisible()) {
+    await page.locator('#lock-input').fill(process.env.DEISM_E2E_ACCESS_KEY ?? 'DS-TEST0-TEST0-TEST0-TEST0');
+    await page.locator('#lock-submit').click();
+  }
+  await page.waitForSelector('body[data-ready="true"]');
+  if (await page.locator('#onboard').isVisible()) {
+    await page.locator('#onb-skip').click();
+    await page.locator('#onboard').waitFor({ state: 'hidden' });
+  }
+  mkdirSync(ART, { recursive: true });
+});
+
+test.afterAll(async () => {
+  await app?.close().catch(() => undefined);
+  rmSync(tmp, { recursive: true, force: true });
+});
+
+test('notification bell lists crashes and links to the explanation', async () => {
+  test.setTimeout(90_000);
+  await expect(page.locator('#alerts-count')).toBeVisible({ timeout: 30_000 });
+  await page.locator('#alerts-btn').click();
+  await expect(page.locator('#alerts-panel')).toBeVisible();
+  const crash = page.locator('#alerts-list .alert', { hasText: 'restarted without warning' }).first();
+  await expect(crash).toBeVisible();
+  await expect(crash).toHaveClass(/bad/);
+  await page.screenshot({ path: path.join(ART, 'alerts-panel.png') });
+  // Opening the list marks it read.
+  await expect(page.locator('#alerts-count')).toBeHidden({ timeout: 5000 });
+  await crash.getByRole('button', { name: 'See why' }).click();
+  await expect(page.locator('#alerts-panel')).toBeHidden();
+  await expect(page.locator('.page[data-page="system"]')).toHaveClass(/active/);
+});
+
+test('crash card explains the sample records', async () => {
+  test.setTimeout(90_000);
+  await page.locator('.nav-item[data-nav="system"]').click();
+  await expect(page.locator('#crash-badge')).toHaveText('3 crashes in 90 days', { timeout: 30_000 });
+  await expect(page.locator('.crash-verdict strong')).toHaveText('Your PC crashed 3 times in 90 days: most likely CPU instability (Intel 13th/14th Gen)');
+  await expect(page.locator('.crash-cause.top')).toContainText('Update the motherboard BIOS');
+  await expect(page.locator('.crash-timeline code', { hasText: '0x000000D1' })).toBeVisible();
+  await expect(page.locator('.crash-apps')).toContainText('DeismFakeGame.exe');
+  await expect(page.locator('.crash-apps')).toContainText('nvwgf2umx.dll');
+  await expect(page.locator('#crash-body .dry-note')).toContainText('sample records');
+  await page.locator('#crash-refresh').click();
+  await expect(page.locator('#crash-refresh')).toHaveText('Check again');
+  await page.locator('#sys-crash').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: path.join(ART, 'crash-card.png') });
+});
+
+test('PC tweaks are grouped; global NVIDIA settings apply (simulated)', async () => {
+  test.setTimeout(90_000);
+  await expect(page.locator('.tweak-group[data-group="gaming"] [data-tweak="gameMode"]')).toBeAttached({ timeout: 30_000 });
+  await expect(page.locator('.tweak-group[data-group="windows"] [data-tweak="startupDelay"]')).toBeAttached();
+  await expect(page.locator('.tweak-group[data-group="windows"] .tweak', { hasText: 'Bing' })).toContainText('sign out');
+
+  await expect(page.locator('#nv-badge')).toHaveText('Test mode');
+  await page.locator('#set-allowSystemChanges').check();
+  await expect(page.locator('#nv-refresh')).toBeEnabled();
+  await expect(page.locator('#nv-apply')).toBeDisabled();
+  await page.locator('#nv-refresh').selectOption('1');
+  await page.locator('#nv-maxFps').selectOption('custom');
+  await page.locator('#nv-maxFps-fps').fill('160');
+  await page.locator('#nv-maxFps-fps').dispatchEvent('change');
+  await page.locator('#nv-apply').click();
+  await expect(page.locator('.toast', { hasText: 'NVIDIA settings saved (test mode: simulated)' })).toBeVisible();
+  await expect(page.locator('#nv-apply')).toBeDisabled();
+  const g = await page.evaluate(async () => (await window.deism.graphics.state()) as { ok: boolean; data: { global: { key: string; value: number | null }[] } });
+  expect(g.data.global.find((x) => x.key === 'maxFps')!.value).toBe(160);
+  expect(g.data.global.find((x) => x.key === 'refresh')!.value).toBe(1);
+});
+
+test('per-game graphics panel: NVIDIA profile, frame cap and CPU priority', async () => {
+  test.setTimeout(90_000);
+  const saved = await page.evaluate(async () => {
+    const r = (await window.deism.games.save({ id: '', name: 'CS2', exes: ['cs2.exe'], enabled: true, eqPresetId: null, rgb: { enabled: false, color: '#5ee1ff' }, display: { enabled: false, brightness: 0, contrast: 0, gamma: 100, temperature: 0, vibrance: 50 }, powerPlan: 'unchanged', steamAppId: null })) as { ok: boolean };
+    return r.ok;
+  });
+  expect(saved).toBe(true);
+  // The screen loads profiles at start; reload so it shows the one saved above.
+  await page.reload();
+  await page.waitForSelector('body[data-ready="true"]', { timeout: 60_000 });
+  await page.locator('.nav-item[data-nav="games"]').click();
+  const card = page.locator('.card.profile', { hasText: 'CS2' });
+  await card.getByRole('button', { name: 'Graphics…' }).click();
+  const dlg = page.locator('#dialog');
+  await expect(dlg).toBeVisible();
+  await expect(dlg.locator('.nv-prof strong')).toHaveText('Counter-strike 2');
+  // The global choice shows what the global value is (set in the previous test).
+  await expect(dlg.locator('#nvg-maxFps option[value=""]')).toHaveText('Use global setting (160 fps)');
+  await dlg.locator('#nvg-maxFps').selectOption('custom');
+  await dlg.locator('#nvg-maxFps-fps').fill('237');
+  await dlg.locator('#nvg-maxFps-fps').dispatchEvent('change');
+  await dlg.locator('#nvg-lowLatency').selectOption('1');
+  await dlg.locator('#nvg-cpu').selectOption('high');
+  await page.screenshot({ path: path.join(ART, 'game-graphics.png') });
+  await page.locator('#dialog-ok').click();
+  await expect(page.locator('.toast', { hasText: 'CS2: graphics settings saved (test mode: simulated)' })).toBeVisible();
+
+  // Reopen: the choices stuck.
+  await card.getByRole('button', { name: 'Graphics…' }).click();
+  await expect(dlg.locator('#nvg-maxFps')).toHaveValue('custom');
+  await expect(dlg.locator('#nvg-maxFps-fps')).toHaveValue('237');
+  await expect(dlg.locator('#nvg-lowLatency')).toHaveValue('1');
+  await expect(dlg.locator('#nvg-cpu')).toHaveValue('high');
+  await page.locator('#nvg-reset').click();
+  await expect(page.locator('.toast', { hasText: 'CS2: graphics settings restored' })).toBeVisible();
+  const v = await page.evaluate(async () => {
+    const st = (await window.deism.games.state()) as { data: { profiles: { id: string; name: string }[] } };
+    const id = st.data.profiles.find((p) => p.name === 'CS2')!.id;
+    return ((await window.deism.graphics.game(id)) as { data: { cpuPriority: string | null; nvidia: { values: { key: string; value: number | null }[] } } }).data;
+  });
+  expect(v.cpuPriority).toBeNull();
+  expect(v.nvidia.values.every((x) => x.value === null)).toBe(true);
+});
+
+test('an error on screen is reported to the notification list', async () => {
+  await page.evaluate(() => window.setTimeout(() => { throw new Error('e2e boom'); }, 0));
+  await expect(page.locator('.toast', { hasText: 'Something went wrong on this screen' })).toBeVisible();
+  await page.locator('.toast', { hasText: 'Something went wrong on this screen' }).getByRole('button', { name: 'View' }).click();
+  await expect(page.locator('#alerts-list .alert', { hasText: 'e2e boom' })).toBeVisible();
+  await page.locator('#alerts-list .alert', { hasText: 'e2e boom' }).getByRole('button', { name: /Dismiss/ }).click();
+  await expect(page.locator('#alerts-list .alert', { hasText: 'e2e boom' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#alerts-panel')).toBeHidden();
+});

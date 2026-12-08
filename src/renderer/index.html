@@ -38,6 +38,21 @@
         <span>Search or run a command</span>
         <kbd>Ctrl K</kbd>
       </button>
+      <div class="alerts-wrap">
+        <button type="button" class="alerts-btn" id="alerts-btn" aria-label="Notifications" aria-expanded="false" aria-controls="alerts-panel">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15Z" /><path d="M10 20.5a2 2 0 0 0 4 0" /></svg>
+          <span class="alerts-count" id="alerts-count" hidden>0</span>
+        </button>
+        <section class="alerts-panel" id="alerts-panel" hidden aria-label="Notifications">
+          <header class="alerts-head">
+            <strong>Notifications</strong>
+            <button type="button" class="btn small ghost" id="alerts-check">Check now</button>
+            <button type="button" class="btn small ghost" id="alerts-readall">Mark all read</button>
+          </header>
+          <ul class="alerts-list" id="alerts-list"></ul>
+          <footer class="alerts-foot"><span class="muted small" id="alerts-checked"></span><button type="button" class="btn small ghost" id="alerts-clear">Clear all</button></footer>
+        </section>
+      </div>
       <div class="window-controls">
         <button type="button" class="wc" id="wc-min" aria-label="Minimize"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8" /></svg></button>
         <button type="button" class="wc" id="wc-max" aria-label="Maximize"><svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="2" width="8" height="8" rx="2" /></svg></button>
@@ -612,17 +627,28 @@
               </span>
             </label>
           </article>
-          <div class="grid-2">
-            <article class="card">
-              <div class="card-head"><h2 id="sys-performance">Recommended for gaming</h2><span class="badge" id="sys-rec-count"></span></div>
-              <ul class="rec-list" id="sys-recs"></ul>
-            </article>
-            <article class="card">
-              <div class="card-head"><h2>Quick switches</h2><button type="button" class="btn small" id="sys-restore">Restore originals</button></div>
-              <div class="tweak-list" id="sys-tweaks"></div>
-              <p class="muted small">Your choices are saved and put back automatically if a Windows update resets them. "Restore originals" returns everything to how it was before.</p>
-            </article>
-          </div>
+          <article class="card">
+            <div class="card-head"><h2 id="sys-performance">Recommended for gaming</h2><span class="badge" id="sys-rec-count"></span></div>
+            <ul class="rec-list" id="sys-recs"></ul>
+          </article>
+          <article class="card">
+            <div class="card-head"><h2 id="sys-tweaks-h">PC tweaks</h2><span class="badge" id="sys-tweak-count"></span><button type="button" class="btn small" id="sys-restore">Restore originals</button></div>
+            <div class="tweak-groups" id="sys-tweaks"><p class="muted">Reading your Windows settings…</p></div>
+            <p class="muted small">Your choices are saved and put back automatically if a Windows update resets them. "Restore originals" returns everything to how it was before.</p>
+          </article>
+          <article class="card crash-card">
+            <div class="card-head">
+              <h2 id="sys-crash">Crashes &amp; blue screens</h2>
+              <span class="badge" id="crash-badge">Checking…</span>
+              <button type="button" class="btn small" id="crash-refresh">Check again</button>
+            </div>
+            <div id="crash-body"><p class="muted">Reading Windows' crash records…</p></div>
+            <div class="crash-tools">
+              <button type="button" class="btn small" data-open-target="reliability">Open Reliability Monitor</button>
+              <button type="button" class="btn small" data-open-target="eventvwr">Open Event Viewer</button>
+              <button type="button" class="btn small" data-open-target="mdsched">Test my memory…</button>
+            </div>
+          </article>
           <article class="card">
             <div class="card-head"><h2 id="sys-overview">Your PC</h2><span class="muted small" id="sys-specs-time"></span></div>
             <div class="spec-grid" id="sys-specs"></div>
@@ -651,6 +677,15 @@
               <div id="rgb-body" class="rgb-body"></div>
             </article>
           </div>
+          <article class="card nv-card">
+            <div class="card-head">
+              <h2 id="sys-nvidia">NVIDIA settings</h2>
+              <span class="badge" id="nv-badge">Checking…</span>
+              <button type="button" class="btn small primary" id="nv-apply" disabled>Apply</button>
+            </div>
+            <p class="muted small">The global settings from the NVIDIA Control Panel's "Manage 3D settings". Every game uses these unless its own profile says otherwise. Set per-game settings with "Graphics…" on the Games page.</p>
+            <div class="nv-grid" id="nv-body"></div>
+          </article>
           <article class="card fans-card">
             <div class="card-head">
               <h2 id="sys-fans">Fans</h2>
@@ -906,6 +941,13 @@
                 <span>
                   <strong>Global hotkeys</strong>
                   <span class="muted"><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd> toggles Bypass and <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>P</kbd> switches to the next preset, even while a game has focus. Off by default because they can clash with other programs.</span>
+                </span>
+              </label>
+              <label class="setting">
+                <input type="checkbox" role="switch" class="switch" id="set-desktopAlerts" />
+                <span>
+                  <strong>Windows notifications for problems</strong>
+                  <span class="muted">When Deism Studio is in the background and finds something serious (a crash, a threat), show a Windows notification. Everything is always listed under the bell at the top.</span>
                 </span>
               </label>
             </article>

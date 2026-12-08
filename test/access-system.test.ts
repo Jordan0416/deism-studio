@@ -136,7 +136,7 @@ const baseSpecs = (): PcSpecs => ({
 
 describe('gaming recommendations', () => {
   it('flags real issues from real readings', () => {
-    const tweaks: TweakState[] = [{ id: 'mouseAccel', title: 'Mouse acceleration', description: '', recommended: false, recommendNote: '', on: true, available: true, original: null }];
+    const tweaks: TweakState[] = [{ id: 'mouseAccel', title: 'Mouse acceleration', description: '', group: 'gaming', applies: 'now', recommended: false, recommendNote: '', on: true, available: true, original: null }];
     const r = recommendations(baseSpecs(), tweaks);
     const ids = r.map((x) => x.id);
     expect(ids).toEqual(expect.arrayContaining(['refresh-\\\\.\\DISPLAY1', 'ram-xmp', 'whea', 'disk', 'hags', 'tweak-mouseAccel']));

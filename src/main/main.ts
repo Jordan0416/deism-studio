@@ -1,4 +1,4 @@
-import { BrowserWindow, Menu, Tray, app, clipboard, dialog, globalShortcut, nativeImage, safeStorage, session, shell } from 'electron';
+import { BrowserWindow, Menu, Notification, Tray, app, clipboard, dialog, globalShortcut, nativeImage, safeStorage, session, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
 import * as path from 'node:path';
@@ -26,6 +26,12 @@ import { DryRunFirmware, FirmwareService, RealFirmware } from './system/firmware
 import { HuntService, defaultHuntRoots, powershellInspector } from './security/hunt';
 import { AppUpdates, DryRunUpdater, WingetUpdater, defaultBigFileRoots } from './optimize/extras';
 import * as fsp from 'node:fs/promises';
+import { CrashService, readCrashData, sampleCrashData } from './system/crashes';
+import { DryRunDrs, GraphicsService, NvapiDrs, runJobElevated, runJobFile } from './system/nvidia';
+import { AlertCenter } from './alerts';
+import { crashAlerts } from '../shared/crash';
+import type { AlertDraft } from '../shared/types';
+import { recommendations } from '../shared/system';
 
 const lhmPortEnv = Number(process.env.DEISM_STUDIO_LHM_PORT);
 const lhmPort = process.env.DEISM_STUDIO_APO_CONFIG_DIR && Number.isInteger(lhmPortEnv) && lhmPortEnv > 1024 && lhmPortEnv < 65536 ? lhmPortEnv : null;
@@ -46,6 +52,13 @@ import { DryRunMedia, WindowsMedia } from './audio/media';
 
 const CLEANUP_FLAG = '--uninstall-cleanup';
 const isCleanup = process.argv.includes(CLEANUP_FLAG);
+/** Elevated helper run: apply one NVIDIA/CPU-priority job file the app wrote to its own temp folder, then exit. */
+const NV_FLAG = '--nvidia-apply';
+const nvJobFile = (() => {
+  const i = process.argv.indexOf(NV_FLAG);
+  const f = i >= 0 ? process.argv[i + 1] : undefined;
+  return f && path.isAbsolute(f) && path.basename(f) === 'job.json' && /^deism-nv-/.test(path.basename(path.dirname(f))) ? f : null;
+})();
 
 // Isolated profile for automated tests; never used unless explicitly set.
 const userDataOverride = process.env.DEISM_STUDIO_USER_DATA;
@@ -296,6 +309,8 @@ function ensureStartMenuShortcut(): void {
 
 if (isCleanup) {
   app.whenReady().then(runUninstallCleanup, () => app.exit(0));
+} else if (process.argv.includes(NV_FLAG)) {
+  app.whenReady().then(() => (nvJobFile ? runJobFile(nvJobFile) : undefined)).finally(() => app.exit(0));
 } else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -396,7 +411,98 @@ if (isCleanup) {
     const apps = new AppUpdates(testMode ? new DryRunUpdater() : new WingetUpdater());
     // BIOS / firmware: read-only checks; "Restart into BIOS" is simulated in test mode.
     const firmware = new FirmwareService(testMode ? new DryRunFirmware() : new RealFirmware(), path.join(dataDir, 'firmware-last.json'));
+    // Crashes: the real event log (read-only); test mode uses a fixed sample and a fixed PC description.
+    const crashes = new CrashService({
+      read: testMode ? async () => sampleCrashData() : readCrashData,
+      context: async () => {
+        if (testMode) return { cpuName: 'Intel(R) Core(TM) i9-14900K', microcode: '0x129', gpuNames: ['NVIDIA GeForce RTX 4080'], memoryBelowRated: true };
+        const s = await system.getSpecs();
+        const xmp = recommendations(s, []).find((r) => r.id === 'ram-xmp');
+        return { cpuName: s.cpu?.name ?? null, microcode: s.cpu?.microcode ?? null, gpuNames: s.gpus.map((g) => g.name), memoryBelowRated: xmp ? xmp.level !== 'good' : null };
+      },
+      dryRun: testMode,
+    });
+    // NVIDIA settings: real driver (read freely, save through the admin prompt if needed); test mode: in-memory driver.
+    const graphics = new GraphicsService(testMode ? new DryRunDrs() : new NvapiDrs(), {
+      elevate: (job) => runJobElevated(job, app.isPackaged ? { exe: process.execPath, args: [] } : { exe: process.execPath, args: [app.getAppPath()] }),
+    });
+    // Notification center: everything that needs attention, in one list.
+    let appUpdateCache: { at: number; drafts: AlertDraft[] } | null = null;
+    const alerts = new AlertCenter(path.join(dataDir, 'alerts.json'), {
+      sources: [
+        { name: 'crash', collect: async () => crashAlerts(await crashes.report(true)) },
+        {
+          name: 'security',
+          collect: async () =>
+            (await security.deep(false)).findings
+              .filter((f) => f.severity === 'high')
+              .map((f): AlertDraft => ({ id: `sec:${f.id}`.slice(0, 100), level: 'bad', source: 'security', title: f.title, detail: f.detail, action: { label: 'Open Security', page: 'security', section: 'sec-findings' } })),
+        },
+        {
+          name: 'hunt',
+          collect: async () => {
+            const hi = hunt.state().findings.filter((f) => f.severity === 'high');
+            return hi.length
+              ? [{ id: `hunt:${hi.map((f) => f.id).sort().join('').slice(0, 64)}`, level: 'bad', source: 'security', title: `${hi.length} hidden program${hi.length === 1 ? '' : 's'} need${hi.length === 1 ? 's' : ''} a look`, detail: hi.slice(0, 3).map((f) => f.name).join(', '), action: { label: 'Review', page: 'security', section: 'sec-hunt' } }]
+              : [];
+          },
+        },
+        {
+          name: 'bios',
+          collect: async () =>
+            (await firmware.snapshot(false)).checks
+              .filter((c) => c.status === 'change')
+              .map((c): AlertDraft => ({ id: `bios:${c.id}`, level: 'warn', source: 'todo', title: `BIOS: ${c.title}`, detail: c.reading, action: { label: 'Show me how', page: 'system', section: 'sys-bios' } })),
+        },
+        {
+          name: 'system',
+          collect: async () =>
+            (await system.snapshot()).recommendations
+              .filter((r) => r.level === 'warn')
+              .map((r): AlertDraft => ({ id: `rec:${r.id}`.slice(0, 100), level: 'warn', source: 'system', title: r.title, detail: r.detail, action: { label: 'Open System', page: 'system', section: 'sys-performance' } })),
+        },
+        {
+          name: 'apps',
+          collect: async () => {
+            // winget takes a while: at most every 6 hours.
+            if (appUpdateCache && Date.now() - appUpdateCache.at < 6 * 3600_000) return appUpdateCache.drafts;
+            const list = await apps.list();
+            const drafts: AlertDraft[] = list.length
+              ? [{ id: `apps:${list.map((a) => `${a.id}@${a.available}`).sort().join(',').slice(0, 100).replace(/[^\w:.\-]/g, '')}`, level: 'info', source: 'updates', title: `${list.length} app update${list.length === 1 ? '' : 's'} available`, detail: list.slice(0, 4).map((a) => a.name).join(', ') + (list.length > 4 ? ` and ${list.length - 4} more` : ''), action: { label: 'Update apps', page: 'optimize', section: 'opt-apps' } }]
+              : [];
+            appUpdateCache = { at: Date.now(), drafts };
+            return drafts;
+          },
+        },
+        {
+          name: 'updater',
+          collect: async () => {
+            const u = updater.get();
+            return (u.state === 'ready' || u.state === 'available') && u.version
+              ? [{ id: `upd:${u.version.replace(/[^\w.\-]/g, '')}`, level: 'info', source: 'updates', title: `Deism Studio ${u.version} is ${u.state === 'ready' ? 'ready to install' : 'available'}`, detail: u.state === 'ready' ? 'It installs when you restart the app.' : 'Open Settings → Updates to get it.', action: { label: 'Open Updates', page: 'settings', section: 'sec-updates' } }]
+              : [];
+          },
+        },
+      ],
+      onChange: (s) => send(IPC.alertsChanged, s),
+      onNew: (fresh) => {
+        // A Windows notification for urgent ones, only while the app is in the background.
+        if (testMode || !store.get().settings.desktopAlerts || !Notification.isSupported()) return;
+        if (mainWindow?.isFocused()) return;
+        const urgent = fresh.filter((a) => a.level === 'bad');
+        if (!urgent.length) return;
+        const first = urgent[0]!;
+        const n = new Notification({ title: urgent.length > 1 ? `${first.title} (+${urgent.length - 1} more)` : first.title, body: first.detail.slice(0, 180), silent: false });
+        n.on('click', () => {
+          showWindow();
+          send(IPC.alertsOpen, first.id);
+        });
+        n.show();
+      },
+    });
+    await alerts.load();
 
+    let alertTimer: NodeJS.Timeout | null = null;
     const onUnlocked = () => {
       if (access.isUnlocked) {
         games.start();
@@ -408,6 +514,12 @@ if (isCleanup) {
         if (store.get().settings.keepSecurityChoices) void security.reapply().catch(() => undefined);
         syncAi();
         applyHotkeys(ctrl, access);
+        // Notifications: a first look shortly after start (the checks run in the background), then every 30 minutes.
+        if (!alertTimer) {
+          setTimeout(() => void alerts.refresh(), testMode ? 1500 : 30_000).unref();
+          alertTimer = setInterval(() => void (access.isUnlocked ? alerts.refresh() : null), 30 * 60_000);
+          alertTimer.unref();
+        }
       } else {
         games.stopWatching();
         globalShortcut.unregisterAll();
@@ -460,6 +572,13 @@ if (isCleanup) {
           spawn('taskmgr.exe', ['/0', '/startup'], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
         } else if (t === 'taskschd') {
           spawn('mmc.exe', ['taskschd.msc'], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
+        } else if (t === 'eventvwr') {
+          spawn('mmc.exe', ['eventvwr.msc'], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
+        } else if (t === 'reliability') {
+          spawn('perfmon.exe', ['/rel'], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
+        } else if (t === 'mdsched') {
+          // Windows Memory Diagnostic asks itself whether to restart now or at the next start.
+          if (!testMode) spawn('mdsched.exe', [], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
         } else if (t === 'lhm-site') {
           await shell.openExternal('https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases');
         } else if (t === 'equalizerapo-site') {
@@ -504,6 +623,9 @@ if (isCleanup) {
         const uri = { threats: 'windowsdefender://threat', virus: 'windowsdefender://threatsettings', firewall: 'windowsdefender://network', apps: 'windowsdefender://appbrowser', update: 'ms-settings:windowsupdate' }[pg];
         await shell.openExternal(uri);
       },
+      crashes,
+      graphics,
+      alerts,
     });
 
     createWindow(ctrl);

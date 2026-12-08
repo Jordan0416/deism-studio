@@ -1389,3 +1389,114 @@ h2 { font-size: 14.5px; text-transform: none; letter-spacing: -0.005em; color: v
 .upd-bar { width: 100%; height: 6px; border-radius: 999px; background: rgba(255,255,255,.08); overflow: hidden; margin-top: 10px; }
 .upd-bar span { display: block; height: 100%; width: 0; background: var(--accent); border-radius: inherit; transition: width .3s ease; }
 .upd-pct { font: 600 12px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+/* ===================== Toasts (icon, action, close) ===================== */
+.toast { display: flex; align-items: flex-start; gap: 10px; padding: 10px 8px 10px 12px; background: var(--panel-solid); backdrop-filter: none; box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45); }
+.toast.leaving { opacity: 0; transform: translateX(10px); transition: opacity .15s, transform .15s; }
+.toast-icon { flex: none; width: 18px; height: 18px; margin-top: 1px; color: var(--accent); }
+.toast.success .toast-icon { color: var(--ok); }
+.toast.error .toast-icon { color: var(--danger); }
+.toast.warning .toast-icon { color: var(--warn); }
+.toast-icon svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.toast-msg { flex: 1; min-width: 0; padding-top: 1px; }
+.toast-act { flex: none; border: 1px solid var(--line-strong); background: transparent; color: var(--text); font: inherit; font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 999px; cursor: pointer; }
+.toast-act:hover { border-color: var(--accent); color: var(--accent); }
+.toast-x { flex: none; width: 22px; height: 22px; border: 0; border-radius: 50%; background: transparent; color: var(--faint); cursor: pointer; display: grid; place-items: center; }
+.toast-x:hover { background: rgba(255, 255, 255, 0.07); color: var(--text); }
+.toast-x svg, .alert-x svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+
+/* ===================== Notification bell + panel ===================== */
+.alerts-wrap { position: relative; -webkit-app-region: no-drag; }
+.alerts-btn { position: relative; width: 30px; height: 26px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); cursor: pointer; display: grid; place-items: center; }
+.alerts-btn:hover, .alerts-btn[aria-expanded="true"] { background: rgba(255, 255, 255, 0.08); color: var(--text); }
+.alerts-btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }
+.alerts-count { position: absolute; top: 1px; right: 1px; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 999px; background: var(--accent); color: #0b0e14; font: 700 9.5px/15px "Segoe UI", sans-serif; text-align: center; }
+.alerts-btn.has-bad .alerts-count { background: var(--danger); color: #fff; }
+.alerts-panel {
+  position: absolute; top: 32px; right: -4px; width: 380px; max-height: min(560px, 76vh); z-index: 70; display: flex; flex-direction: column;
+  background: var(--panel-solid); border: 1px solid var(--line-strong); border-radius: 18px; box-shadow: 0 18px 44px rgba(0, 0, 0, 0.6); overflow: hidden;
+}
+.alerts-head { display: flex; align-items: center; gap: 8px; padding: 12px 12px 10px 16px; border-bottom: 1px solid var(--line); }
+.alerts-head strong { font-size: 14px; margin-right: auto; }
+.alerts-list { list-style: none; margin: 0; padding: 6px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+.alert { position: relative; display: flex; gap: 8px; padding: 10px 8px 10px 14px; border-radius: 12px; }
+.alert::before { content: ""; position: absolute; left: 4px; top: 12px; bottom: 12px; width: 3px; border-radius: 3px; background: var(--faint); }
+.alert.bad::before { background: var(--danger); }
+.alert.warn::before { background: var(--warn); }
+.alert.info::before { background: var(--accent); }
+.alert:hover { background: rgba(255, 255, 255, 0.035); }
+.alert.unread { background: rgba(255, 255, 255, 0.045); }
+.alert-body { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+.alert-body strong { font-size: 13px; line-height: 1.35; }
+.alert-body p { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+.alert-body .btn { margin-top: 4px; }
+.alert-meta { display: flex; gap: 8px; font-size: 11px; color: var(--faint); }
+.alert-src { font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.alert.unread .alert-src::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--accent); vertical-align: 1px; }
+.alert-x { flex: none; align-self: flex-start; width: 22px; height: 22px; border: 0; border-radius: 50%; background: transparent; color: var(--faint); cursor: pointer; display: grid; place-items: center; }
+.alert-x:hover { background: rgba(255, 255, 255, 0.08); color: var(--text); }
+.alerts-empty { display: flex; flex-direction: column; gap: 4px; padding: 26px 16px; text-align: center; align-items: center; font-size: 13px; }
+.alerts-foot { padding: 6px 10px 10px 16px; border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; }
+
+/* ===================== PC tweaks (grouped) ===================== */
+.card-head:has(#sys-tweak-count) h2 { margin-right: auto; }
+.tweak-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 28px; }
+.tweak-groups > .dry-note { grid-column: 1 / -1; margin: 0; }
+.tweak-group h3 { font-size: 13px; font-weight: 600; color: var(--text); margin: 6px 0 2px; }
+@media (max-width: 1100px) { .tweak-groups { grid-template-columns: 1fr; } }
+
+/* ===================== Crashes & blue screens ===================== */
+.crash-card .card-head h2 { margin-right: auto; }
+#crash-body { display: flex; flex-direction: column; gap: 12px; margin-top: 4px; }
+.crash-verdict { padding: 14px 16px; border-radius: 16px; border: 1px solid var(--line); border-left: 4px solid var(--ok); background: rgba(255, 255, 255, 0.025); }
+.crash-verdict.warn { border-left-color: var(--warn); }
+.crash-verdict.bad { border-left-color: var(--danger); }
+.crash-verdict strong { font-size: 15px; }
+.crash-verdict p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+.crash-counts { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.crash-count { display: flex; flex-direction: column; gap: 1px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.02); }
+.crash-count b { font: 650 20px/1.1 "Segoe UI Variable Display", "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; }
+.crash-count span { font-size: 12px; color: var(--muted); }
+.crash-count.bad b { color: var(--danger); }
+.crash-count.warn b { color: var(--warn); }
+.crash-count.ok b { color: var(--ok); }
+.crash-count.zero b { color: var(--faint); }
+.crash-h { font-size: 13px; font-weight: 600; margin-top: 4px; }
+.crash-causes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.crash-cause { padding: 12px 14px; border-radius: 14px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.02); }
+.crash-cause.top { border-color: rgb(var(--accent-rgb) / 0.4); }
+.cause-head { display: flex; align-items: center; gap: 8px; }
+.crash-cause p { margin: 4px 0 0; font-size: 13px; }
+.cause-steps { margin: 8px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
+.crash-timeline { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.crash-timeline .ev { display: flex; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.crash-timeline .ev:last-child { border-bottom: 0; }
+.ev-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; margin-top: 6px; background: var(--warn); }
+.ev.bluescreen .ev-dot, .ev.sudden-restart .ev-dot { background: var(--danger); }
+.ev.forced-off .ev-dot { background: var(--muted); }
+.ev-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.ev-body > .muted { font-size: 12.5px; }
+.ev-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ev-time { margin-left: auto; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.crash-apps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.crash-apps li { padding: 10px 12px; border-radius: 14px; border: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; }
+.app-top { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.app-mods { display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; color: var(--muted); }
+.crash-dumps { margin: 0; }
+.crash-tools { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+
+/* ===================== NVIDIA settings ===================== */
+.nv-card .card-head h2 { margin-right: auto; }
+.nv-grid { display: flex; flex-direction: column; margin-top: 6px; }
+.nv-row { display: grid; grid-template-columns: minmax(0, 1fr) 270px; gap: 18px; align-items: center; padding: 11px 0; border-bottom: 1px solid var(--line); }
+.nv-row:last-child { border-bottom: 0; }
+.nv-label { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.nv-label strong { font-size: 13.5px; display: flex; align-items: center; gap: 8px; }
+.nv-ctl { display: flex; gap: 8px; align-items: center; }
+.nv-ctl select { flex: 1; min-width: 0; }
+.nv-ctl .fps-input { width: 84px; flex: none; }
+.nv-prof { display: flex; align-items: baseline; gap: 10px; padding: 10px 14px; border-radius: 14px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.025); }
+.nv-warn { margin: 0; color: var(--warn); font-size: 13px; }
+dialog.nv-dialog { width: min(760px, 94vw); }
+.nv-row.cpu { border-top: 1px solid var(--line); border-bottom: 0; }
+@media (max-width: 900px) { .nv-row { grid-template-columns: 1fr; gap: 8px; } }/* The open notification panel must sit above the page content (which shares z-index 1 with the title bar). */
+.titlebar:has(.alerts-panel:not([hidden])) { z-index: 5; }

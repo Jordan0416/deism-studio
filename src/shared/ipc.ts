@@ -5,7 +5,7 @@
 import { ValidationError, parseCurve, type EqCurve } from './eq';
 import { isPresetId, isUserPresetId, sanitizePresetName } from './presets';
 import { MAX_URL_INPUT, SEARCH_ENGINES, type SearchEngine } from './browser-url';
-import { ACCENTS, type Accent, BACKGROUNDS, type BackgroundStyle, BOOLEAN_SETTINGS, type FixId, type FolderKind, type ProtectionId, type Settings, type TweakId, WIDGETS, type WidgetId } from './types';
+import { ACCENTS, type Accent, BACKGROUNDS, type BackgroundStyle, BOOLEAN_SETTINGS, type FixId, type FolderKind, type ProtectionId, type Settings, type TweakId, TWEAK_IDS, WIDGETS, type WidgetId } from './types';
 
 export const IPC = {
   getState: 'ds:get-state',
@@ -133,9 +133,48 @@ export const IPC = {
   gamesTest: 'ds:games-test',
   gamesStop: 'ds:games-stop',
   gamesChanged: 'ds:games-changed',
+  // crashes, graphics, notifications
+  crashReport: 'ds:crash-report',
+  nvState: 'ds:nv-state',
+  nvGlobalApply: 'ds:nv-global-apply',
+  gameTune: 'ds:game-tune',
+  gameTuneApply: 'ds:game-tune-apply',
+  alertsState: 'ds:alerts-state',
+  alertsRefresh: 'ds:alerts-refresh',
+  alertsRead: 'ds:alerts-read',
+  alertsDismiss: 'ds:alerts-dismiss',
+  alertsClear: 'ds:alerts-clear',
+  alertsReport: 'ds:alerts-report',
+  alertsChanged: 'ds:alerts-changed',
+  alertsOpen: 'ds:alerts-open',
   // main -> renderer
   stateChanged: 'ds:state-changed',
 } as const;
+
+export function vAlertId(v: unknown): string {
+  if (typeof v !== 'string' || !/^[a-z]{2,10}:[\w:.\-]{1,120}$/i.test(v)) throw new ValidationError('Unknown notification');
+  return v;
+}
+
+export function vAlertIds(v: unknown): string[] | 'all' {
+  if (v === 'all') return 'all';
+  if (!Array.isArray(v) || v.length > 200) throw new ValidationError('Unknown notifications');
+  return v.map(vAlertId);
+}
+
+/** An error the renderer caught, for the notification center. */
+export function vAlertReport(v: unknown): { where: string; message: string } {
+  const o = obj(v, 'report');
+  onlyKeys(o, ['where', 'message'], 'report');
+  if (typeof o.message !== 'string' || typeof o.where !== 'string') throw new ValidationError('Bad report');
+  return { where: o.where.replace(/[^\w .:/-]/g, '').slice(0, 60), message: o.message.slice(0, 500) };
+}
+
+export function vGameTuneApply(v: unknown): { id: string; nvidia: unknown; cpu: unknown } {
+  const o = obj(v, 'request');
+  onlyKeys(o, ['id', 'nvidia', 'cpu'], 'graphics');
+  return { id: vProfileId(o.id), nvidia: o.nvidia ?? {}, cpu: 'cpu' in o ? o.cpu : undefined };
+}
 
 function obj(v: unknown, what: string): Record<string, unknown> {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new ValidationError(`${what} must be an object`);
@@ -257,12 +296,10 @@ export function vSettingsPatch(v: unknown): Partial<Settings> {
 
 // ----- system / games / window --------------------------------------------
 
-const TWEAK_IDS: readonly TweakId[] = ['gameMode', 'gameDvr', 'mouseAccel', 'highPerformance'];
-
 export function vSetTweak(v: unknown): { id: TweakId; on: boolean } {
   const o = obj(v, 'request');
   onlyKeys(o, ['id', 'on'], 'tweak');
-  if (!TWEAK_IDS.includes(o.id as TweakId)) throw new ValidationError('Unknown setting');
+  if (!(TWEAK_IDS as readonly string[]).includes(o.id as string)) throw new ValidationError('Unknown setting');
   return { id: o.id as TweakId, on: vBool(o.on, 'on') };
 }
 
@@ -274,7 +311,7 @@ export function vHexColor(v: unknown): string {
 }
 
 /** Windows Settings pages / web pages the renderer may ask main to open, plus detected vendor apps ("vendor:<id>"). */
-export const OPEN_TARGETS = ['ms-settings:display-advanced', 'ms-settings:display-advancedgraphics', 'ms-settings:gaming-gamemode', 'ms-settings:sound', 'openrgb-site', 'equalizerapo-site', 'lhm-site', 'taskmgr', 'taskschd'] as const;
+export const OPEN_TARGETS = ['ms-settings:display-advanced', 'ms-settings:display-advancedgraphics', 'ms-settings:gaming-gamemode', 'ms-settings:sound', 'openrgb-site', 'equalizerapo-site', 'lhm-site', 'taskmgr', 'taskschd', 'eventvwr', 'reliability', 'mdsched'] as const;
 export type OpenTarget = (typeof OPEN_TARGETS)[number] | `vendor:${string}` | `mixer:${string}` | `watch:${string}`;
 
 export function vOpenTarget(v: unknown): OpenTarget {

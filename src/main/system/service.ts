@@ -39,12 +39,26 @@ const GAMEBAR = 'HKCU\\Software\\Microsoft\\GameBar';
 const GCS = 'HKCU\\System\\GameConfigStore';
 const DVR = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR';
 
+const ADVANCED = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced';
+const CDM = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager';
+const SEARCH = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Search';
+const BG_APPS = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\BackgroundAccessApplications';
+const PERSONALIZE = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize';
+const SERIALIZE = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Serialize';
+/** Tips, "suggested" apps in Start, lock-screen ads, the post-update welcome page, silently installed promo apps. */
+const CDM_VALUES = ['SubscribedContent-338389Enabled', 'SubscribedContent-310093Enabled', 'SubscribedContent-338388Enabled', 'SubscribedContent-338387Enabled', 'SystemPaneSuggestionsEnabled', 'SoftLandingEnabled', 'SilentInstalledAppsEnabled', 'RotatingLockScreenOverlayEnabled'];
+const FSE_VALUES = ['GameDVR_FSEBehaviorMode', 'GameDVR_FSEBehavior', 'GameDVR_HonorUserFSEBehaviorMode', 'GameDVR_DXGIHonorFSEWindowsCompatible'];
+
 interface TweakDef {
   id: TweakId;
   title: string;
   description: string;
+  group: 'gaming' | 'windows';
+  applies: 'now' | 'signin';
   recommended: boolean | null;
   recommendNote: string;
+  /** Value Gaming Boost sets; undefined = Boost leaves it alone. */
+  boost?: boolean;
 }
 
 export const TWEAKS: readonly TweakDef[] = [
@@ -52,29 +66,123 @@ export const TWEAKS: readonly TweakDef[] = [
     id: 'gameMode',
     title: 'Game Mode',
     description: 'Windows gives the game priority and holds back Windows Update installs and notifications while you play.',
+    group: 'gaming',
+    applies: 'now',
     recommended: true,
     recommendNote: 'Recommended on. Low risk and on by default in current Windows.',
+    boost: true,
   },
   {
     id: 'gameDvr',
     title: 'Background recording (Game DVR)',
     description: 'Continuously records the last moments of gameplay so you can save clips. Manual recording still works when this is off.',
+    group: 'gaming',
+    applies: 'now',
     recommended: false,
     recommendNote: 'Recommended off. Background recording uses GPU encoder time and disk writes during play.',
+    boost: false,
   },
   {
     id: 'mouseAccel',
     title: 'Enhance pointer precision (mouse acceleration)',
     description: 'Makes the pointer travel further when you move the mouse faster.',
+    group: 'gaming',
+    applies: 'now',
     recommended: false,
     recommendNote: 'Recommended off for aiming. The same hand movement then always moves the same distance.',
+    boost: false,
   },
   {
     id: 'highPerformance',
     title: 'High performance power plan',
     description: 'Keeps the CPU at higher clocks instead of saving power.',
+    group: 'gaming',
+    applies: 'now',
     recommended: null,
     recommendNote: 'Optional. Small gains in some games for more power and heat. Game profiles can use it only while you play.',
+    boost: true,
+  },
+  {
+    id: 'accessibilityKeys',
+    title: 'Sticky Keys and Filter Keys shortcuts',
+    description: 'Pressing Shift five times (or holding right Shift) pops up a "turn on Sticky Keys?" box that throws you out of the game. The features still work from Settings when this is off.',
+    group: 'gaming',
+    applies: 'now',
+    recommended: false,
+    recommendNote: 'Recommended off for gaming, unless you use these accessibility features.',
+    boost: false,
+  },
+  {
+    id: 'fullscreenOptim',
+    title: 'Fullscreen optimizations',
+    description: 'Windows runs "exclusive" fullscreen games as a borderless window, so Alt+Tab and overlays are smoother. Turning it off gives true exclusive fullscreen again, which some players prefer for older games.',
+    group: 'gaming',
+    applies: 'now',
+    recommended: null,
+    recommendNote: 'Optional. Results vary by game; most modern games are fine with it on.',
+  },
+  {
+    id: 'gameBarButton',
+    title: 'Open Game Bar with the controller\'s Xbox button',
+    description: 'The Xbox button on a controller opens Windows Game Bar on top of your game.',
+    group: 'gaming',
+    applies: 'now',
+    recommended: null,
+    recommendNote: 'Optional. Turn it off if the Xbox button keeps opening Game Bar by accident.',
+  },
+  {
+    id: 'fileExtensions',
+    title: 'Show file extensions',
+    description: 'Shows the real type of every file in File Explorer, so "invoice.pdf.exe" can\'t pass as a PDF. Open File Explorer windows update after a refresh (F5).',
+    group: 'windows',
+    applies: 'now',
+    recommended: true,
+    recommendNote: 'Recommended on: one of the simplest protections against disguised malware.',
+  },
+  {
+    id: 'tipsAds',
+    title: 'Tips, suggestions and ads in Windows',
+    description: '"Suggested" apps in Start, tips pop-ups, lock-screen ads, the welcome page after updates, and promotional apps Windows installs by itself.',
+    group: 'windows',
+    applies: 'now',
+    recommended: false,
+    recommendNote: 'Recommended off. Nothing useful is lost.',
+  },
+  {
+    id: 'webSearch',
+    title: 'Web results in Start menu search',
+    description: 'Searching in the Start menu also searches Bing. Off makes Start search local-only, quicker and more private.',
+    group: 'windows',
+    applies: 'signin',
+    recommended: false,
+    recommendNote: 'Recommended off if you only use Start to open apps and files.',
+  },
+  {
+    id: 'backgroundApps',
+    title: 'Let Store apps run in the background',
+    description: 'Microsoft Store apps can keep running and use memory and network when closed. Some (Mail, Phone Link) then can\'t notify you while closed.',
+    group: 'windows',
+    applies: 'now',
+    recommended: null,
+    recommendNote: 'Optional. Off frees a little memory and CPU.',
+  },
+  {
+    id: 'transparency',
+    title: 'Transparency effects',
+    description: 'The see-through blur on the taskbar, Start menu and Action Center.',
+    group: 'windows',
+    applies: 'now',
+    recommended: null,
+    recommendNote: 'Optional. Off saves a tiny amount of GPU work.',
+  },
+  {
+    id: 'startupDelay',
+    title: 'Startup apps delay',
+    description: 'Windows waits about 10 seconds after you sign in before starting your startup apps. Off starts them right away.',
+    group: 'windows',
+    applies: 'signin',
+    recommended: null,
+    recommendNote: 'Optional. Off makes startup apps appear sooner; the desktop may feel busier for a moment.',
   },
 ];
 
@@ -94,7 +202,7 @@ interface PersistedSystem {
 }
 
 const EMPTY_STATE = (): PersistedSystem => ({ originals: {}, originalPlan: null, baseColor: null, origVibrance: null, rgbColor: null, rgbAuto: false, chosen: {} });
-const TWEAK_ID_LIST: readonly TweakId[] = ['gameMode', 'gameDvr', 'mouseAccel', 'highPerformance'];
+const TWEAK_ID_LIST: readonly TweakId[] = TWEAKS.map((t) => t.id);
 const boolMap = (v: unknown): Partial<Record<TweakId, boolean>> => {
   const out: Partial<Record<TweakId, boolean>> = {};
   if (typeof v === 'object' && v) for (const id of TWEAK_ID_LIST) if (typeof (v as Record<string, unknown>)[id] === 'boolean') out[id] = (v as Record<TweakId, boolean>)[id];
@@ -209,6 +317,26 @@ export class SystemService {
         const has = plans.some((p) => p.guid === POWER_HIGH);
         return { on: has ? plans.find((p) => p.active)?.guid === POWER_HIGH : null, available: has };
       }
+      case 'accessibilityKeys':
+        return { on: await b.getAccessKeys(), available: true };
+      case 'fullscreenOptim':
+        return { on: (await b.regGetDword(GCS, 'GameDVR_FSEBehaviorMode')) !== 2, available: true };
+      case 'gameBarButton':
+        return { on: ((await b.regGetDword(GAMEBAR, 'UseNexusForGameBarEnabled')) ?? 1) !== 0, available: true };
+      case 'fileExtensions':
+        return { on: ((await b.regGetDword(ADVANCED, 'HideFileExt')) ?? 1) === 0, available: true };
+      case 'tipsAds': {
+        const vals = await Promise.all(CDM_VALUES.map((n) => b.regGetDword(CDM, n)));
+        return { on: vals.some((v) => (v ?? 1) !== 0), available: true };
+      }
+      case 'webSearch':
+        return { on: ((await b.regGetDword(SEARCH, 'BingSearchEnabled')) ?? 1) !== 0, available: true };
+      case 'backgroundApps':
+        return { on: (await b.regGetDword(BG_APPS, 'GlobalUserDisabled')) !== 1, available: true };
+      case 'transparency':
+        return { on: ((await b.regGetDword(PERSONALIZE, 'EnableTransparency')) ?? 1) !== 0, available: true };
+      case 'startupDelay':
+        return { on: (await b.regGetDword(SERIALIZE, 'StartupDelayInMSec')) !== 0, available: true };
     }
   }
 
@@ -237,7 +365,38 @@ export class SystemService {
           const back = this.state.originalPlan && this.state.originalPlan !== POWER_HIGH ? this.state.originalPlan : POWER_BALANCED;
           await b.setPowerPlan(back);
         }
+        return;
       }
+      case 'accessibilityKeys':
+        await b.setAccessKeys(on);
+        return;
+      case 'fullscreenOptim':
+        // Off = the values Windows' own compatibility tab writes for "Disable fullscreen optimizations", system-wide.
+        for (const n of FSE_VALUES) await b.regSetDword(GCS, n, on ? 0 : n === 'GameDVR_FSEBehaviorMode' || n === 'GameDVR_FSEBehavior' ? 2 : 1);
+        return;
+      case 'gameBarButton':
+        await b.regSetDword(GAMEBAR, 'UseNexusForGameBarEnabled', on ? 1 : 0);
+        return;
+      case 'fileExtensions':
+        await b.regSetDword(ADVANCED, 'HideFileExt', on ? 0 : 1);
+        return;
+      case 'tipsAds':
+        for (const n of CDM_VALUES) await b.regSetDword(CDM, n, on ? 1 : 0);
+        return;
+      case 'webSearch':
+        await b.regSetDword(SEARCH, 'BingSearchEnabled', on ? 1 : 0);
+        await b.regSetDword(SEARCH, 'CortanaConsent', on ? 1 : 0);
+        return;
+      case 'backgroundApps':
+        await b.regSetDword(BG_APPS, 'GlobalUserDisabled', on ? 0 : 1);
+        await b.regSetDword(SEARCH, 'BackgroundAppGlobalToggle', on ? 1 : 0);
+        return;
+      case 'transparency':
+        await b.regSetDword(PERSONALIZE, 'EnableTransparency', on ? 1 : 0);
+        return;
+      case 'startupDelay':
+        if (on) await b.regDelete(SERIALIZE, 'StartupDelayInMSec');
+        else await b.regSetDword(SERIALIZE, 'StartupDelayInMSec', 0);
     }
   }
 
@@ -295,7 +454,7 @@ export class SystemService {
 
   /** The value each switch takes when Gaming Boost is on. */
   private boostTargets(): [TweakId, boolean][] {
-    return TWEAKS.map((t) => [t.id, t.recommended ?? true] as [TweakId, boolean]);
+    return TWEAKS.filter((t) => t.boost !== undefined).map((t) => [t.id, t.boost!] as [TweakId, boolean]);
   }
 
   async setBoost(on: boolean): Promise<void> {

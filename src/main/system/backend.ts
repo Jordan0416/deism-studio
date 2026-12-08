@@ -19,6 +19,9 @@ export interface SystemBackend {
   readonly dryRun: boolean;
   regGetDword(key: string, name: string): Promise<number | null>;
   regSetDword(key: string, name: string, value: number): Promise<void>;
+  regDelete(key: string, name: string): Promise<void>;
+  getAccessKeys(): Promise<boolean | null>;
+  setAccessKeys(on: boolean): Promise<void>;
   powerPlans(): Promise<PowerPlan[]>;
   setPowerPlan(guid: string): Promise<void>;
   getMouseAccel(): Promise<boolean | null>;
@@ -35,11 +38,17 @@ export const REG_ALLOW: readonly string[] = [
   'HKCU\\Software\\Microsoft\\GameBar',
   'HKCU\\System\\GameConfigStore',
   'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR',
+  'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced',
+  'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager',
+  'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Search',
+  'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\BackgroundAccessApplications',
+  'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize',
+  'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Serialize',
 ];
 export const POWER_HIGH = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c';
 export const POWER_BALANCED = '381b4222-f694-41f0-9685-ff5bb260df2e';
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const NAME_RE = /^[A-Za-z0-9_]{1,64}$/;
+const NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 function run(file: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -78,6 +87,19 @@ export class RealBackend implements SystemBackend {
     checkReg(key, name);
     if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) throw new Error('Invalid DWORD');
     await run('reg.exe', ['add', key, '/v', name, '/t', 'REG_DWORD', '/d', String(value), '/f']);
+  }
+
+  async regDelete(key: string, name: string): Promise<void> {
+    checkReg(key, name);
+    await run('reg.exe', ['delete', key, '/v', name, '/f']).catch(() => undefined); // already gone is fine
+  }
+
+  async getAccessKeys(): Promise<boolean | null> {
+    return native.getAccessibilityShortcuts();
+  }
+
+  async setAccessKeys(on: boolean): Promise<void> {
+    if (!native.setAccessibilityShortcuts(on)) throw new Error('Windows did not accept the keyboard shortcut setting');
   }
 
   async powerPlans(): Promise<PowerPlan[]> {
@@ -137,12 +159,29 @@ export class DryRunBackend implements SystemBackend {
     checkReg(key, name);
     const k = `${key}\\${name}`;
     if (this.reg.has(k)) return this.reg.get(k)!;
+    if (this.deleted.has(k)) return null;
     return this.base ? this.base.regGetDword(key, name) : null;
   }
   async regSetDword(key: string, name: string, value: number): Promise<void> {
     checkReg(key, name);
+    this.deleted.delete(`${key}\\${name}`);
     this.reg.set(`${key}\\${name}`, value);
     this.writes.push(`reg ${key}\\${name}=${value}`);
+  }
+  private deleted = new Set<string>();
+  private access: boolean | null = null;
+  async regDelete(key: string, name: string): Promise<void> {
+    checkReg(key, name);
+    this.reg.delete(`${key}\\${name}`);
+    this.deleted.add(`${key}\\${name}`);
+    this.writes.push(`reg delete ${key}\\${name}`);
+  }
+  async getAccessKeys(): Promise<boolean | null> {
+    return this.access ?? (this.base ? this.base.getAccessKeys() : true);
+  }
+  async setAccessKeys(on: boolean): Promise<void> {
+    this.access = on;
+    this.writes.push(`accesskeys ${on}`);
   }
   async powerPlans(): Promise<PowerPlan[]> {
     const plans = this.fake.plans ?? (this.base ? await this.base.powerPlans() : [

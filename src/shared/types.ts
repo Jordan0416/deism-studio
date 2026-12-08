@@ -55,6 +55,8 @@ export interface Settings {
   titleScreen: boolean;
   /** Check GitHub when the app opens and install a newer version right away. */
   updateOnLaunch: boolean;
+  /** Show a Windows notification for crashes, threats and other urgent alerts while the app is in the background. */
+  desktopAlerts: boolean;
 }
 
 export const WIDGETS = ['health', 'music', 'usage', 'boost', 'sound', 'apo', 'storage', 'links', 'notes', 'security', 'fans', 'network', 'game', 'check', 'info'] as const;
@@ -64,7 +66,7 @@ export const DEFAULT_WIDGETS: readonly WidgetId[] = ['health', 'music', 'usage',
 export type BackgroundStyle = 'topo' | 'dots' | 'ridges' | 'grain' | 'static';
 export const BACKGROUNDS: readonly BackgroundStyle[] = ['topo', 'dots', 'ridges', 'grain', 'static'];
 
-export const BOOLEAN_SETTINGS = ['autoHeadroom', 'liveApply', 'curveIncludesPreamp', 'globalHotkeys', 'closeToTray', 'allowSystemChanges', 'autoProfiles', 'introAnimation', 'onboarded', 'gamingBoost', 'clock24', 'skipSecurityConfirm', 'keepSecurityChoices', 'aiBridge', 'titleScreen', 'updateOnLaunch'] as const;
+export const BOOLEAN_SETTINGS = ['autoHeadroom', 'liveApply', 'curveIncludesPreamp', 'globalHotkeys', 'closeToTray', 'allowSystemChanges', 'autoProfiles', 'introAnimation', 'onboarded', 'gamingBoost', 'clock24', 'skipSecurityConfirm', 'keepSecurityChoices', 'aiBridge', 'titleScreen', 'updateOnLaunch', 'desktopAlerts'] as const;
 
 export const DEFAULT_SETTINGS: Settings = Object.freeze({
   autoHeadroom: true,
@@ -92,6 +94,7 @@ export const DEFAULT_SETTINGS: Settings = Object.freeze({
   aiBridge: false,
   titleScreen: true,
   updateOnLaunch: true,
+  desktopAlerts: true,
 });
 
 export interface UpdateStatus {
@@ -135,12 +138,30 @@ export interface DisplayInfo {
   maxRefreshHz: number;
 }
 
-export type TweakId = 'gameMode' | 'gameDvr' | 'mouseAccel' | 'highPerformance';
+export const TWEAK_IDS = [
+  'gameMode',
+  'gameDvr',
+  'mouseAccel',
+  'highPerformance',
+  'fullscreenOptim',
+  'accessibilityKeys',
+  'gameBarButton',
+  'fileExtensions',
+  'tipsAds',
+  'webSearch',
+  'backgroundApps',
+  'transparency',
+  'startupDelay',
+] as const;
+export type TweakId = (typeof TWEAK_IDS)[number];
 
 export interface TweakState {
   id: TweakId;
   title: string;
   description: string;
+  group: 'gaming' | 'windows';
+  /** When the change takes effect. */
+  applies: 'now' | 'signin';
   /** What we recommend for gaming; null = depends / optional. */
   recommended: boolean | null;
   recommendNote: string;
@@ -440,6 +461,38 @@ export interface Measurement {
 export interface Notice {
   level: 'info' | 'warning' | 'error';
   message: string;
+}
+
+/** Notification center item. The action takes you to a page (and section) in the app. */
+export interface AlertAction {
+  label: string;
+  page: string;
+  section?: string;
+}
+
+export interface AlertDraft {
+  id: string;
+  level: 'bad' | 'warn' | 'info';
+  source: 'crash' | 'security' | 'updates' | 'system' | 'app' | 'todo';
+  title: string;
+  detail: string;
+  at?: string;
+  action: AlertAction | null;
+}
+
+export interface AppAlert extends AlertDraft {
+  at: string;
+  read: boolean;
+  /** How many times it happened (app errors). */
+  count: number;
+  /** Which check produced it (internal). */
+  origin: string;
+}
+
+export interface AlertsState {
+  items: AppAlert[];
+  unread: number;
+  checkedAt: string | null;
 }
 
 export interface AppSnapshot {

@@ -140,6 +140,25 @@ const api = {
     updates: () => call(IPC.appUpdates),
     upgrade: (id: string) => call(IPC.appUpgrade, id),
   },
+  crashes: {
+    report: (refresh: boolean) => call(IPC.crashReport, refresh),
+  },
+  graphics: {
+    state: () => call(IPC.nvState),
+    applyGlobal: (change: unknown) => call(IPC.nvGlobalApply, change),
+    game: (profileId: string) => call(IPC.gameTune, profileId),
+    applyGame: (req: unknown) => call(IPC.gameTuneApply, req),
+  },
+  alerts: {
+    state: () => call(IPC.alertsState),
+    refresh: () => call(IPC.alertsRefresh),
+    read: (ids: unknown) => call(IPC.alertsRead, ids),
+    dismiss: (id: string) => call(IPC.alertsDismiss, id),
+    clear: () => call(IPC.alertsClear),
+    report: (where: string, message: string) => call(IPC.alertsReport, { where, message }),
+    onChanged: (cb: (s: unknown) => void) => on(IPC.alertsChanged, cb),
+    onOpen: (cb: (id: unknown) => void) => on(IPC.alertsOpen, cb),
+  },
   firmware: {
     state: (refresh: boolean) => call(IPC.firmwareState, refresh),
     restart: (target: 'firmware' | 'advanced') => call(IPC.firmwareRestart, target),

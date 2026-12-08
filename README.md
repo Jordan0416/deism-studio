@@ -96,13 +96,18 @@ Notes:
   - switches not set to the recommended value
 
   Each item has a one-click fix where one exists.
-- **Quick switches**, each marked Recommended or Optional:
-  - Game Mode
-  - Background recording (Game DVR)
-  - Enhance pointer precision (mouse acceleration)
-  - High performance power plan
+- **PC tweaks**, in two groups, each marked Recommended or Optional:
+  - **Gaming:** Game Mode, background recording (Game DVR), enhance pointer precision (mouse acceleration), high performance power plan, Sticky/Filter/Toggle Keys shortcuts (the Shift-five-times popup), fullscreen optimizations, the controller's Xbox button opening Game Bar.
+  - **Windows:** show file extensions, tips/suggestions/ads (Start, lock screen, Settings), web results in Start search, background apps, transparency effects, startup delay for startup apps.
 
-  All are per-user and need no admin rights: registry values under three allow-listed HKCU keys, `powercfg /setactive`, and `SystemParametersInfo`. The original value is saved before the first change, and **Restore originals** puts everything back.
+  All are per-user and need no admin rights: registry values under allow-listed HKCU keys, `powercfg /setactive`, and `SystemParametersInfo`. Tweaks that only take effect after signing out and back in (web search, startup delay) say so. The original value is saved before the first change, and **Restore originals** puts everything back.
+- **Crashes & blue screens.** Reads Windows' own records for the last 90 days, read-only (a fixed PowerShell script; no admin rights):
+  - System log: Kernel-Power 41 (unexpected restart, with the stop code if there was one and whether the power button was held), EventLog 6008 (when the PC was last alive), BugCheck 1001 (the blue screen's stop code), Display 4101 (graphics driver resets), WHEA-Logger hardware errors, disk/NTFS/NVMe errors, and normal shutdowns for comparison.
+  - Application log: app crashes (1000) and freezes (1002) with the faulting module, and LiveKernelEvent reports.
+  - Whether crash dumps and automatic restart after a blue screen are on.
+
+  It pairs the events that belong to one crash, sorts them into blue screens, sudden restarts (no blue screen: the PC reset or lost power), power-button shutdowns, GPU resets and hardware/drive errors, and explains each stop code in plain words (about 35 codes, such as 0xD1 driver, 0x124 hardware, 0x116 graphics). Causes are ranked by how many events point at them and come with steps, using what the app knows about the PC: an Intel 13th/14th Gen CPU with microcode older than 0x12B gets the BIOS update and "Intel Default Settings" steps, memory running below its rating gets the XMP steps, and NVIDIA crash modules (`nvwgf2umx.dll`, `nvlddmkm`) are named. Buttons open Reliability Monitor, Event Viewer and Windows Memory Diagnostic (after a confirmation, since it restarts the PC).
+- **NVIDIA settings (global).** The global settings from the NVIDIA Control Panel's "Manage 3D settings" (the driver's base profile): max frame rate, low latency mode, power management mode, vertical sync, texture filtering quality, threaded optimization and preferred refresh rate. Read and written through NVAPI's driver settings (DRS) interface, the same storage the NVIDIA Control Panel uses, so they stay after Deism Studio closes. "Driver default" removes the value. Needs "Allow changes". Low latency mode offers Off/On only: the driver on the development PC didn't recognise the setting ids found for Ultra.
 - **Your PC.** CPU (with microcode revision), GPUs (VRAM, driver), memory (modules, running vs. rated speed), motherboard/BIOS, displays (current vs. maximum refresh), storage, Windows build, WHEA count. Read-only.
 - **Screen colour.** Brightness, contrast, gamma and warm↔cool for all monitors via the Windows gamma ramp, plus **NVIDIA digital vibrance** (NVAPI) on NVIDIA GPUs. The previous ramps and vibrance are captured first. Reset, and quitting the app, restore them.
 - **RGB lighting.** Through **OpenRGB**: install it, open it, enable its SDK server (port 6742), then click Connect. Set every LED (fans, strips, RAM, …) to a colour; **Restore previous colours** puts back what OpenRGB reported before. Close L-Connect 3 while OpenRGB runs, since both talk to the same Lian Li hub.
@@ -138,6 +143,14 @@ Each profile has:
 - screen colour and vibrance
 - a power plan
 - an on/off switch
+
+**Graphics…** on each profile opens a per-game panel like the NVIDIA Control Panel's "Program Settings":
+- the same seven NVIDIA settings as the global card, each with "Use global setting (current global value)" or a value for this game. A "Set by NVIDIA" marker shows values NVIDIA's driver ships for the game.
+- the NVIDIA profile in use: NVIDIA's own one when the driver knows the game (for example "Counter-strike 2"), otherwise one named "Deism Studio - <game>" is created on Apply with the profile's programs.
+- **CPU priority** (Normal, Above normal, High): written as Windows' per-program `PerfOptions\CpuPriorityClass` (Image File Execution Options), so Windows applies it each time the game starts. It's under HKLM, so it asks for administrator permission.
+- **Restore defaults** removes every value set for the game and the CPU priority.
+
+NVIDIA changes are made in the app's own process. If the driver answers "needs administrator rights", or for CPU priority, the app starts a second copy of itself through the Windows permission prompt (`--nvidia-apply <job.json>`). That copy accepts only a validated job file from a `deism-nv-*` temp folder, makes the changes, and exits.
 
 With **Auto-switch** on, the app checks running processes every 3 seconds (`tasklist`). When a profiled game starts, the profile is applied. When it exits (or you press Stop/Restore), the previous EQ, power plan, screen colour and RGB are restored. **Test now** applies a profile manually. Screen colour, RGB and power plan only apply when "Allow changes" is on; the EQ preset always applies.
 
@@ -268,6 +281,16 @@ Paste one in G HUB → profile → Scripting. G HUB has no API for installing sc
 ## Game pictures
 
 Profile cards and the "Find my games" list show the game's official Steam header image, looked up by Steam app id. Games from other launchers are found by name in Steam's store search, and only an exact or close name match is accepted. For games not on Steam (e.g. VALORANT), a letter tile is shown, or you can **Change picture…** in the profile editor. Pictures are cached in the profile folder and shown as data URLs.
+## Notifications
+
+The bell in the title bar collects what needs attention, newest and most serious first:
+- **Crashes:** a blue screen, sudden restart, freeze, GPU reset or hardware error in the last 14 days ("See why" opens the crash card).
+- **Security:** high-severity findings from the deep check and the threat hunt.
+- **To do:** BIOS items worth changing, gaming recommendations, app updates, a new Deism Studio version.
+- **App errors:** unexpected errors from the app itself (including errors on screen), grouped with a count, so bugs don't vanish silently.
+
+It checks 30 seconds after unlock and then every 30 minutes, or on **Check now**. Opening the list marks it read; read and dismissed items are remembered (`alerts.json`). A new serious item shows a toast with **View** once; while the app is in the background, crash and threat alerts also show a Windows notification (Settings → System → "Windows notifications for problems", on by default). Clicking it opens the list.
+
 ## Gaming Boost
 
 One switch (Dashboard and System page) that turns on every recommended gaming switch:
@@ -501,7 +524,11 @@ What was run on the development PC (Windows 10 Pro 19045, Node 24.15, Electron 4
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | passes |
-| `npm test`: 286 Vitest tests in 21 files | all pass |
+| `npm test`: 309 Vitest tests in 22 files | all pass |
+| Crash analyzer, read-only on the development PC | 1.1 s: 19 sudden restarts and 0 blue screens in 90 days against 41 normal shutdowns. Ranked causes: CPU instability (Intel 13th/14th Gen), then the power supply |
+| NVIDIA settings, read-only on the development PC (RTX 4080) | 741 ms: Base Profile read (preferred refresh rate set); NVIDIA's own Counter-Strike 2 and Rainbow Six Siege profiles found by program name |
+| NVIDIA writes in an unsaved driver session on the development PC | all seven settings set and read back, "use global" removed a value, a profile was created for an unknown program, and a global change applied. The session was then closed without saving, and a fresh session confirmed nothing had been stored |
+| Crash / NVIDIA / notifications / tweaks e2e (test mode) | crash card explained the sample records (1 blue screen 0xD1, 2 sudden restarts, CPU first with the BIOS step); bell listed the crash alert and "See why" opened the System page; global NVIDIA card and the per-game Graphics panel saved to the in-memory driver and read back, Restore defaults cleared them; an error thrown on screen appeared in the list |
 | Threat hunt, read-only on the development PC | 1.5 s: 3,672 files and 85 scheduled tasks looked at, 2 findings, both medium: the "Spicetify Auto Apply" task (PowerShell with a hidden window and the script safety setting skipped) and `SpotifyWindowHelper.vbs` in the Startup folder. Both are Spotify add-ons the owner installed. Nothing was moved |
 | App updates, read-only on the development PC | `winget upgrade` output parsed: 23 apps with updates (names, ids, versions); nothing was updated |
 | Threat hunt e2e (fixture folder) | found the hidden `hid.exe` and `invoice.pdf.exe` (high), a Startup `.vbs` and an unsigned `svchost.exe` in Roaming (medium); a normal app folder wasn't flagged; Scan with Defender (simulated) started; Quarantine moved the file out and Put back restored it; It's fine removed a row |
@@ -524,7 +551,7 @@ What was run on the development PC (Windows 10 Pro 19045, Node 24.15, Electron 4
 | Home / Optimize / Security e2e (test mode) | name shown in the welcome; widgets hidden and added; cleanup deleted the fixture junk while keeping a fresh temp file and the browser's Login Data; firewall switch and its Fix were simulated, and the real firewall state was identical before and after |
 | Fans against a fake LibreHardwareMonitor server (unit + e2e) | readings parsed (comma and dot locales, older trees without `Type`), fans paired with their controls, slider/preset/Auto sent the right requests, non-control IDs refused without a request |
 | Audio page e2e (test mode: real device list, simulated changes) | mute flips on screen within 250 ms of the click; mic filter; a turned-off device can be turned on (simulated) |
-| `npm run test:e2e`: 13 Playwright tests driving the real Electron app against a temp fixture and a local HTTP test server (no internet) | all pass (dev build) |
+| `npm run test:e2e`: 18 Playwright tests (including the layout audit) driving the real Electron app against a temp fixture and a local HTTP test server (no internet) | all pass (dev build) |
 | Game auto-switch e2e: a renamed copy of `node.exe` started as `DeismFakeGame.exe` | profile applied (EQ → Voice) within seconds; restored to Flat after the process exited |
 | System page in test mode | real read-only scan; toggling a switch was simulated and the real registry value was unchanged |
 | Native bindings, read-only | displays and max refresh, gamma ramp, mouse setting and NVIDIA vibrance all read correctly |
@@ -599,6 +626,9 @@ The main e2e tests cover:
 - **Offline scan and app updates not run live:** the offline scan restarts the PC, and updating apps changes them, so both ran simulated only. The winget list was read on the real PC.
 - **Windows update age** comes from `Get-HotFix`, which doesn't list every kind of update, so "overdue" can be a false alarm.
 - **Fan control** is verified against a fake LibreHardwareMonitor server built from its web API, not a real install: LibreHardwareMonitor isn't installed on the development PC, and its fans are on a Lian Li hub. Whether a given motherboard chip accepts software fan control depends on LibreHardwareMonitor's support for it.
+- **NVIDIA settings not saved live:** writes were verified on the real driver only in a session that was closed without saving. Saving (`NvAPI_DRS_SaveSettings`), whether this driver needs administrator rights for it (the app falls back to the permission prompt), and CPU priority writes were not run on the development PC. Only DWORD settings are shown; values set by other tools that aren't in the list show as "Custom".
+- **Crash causes are a best guess:** Windows records *that* the PC restarted, not why, when there's no blue screen. The ranking uses the patterns above and what the app knows about the CPU, memory and GPU; it can't see a failing power supply or overheating directly. Blue-screen drivers are only named from the stop code; reading the minidump (WinDbg) is left to the user.
+- **The new Windows tweaks** (accessibility shortcuts, fullscreen optimizations, Game Bar button, file extensions, tips and ads, web search, background apps, transparency, startup delay) were tested with the dry-run backend only, like the original switches.
 - **Restart into BIOS** was only simulated (test mode), because a real run restarts the PC. The menu paths are written from each brand's current BIOS layout and can differ slightly between BIOS versions.
 - **Turning audio devices on/off** uses Windows' undocumented `IPolicyConfig` interface (the same one Sound settings and common tools use). It was exercised in test mode only, never on the real devices.
 - **OpenRGB** is verified against a fake SDK server built from the protocol (version 0), not a real OpenRGB install. Effects other than a static colour aren't supported.
