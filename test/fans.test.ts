@@ -125,6 +125,14 @@ describe('FanController against a fake LibreHardwareMonitor', () => {
     expect(s.temps).toHaveLength(1);
   });
 
+  it('with reads off, never contacts LibreHardwareMonitor (even when it is running)', async () => {
+    const before = calls.length;
+    const s = await new FanController(port, { reads: false, writes: false }).snapshot();
+    expect(s).toMatchObject({ connected: false, fans: [], temps: [] });
+    expect(s.error).toBe('LibreHardwareMonitor is not running with its web server on.');
+    expect(calls.length).toBe(before);
+  });
+
   it('sets a speed, clamps it, and hands control back on auto', async () => {
     const f = new FanController(port);
     await f.set('/lpc/it8689e/0/control/0', 72.4);

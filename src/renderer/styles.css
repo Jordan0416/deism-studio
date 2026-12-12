@@ -1633,3 +1633,144 @@ dialog.nv-dialog .changes.has { background: color-mix(in srgb, var(--panel-solid
   .guide-list { max-height: 280px; }
   .guide-view { position: static; }
 }
+
+/* ===================== Pro look (overrides everything above) =====================
+   Neutral charcoal, solid surfaces, squarer corners, one calm accent, image-first
+   game tiles. No glass, glows, gradients or monospaced labels. */
+:root {
+  --bg: #0b0c0e;
+  --panel: #141619;
+  --panel-solid: #141619;
+  --panel-2: #1b1e22;
+  --surface-3: #202328;
+  --line: rgba(255, 255, 255, 0.07);
+  --line-strong: rgba(255, 255, 255, 0.12);
+  --text: #eceef1;
+  --muted: #9ba1aa;
+  --faint: #6b717a;
+  --accent-rgb: 46 140 255;
+  --accent2-rgb: 46 140 255;
+  --on-accent: #ffffff;
+  --radius: 8px;
+  --code: "Cascadia Mono", "Cascadia Code", Consolas, monospace;
+  /* Numbers and labels use the UI font with even-width digits; real code keeps --code. */
+  --mono: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+}
+body[data-accent="violet"] { --accent-rgb: 150 122 255; --accent2-rgb: 150 122 255; --on-accent: #ffffff; }
+body[data-accent="mint"] { --accent-rgb: 38 196 146; --accent2-rgb: 38 196 146; --on-accent: #04140e; }
+body[data-accent="amber"] { --accent-rgb: 240 168 58; --accent2-rgb: 240 168 58; --on-accent: #1a1103; }
+body { background: var(--bg); font-variant-numeric: tabular-nums; }
+body::before { display: none; }
+code, kbd, pre, .path, .address input, #lock-input, .trace, .share-code, .logi-item pre, .exes { font-family: var(--code); }
+
+/* Headings */
+h1 { font: 600 26px/1.2 "Segoe UI Variable Display", "Segoe UI", sans-serif; letter-spacing: -0.2px; }
+h2 { font-size: 15px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--text); }
+.eyebrow { color: var(--muted); font-size: 12.5px; font-weight: 500; letter-spacing: 0; text-transform: none; }
+.lede { color: var(--muted); }
+
+/* Title bar and sidebar: solid, quiet */
+.titlebar { background: #0e0f11; backdrop-filter: none; border-bottom: 1px solid var(--line); }
+.titlebar-brand { letter-spacing: 0; }
+.palette-trigger { border-radius: 6px; background: #16181b; border-color: var(--line); }
+.palette-trigger:hover { border-color: var(--line-strong); background: #1b1e21; }
+.sidebar { background: #0e0f11; backdrop-filter: none; }
+.nav-item { border-radius: 6px; padding: 8px 10px; }
+.nav-item:hover { background: rgba(255, 255, 255, 0.045); }
+.nav-item[aria-current="page"] { background: rgba(255, 255, 255, 0.07); box-shadow: none; color: var(--text); }
+.nav-item[aria-current="page"]::before { left: -12px; top: 7px; bottom: 7px; width: 3px; border-radius: 0 2px 2px 0; box-shadow: none; background: var(--accent); }
+.nav-item:hover svg { transform: none; }
+.nav-label { font-size: 11.5px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--faint); }
+.status-pill { border-radius: 6px; backdrop-filter: none; background: var(--panel); }
+.status-pill.ok::before, .status-pill.warn::before, .status-pill.bad::before { box-shadow: none; animation: none; }
+
+/* Surfaces */
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: none; backdrop-filter: none; }
+.card::before { display: none; }
+.home-hero { border-radius: var(--radius); background: var(--panel); }
+dialog { border-radius: 10px; background: var(--panel); border: 1px solid var(--line-strong); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55); }
+dialog.palette { border-radius: 10px; }
+dialog::backdrop { background: rgba(0, 0, 0, 0.62); backdrop-filter: none; border-radius: 0; }
+.toast { border-radius: 8px; }
+
+/* Controls */
+.btn { border-radius: 6px; background: #1d2024; border: 1px solid var(--line-strong); font-weight: 500; }
+.btn:hover:not(:disabled) { background: #24282d; border-color: rgba(255, 255, 255, 0.2); }
+.btn:active:not(:disabled) { transform: none; background: #1a1d20; }
+.btn.small { padding: 4px 11px; }
+.btn.big { border-radius: 6px; }
+.btn.primary, .btn.primary:hover:not(:disabled) { background: var(--accent) !important; background-image: none !important; color: var(--on-accent); border-color: transparent; box-shadow: none; font-weight: 600; }
+.btn.primary:hover:not(:disabled) { filter: brightness(1.1); }
+.btn.danger { color: #ffb4bd; background: rgb(var(--bad-rgb) / 0.1); border-color: rgb(var(--bad-rgb) / 0.32); }
+.btn.ghost { background: transparent; border-color: transparent; }
+select, input[type="text"], input[type="number"], input[type="search"] { border-radius: 6px; background: #0f1113; border-color: var(--line-strong); }
+select:focus, input[type="text"]:focus, input[type="number"]:focus, input[type="search"]:focus { box-shadow: 0 0 0 2px rgb(var(--accent-rgb) / 0.25); }
+.watch-search { border-radius: 6px; background: #0f1113; }
+.watch-search .btn { border-radius: 5px; }
+.watch-search:focus-within { box-shadow: 0 0 0 2px rgb(var(--accent-rgb) / 0.25); }
+.segmented { border-radius: 6px; }
+.segmented button[aria-pressed="true"] { color: var(--on-accent); }
+.seg { border-radius: 6px; background: #0f1113; }
+.seg button { border-radius: 4px; }
+.switch { box-shadow: inset 0 0 0 1px var(--line-strong); }
+.switch:checked { box-shadow: none; }
+#sidebar-bypass:checked, #eq-bypass:checked { box-shadow: none; }
+.switch-row.boxed { border-radius: 6px; }
+.badge { border-radius: 4px; padding: 2px 8px; letter-spacing: 0; }
+.chip { border-radius: 4px; }
+.guide-chip { border-radius: 6px; }
+.guide-chip[aria-pressed="true"] { color: var(--on-accent); }
+.guide-item { border-radius: 6px; }
+.guide-steps li::before { border-radius: 6px; background: var(--surface-3); }
+.bg-opt { border-radius: 6px; font: 600 12px "Segoe UI", sans-serif; letter-spacing: 0; text-transform: none; }
+input[type="color"], input[type="color"]::-webkit-color-swatch { border-radius: 6px; }
+#lock-input { border-radius: 6px; }
+
+/* Labels that were small caps in a monospace font */
+table.bands thead th, #palette-list li .cat, .editor legend, .spec .k, .aud-pick .k, .strip-def, .w-grip, .g-phase, .sp-stat .k, .hist-row.head, .link-kind, .ai-field .k, .alert-src, .fan-status, .fan-rpm span, .ring-num span {
+  letter-spacing: 0; text-transform: none;
+}
+.strip-def, .fan-status { border-radius: 4px; }
+.link-kind { border-radius: 4px; }
+
+/* No glows on the EQ curve */
+.curve-line, .curve-point:hover, .curve-point.dragging { filter: none; }
+
+/* Game tiles: picture first, the same shape with or without a picture */
+.profile-list { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.profile { overflow: hidden; }
+.profile.active { border-color: rgb(var(--accent-rgb) / 0.6); box-shadow: none; }
+.profile-top h3 { font-size: 15px; font-weight: 600; }
+.profile .exes { font-size: 11.5px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.game-art { border-radius: 6px; }
+.game-art.banner { border-radius: var(--radius) var(--radius) 0 0; border-bottom: 1px solid var(--line); }
+.game-art.banner:not(.has-art) { aspect-ratio: 460 / 215; height: auto; }
+.game-art.banner .game-initials, .game-art.banner:not(.has-art) .game-initials { font-size: 30px; font-weight: 700; color: rgba(255, 255, 255, 0.85); }
+.game-art:not(.has-art) { background: hsl(var(--tint) 14% 15%); }
+.game-art.thumb { border-radius: 4px; }
+/* A game's own logo (not on Steam): centred on a flat backdrop in its colour */
+.game-art.logo-art { background: var(--logo-bg, #181b1f); }
+.game-art.logo-art img { inset: 18% 0; width: 100%; height: auto; object-fit: contain; }
+.game-art.thumb.logo-art img { inset: 10% 0; }
+.profile.disabled .game-art.logo-art img { filter: grayscale(1) brightness(.6); }
+
+/* Graphics dialog: the changes bar is pinned to the bottom, solid, next to Apply */
+dialog.nv-dialog .changes { position: sticky; top: auto; bottom: -1px; z-index: 2; border-radius: 6px; border-style: solid; border-color: var(--line-strong); background: var(--panel-2); box-shadow: 0 -10px 18px -6px rgba(0, 0, 0, 0.55); margin-top: 14px; }
+dialog.nv-dialog .changes.has { background: var(--panel-2); border-color: rgb(var(--accent-rgb) / 0.55); }
+/* Long lists scroll inside the bar so it never covers most of the panel. */
+dialog.nv-dialog .changes { max-height: 34vh; overflow-y: auto; flex-shrink: 0; }
+
+/* Accent swatches: solid colour, a plain ring when picked */
+.swatch-btn { border: 0; }
+.swatch-btn[data-accent="cyan"] { background: rgb(46 140 255); color: rgb(46 140 255); }
+.swatch-btn[data-accent="violet"] { background: rgb(150 122 255); color: rgb(150 122 255); }
+.swatch-btn[data-accent="mint"] { background: rgb(38 196 146); color: rgb(38 196 146); }
+.swatch-btn[data-accent="amber"] { background: rgb(240 168 58); color: rgb(240 168 58); }
+.swatch-btn[aria-checked="true"] { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px currentColor; }
+.swatches button:hover { transform: none; }
+.bg-opt[aria-checked="true"] { box-shadow: 0 0 0 1px var(--accent); }
+.bg-opt[data-bg="static"] { background: #0b0c0e; }
+.bg-opt[data-bg="grain"] { background: #111316; }
+.band.preamp { border-radius: var(--radius); background: #0f1113; }
+.changes { border-radius: 6px; }
+.curve-legend .swatch { box-shadow: none; }

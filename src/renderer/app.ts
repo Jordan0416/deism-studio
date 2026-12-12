@@ -191,7 +191,7 @@ interface Api {
     test(id: string): R<GamesSnapshot>;
     stop(): R<GamesSnapshot>;
     onChanged(cb: (s: GamesSnapshot) => void): () => void;
-    art(q: { profileId: string | null; steamAppId: number | null; name: string }): R<string | null>;
+    art(q: { profileId: string | null; steamAppId: number | null; name: string }): R<GameArtView | null>;
     pickArt(profileId: string): R<string | null>;
     library(profileId: string): R<GameLibraryView>;
     applySetup(profileId: string, setup: string): R<{ profile: GameProfile; tune: GameTuneView }>;
@@ -392,13 +392,13 @@ function cachedLook(): { accent: Accent; background: BackgroundStyle; reduced: b
     const o = JSON.parse(localStorage.getItem('ds-look') ?? '{}');
     return {
       accent: ACCENTS.includes(o.accent) ? o.accent : 'cyan',
-      background: BACKGROUNDS.includes(o.background) ? o.background : 'grain',
+      background: BACKGROUNDS.includes(o.background) ? o.background : 'static',
       reduced: o.reduced === true,
       intro: o.intro !== false,
       title: o.title !== false,
     };
   } catch {
-    return { accent: 'cyan', background: 'grain', reduced: false, intro: true, title: true };
+    return { accent: 'cyan', background: 'static', reduced: false, intro: true, title: true };
   }
 }
 
@@ -1567,7 +1567,7 @@ function wirePresets(): void {
 
 const BOOL_SETTINGS = ['autoHeadroom', 'liveApply', 'curveIncludesPreamp', 'globalHotkeys', 'closeToTray', 'allowSystemChanges', 'introAnimation', 'titleScreen', 'updateOnLaunch', 'desktopAlerts'] as const;
 const BG_NAMES: Record<BackgroundStyle, string> = { topo: 'Topographic', dots: 'Dot matrix', ridges: 'Ridgelines', grain: 'Grain', static: 'Still' };
-const ACCENT_NAMES: Record<Accent, string> = { cyan: 'Cyan', violet: 'Violet', mint: 'Mint', amber: 'Amber' };
+const ACCENT_NAMES: Record<Accent, string> = { cyan: 'Blue', violet: 'Violet', mint: 'Mint', amber: 'Amber' };
 
 function setAccent(a: Accent): void {
   document.body.dataset.accent = a; // instant feedback, then persist
@@ -2908,8 +2908,8 @@ async function openGameGraphics(p: GameProfile, preset?: ResolvedSetup): Promise
   );
   const ig = lib ? inGameSection(lib) : null;
   if (ig) body.push(ig);
-  // The changes list sits right under the setups, so it's in view while you adjust.
-  body.splice(lib ? body.indexOf(body.find((b) => b.id === 'nvg-setups')!) + (preset ? 2 : 1) : body.length, 0, changes.el);
+  // The changes list is pinned to the bottom of the panel, next to Apply, so it's always in view.
+  body.push(changes.el);
 
   const label = (opts: [string | null, string][], v: string | null) => opts.find(([k]) => (k ?? '') === (v ?? ''))?.[1] ?? String(v);
   refresh = () => {
@@ -4112,9 +4112,14 @@ function wireLogi(): void {
 }
 // ------------------------------------------------------------ game art ---
 
-const artCache = new Map<string, Promise<string | null>>();
+/** 'banner' = a wide picture that fills the card; 'icon' = the game's own logo on a plain backdrop. */
+interface GameArtView {
+  url: string;
+  kind: 'banner' | 'icon';
+}
+const artCache = new Map<string, Promise<GameArtView | null>>();
 
-function artFor(q: { profileId?: string | null; steamAppId?: number | null; name: string }, fresh = false): Promise<string | null> {
+function artFor(q: { profileId?: string | null; steamAppId?: number | null; name: string }, fresh = false): Promise<GameArtView | null> {
   const key = `${q.profileId ?? ''}|${q.steamAppId ?? ''}|${q.name.toLowerCase()}`;
   if (!fresh && artCache.has(key)) return artCache.get(key)!;
   const p = api.games.art({ profileId: q.profileId ?? null, steamAppId: q.steamAppId ?? null, name: q.name }).then((r) => (r.ok ? r.data : null));
@@ -4131,13 +4136,57 @@ function artBox(q: { profileId?: string | null; steamAppId?: number | null; name
   for (const c of q.name) h = (h * 31 + c.charCodeAt(0)) % 360;
   box.style.setProperty('--tint', String(h));
   if (!lookup) return box;
-  void artFor(q).then((url) => {
-    if (!url) return;
-    const img = el('img', { src: url, alt: '', draggable: 'false' });
-    img.addEventListener('load', () => box.classList.add('has-art'));
+  void artFor(q).then((art) => {
+    if (!art) return;
+    const img = el('img', { src: art.url, alt: '', draggable: 'false' });
+    img.addEventListener('load', () => {
+      if (art.kind === 'icon') {
+        // The game's own logo: centred on a flat backdrop in the logo's colour.
+        box.classList.add('logo-art');
+        const bg = logoBackdrop(img);
+        if (bg) box.style.setProperty('--logo-bg', bg);
+      }
+      box.classList.add('has-art');
+    });
     box.append(img);
   });
   return box;
+}
+
+/** A dark, flat backdrop in a logo's main colour (null if the logo has no clear colour). */
+function logoBackdrop(img: HTMLImageElement): string | null {
+  try {
+    const c = document.createElement('canvas');
+    c.width = c.height = 32;
+    const g = c.getContext('2d', { willReadFrequently: true })!;
+    g.drawImage(img, 0, 0, 32, 32);
+    const d = g.getImageData(0, 0, 32, 32).data;
+    let r = 0;
+    let gr = 0;
+    let b = 0;
+    let w = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3]! < 128) continue;
+      const mx = Math.max(d[i]!, d[i + 1]!, d[i + 2]!);
+      const mn = Math.min(d[i]!, d[i + 1]!, d[i + 2]!);
+      const sat = mx === 0 ? 0 : (mx - mn) / mx;
+      const wt = 0.05 + sat * sat; // colourful pixels decide the hue
+      r += d[i]! * wt;
+      gr += d[i + 1]! * wt;
+      b += d[i + 2]! * wt;
+      w += wt;
+    }
+    if (w === 0) return null;
+    const [R, G, B] = [r / w / 255, gr / w / 255, b / w / 255];
+    const mx = Math.max(R, G, B);
+    const mn = Math.min(R, G, B);
+    if (mx - mn < 0.08) return null;
+    let h = mx === R ? (G - B) / (mx - mn) : mx === G ? 2 + (B - R) / (mx - mn) : 4 + (R - G) / (mx - mn);
+    h = (h * 60 + 360) % 360;
+    return `hsl(${Math.round(h)} 28% 13%)`;
+  } catch {
+    return null;
+  }
 }
 // ------------------------------------------------------- real pictures ---
 
@@ -4342,7 +4391,7 @@ async function editProfile(existing: GameProfile | null, detectedGame?: Detected
       pic.classList.add('has-art');
       renderGames();
     });
-    body.prepend(el('div', { class: 'field full pic-row' }, pic, el('div', {}, el('strong', { text: 'Picture' }), el('span', { class: 'muted small', text: existing.steamAppId ? 'From Steam. You can use your own instead.' : 'Found by name on Steam when possible, or choose your own.' })), change));
+    body.prepend(el('div', { class: 'field full pic-row' }, pic, el('div', {}, el('strong', { text: 'Picture' }), el('span', { class: 'muted small', text: existing.steamAppId ? 'From Steam. You can use your own instead.' : "Found on Steam, or the game's own logo if it isn't on Steam. You can choose your own." })), change));
   }
   const r = await openDialog(existing ? `Edit "${existing.name}"` : 'New game profile', [body, ...note], [
     { label: 'Save profile', kind: 'primary', value: 'ok', id: 'dialog-ok' },
@@ -6456,6 +6505,12 @@ async function boot(): Promise<void> {
     if (!localStorage.getItem('ds-look-v2')) {
       localStorage.setItem('ds-look-v2', '1');
       if (r.data.settings.background === 'topo') await act(api.updateSettings({ background: 'grain' }));
+    }
+    // 0.1.14: the plain, solid look is the default. Move people still on an earlier default once.
+    if (!localStorage.getItem('ds-look-v3')) {
+      localStorage.setItem('ds-look-v3', '1');
+      const bg = r.data.settings.background;
+      if (bg === 'grain' || bg === 'topo') await act(api.updateSettings({ background: 'static' }));
     }
   } catch {
     /* storage unavailable */

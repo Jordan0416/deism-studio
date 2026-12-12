@@ -101,6 +101,8 @@ export interface FanOptions {
   file?: string;
   /** False = remember choices but never send them to the hardware (test mode without a fake server). */
   writes?: boolean;
+  /** False = never contact LibreHardwareMonitor at all, as if it weren't running (test mode without a fake server, so tests never see this PC's real fans). */
+  reads?: boolean;
   /** The "Allow changes to this PC" switch. */
   allow?: () => boolean;
   /** Starts LibreHardwareMonitor on its own when fans aren't connected. */
@@ -160,6 +162,7 @@ export class FanController {
 
   async snapshot(): Promise<FanSnapshot> {
     try {
+      if (this.opts.reads === false) throw new Error('did not answer');
       const data = JSON.parse(await get('/data.json', this.port)) as Node;
       this.opts.helper?.connected();
       const snap: FanSnapshot = { source: 'LibreHardwareMonitor', connected: true, error: null, checkedAt: new Date().toISOString(), ...parseLhm(data), saved: this.saved, helper: this.opts.helper?.status() };

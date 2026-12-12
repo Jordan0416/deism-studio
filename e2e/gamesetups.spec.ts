@@ -177,6 +177,8 @@ test('Gaming Boost raises the running game and slows background apps (simulated)
   const nvPower = await page.evaluate(async () => ((await window.deism.graphics.state()) as unknown as { data: { global: { key: string; value: number | null }[] } }).data.global.find((x) => x.key === 'power')!.value);
   expect(nvPower).toBe(1);
 
+  // The live lines can update before turning Boost on has finished; the switch is disabled until then.
+  await expect(page.locator('#boost-toggle')).toBeEnabled();
   await page.locator('#boost-toggle').uncheck({ force: true });
   await expect(page.locator('.toast', { hasText: 'Gaming Boost is off' })).toBeVisible();
   await expect(live).toBeEmpty();

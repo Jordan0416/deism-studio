@@ -78,7 +78,7 @@ export const DEFAULT_SETTINGS: Settings = Object.freeze({
   searchEngine: 'duckduckgo',
   allowSystemChanges: false,
   autoProfiles: true,
-  background: 'grain',
+  background: 'static',
   introAnimation: true,
   motion: 'full',
   onboarded: false,

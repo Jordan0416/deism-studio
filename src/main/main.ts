@@ -36,6 +36,36 @@ import { GAME_LIBRARY } from '../shared/gamelib';
 import { GameLibrary, steamPath } from './games/library';
 import { BoostService, DryRunPriority, RealPriority } from './system/boost';
 
+/**
+ * A game's own logo from its install on this PC, as PNG (for games without Steam art).
+ * .ico files are read by Electron at full size; an .exe's icon is copied out of its
+ * resources into a temporary .ico first (Windows' file-icon call only gives 48 px).
+ */
+async function gameLogo(name: string, exes: string[]): Promise<Buffer | null> {
+  const file = await findGameIconFile(name, exes, realLocalIconDeps());
+  if (!file) return null;
+  let icoPath = file;
+  let tmp: string | null = null;
+  try {
+    if (/\.exe$/i.test(file)) {
+      const r = await fileReader(file);
+      const ico = await exeIconIco(r.read).finally(() => r.close());
+      if (!ico) return null;
+      tmp = path.join(app.getPath('temp'), `deism-logo-${process.pid}-${Date.now()}.ico`);
+      await fsp.writeFile(tmp, ico);
+      icoPath = tmp;
+    }
+    const img = nativeImage.createFromPath(icoPath);
+    if (img.isEmpty() || img.getSize().width < 64) return null; // too small to look good on a card
+    const size = img.getSize();
+    return (size.width > 256 ? img.resize({ width: 256, quality: 'best' }) : img).toPNG();
+  } catch {
+    return null;
+  } finally {
+    if (tmp) await fsp.rm(tmp, { force: true }).catch(() => undefined);
+  }
+}
+let gameLogoProfiles: (() => { name: string; exes: string[] }[]) | null = null;
 const lhmPortEnv = Number(process.env.DEISM_STUDIO_LHM_PORT);
 const lhmPort = process.env.DEISM_STUDIO_APO_CONFIG_DIR && Number.isInteger(lhmPortEnv) && lhmPortEnv > 1024 && lhmPortEnv < 65536 ? lhmPortEnv : null;
 import { latencyTest, networkInfo } from './system/network';
@@ -51,6 +81,7 @@ import { Optimizer, defaultCategories } from './optimize/optimizer';
 import { SPEED_BASE, SpeedHistory, SpeedService } from './system/speedtest';
 import { AiBridge } from './ai/bridge';
 import { GameArt, STEAM_SOURCES } from './games/art';
+import { exeIconIco, fileReader, findGameIconFile, realLocalIconDeps } from './games/localart';
 import { IconService } from './icons';
 import { WATCH_SERVICES } from '../shared/watch';
 import { DryRunMedia, WindowsMedia } from './audio/media';
@@ -391,7 +422,8 @@ if (isCleanup) {
     const syncAi = () => void (access.isUnlocked && store.get().settings.aiBridge ? ai.start() : ai.stop()).catch(() => undefined);
     const optimizer = new Optimizer(defaultCategories(process.env, cleanRoot), { dryRun: testMode && !cleanRoot, fixture: cleanRoot !== null });
     // Fan speeds the user picks are saved and put back after LibreHardwareMonitor or the PC restarts.
-    // Test mode reads/writes only a fake LibreHardwareMonitor given by DEISM_STUDIO_LHM_PORT.
+    // Test mode reads/writes only a fake LibreHardwareMonitor given by DEISM_STUDIO_LHM_PORT; without one
+    // it contacts nothing, so the real fan helper running on this PC never shows up in tests.
     // LibreHardwareMonitor sets itself up on the first start (one permission prompt, once the window
     // is up) and is then kept running with no prompts: whenever fans aren't connected, its task runs
     // a launcher that fixes and restarts it. Test mode: dry run only (no winget, downloads, schtasks
@@ -406,6 +438,7 @@ if (isCleanup) {
     const fans = new FanController(lhmPort ?? (() => lhm.port()), {
       file: path.join(dataDir, 'fans.json'),
       writes: !testMode || lhmPort !== null,
+      reads: !testMode || lhmPort !== null,
       allow: () => store.get().settings.allowSystemChanges,
       helper: lhm,
     });
@@ -664,7 +697,8 @@ if (isCleanup) {
       speed,
       ai,
       // Test mode: cached/custom pictures only, no online lookups.
-      art: new GameArt(path.join(dataDir, 'game-art'), testMode ? null : STEAM_SOURCES),
+      // Test mode: no downloads, and no logos read from games installed on the real PC.
+      art: new GameArt(path.join(dataDir, 'game-art'), testMode ? null : STEAM_SOURCES, testMode ? null : (name) => gameLogo(name, store.get().gameProfiles.find((p) => p.name.toLowerCase() === name.toLowerCase())?.exes ?? [])),
       // Site icons are downloaded from each site (never in test mode); program icons come from Windows.
       icons: new IconService(path.join(dataDir, 'icons'), testMode ? null : (url, init) => fetch(url, init), async (exe) => {
         const img = await app.getFileIcon(exe, { size: 'large' });

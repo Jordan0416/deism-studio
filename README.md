@@ -46,7 +46,7 @@ After that the app is its own loader. Each time it opens it checks GitHub, and i
 - **Undo/redo** (`Ctrl+Z` / `Ctrl+Shift+Z`) for every curve change, including preset switches.
 - **System tray** menu with Bypass, preset switching and Quit, plus optional **close to tray**.
 - **Optional global hotkeys:** `Ctrl+Alt+B` toggles bypass and `Ctrl+Alt+P` goes to the next preset, even in a game. Off by default.
-- **Accent themes:** Cyan, Violet, Mint, Amber.
+- **Accent themes:** Blue (default), Violet, Mint, Amber.
 - **Measured overlay.** The latest Processing-check result is drawn over the curve.
 - **Restrained futuristic look:**
   - custom dark title bar, frosted panels and a faint grid
@@ -359,7 +359,13 @@ Paste one in G HUB → profile → Scripting. G HUB has no API for installing sc
 
 ## Game pictures
 
-Profile cards and the "Find my games" list show the game's official Steam header image, looked up by Steam app id. Games from other launchers are found by name in Steam's store search, and only an exact or close name match is accepted. For games not on Steam (e.g. VALORANT), a letter tile is shown, or you can **Change picture…** in the profile editor. Pictures are cached in the profile folder and shown as data URLs.
+Profile cards and the "Find my games" list show the game's official Steam header image, looked up by Steam app id. Games from other launchers are found by name in Steam's store search, and only an exact or close name match is accepted.
+
+- **Newer Steam games.** Steam now stores headers for many new games under a hashed address, so the old fixed address returns "not found". The app asks Steam's store for the real address first (ppdetails) and accepts it only from Steam's own image hosts over HTTPS.
+- **Test builds.** Names like "Rust - Staging Branch", "… Public Test Server", "… PTS", "… Playtest" or "… Beta" also try the main game's name, so they borrow its picture.
+- **Games not on Steam** (e.g. VALORANT, Fortnite). The app uses the game's own logo from the install: the icon Windows lists for it in Apps & features, or one read out of the game's .exe (found from the install folder or the Epic Games Launcher's records). Logos smaller than 64 px are ignored. A logo is shown centred on a plain backdrop in its own colour.
+- **Misses.** A failed lookup is remembered for 7 days (1 day for local logos) and then tried again. Misses recorded by older versions are ignored, so games that had no picture before are looked up again once.
+- Anything else shows a letter tile the same shape as a picture, or you can **Change picture…** in the profile editor. Pictures are cached in the profile folder and shown as data URLs.
 
 Other pictures, so lists don't show letter tiles:
 - **Watch services and quick links** show the site's own icon. It is downloaded from the site itself, never from a third-party icon service. The app picks the largest of the web-app manifest icons, `apple-touch-icon` and sized `<link rel="icon">` entries, then tries `/apple-touch-icon.png` and `/favicon.ico`. Icons are checked by their bytes (PNG, JPEG, WebP, GIF, ICO, SVG, at most 1 MB) and cached in `icons/`. A site with nothing usable keeps its letter tile and is retried after 3 days.
@@ -425,8 +431,9 @@ These priority changes are for the running processes only. They are separate fro
 ## Look
 
 - **Intro ("Signal").** A hairline draws out and bends into an EQ curve with a playhead, resolves into the logo mark, and the wordmark wipes in. Skip with a click or any key, or turn it off (Settings → Appearance).
-- **Backgrounds.** Grain (the default since 0.1.13), Still, or the animated Topographic contours, Dot matrix and Ridgelines (24 fps cap, paused when hidden). People who never changed it from the old animated default are moved to Grain once.
-- **Finish.** Flat panels with no blur, glows, sheens or spinning borders. Labels and tags use the normal UI font in sentence case, not monospace capitals.
+- **Backgrounds.** Still (a plain dark background, the default since 0.1.14), Grain, or the animated Topographic contours, Dot matrix and Ridgelines (24 fps cap, paused when hidden). People on an older default (Grain or Topographic) are moved to Still once; anyone can pick another in Settings.
+- **Finish.** Styled like pro gaming hardware software, in an original design: neutral charcoal, solid panels, squarer corners (8 px cards, 6 px controls), one calm accent colour, and game tiles led by their picture. No blur, gradients, glows, sheens or spinning borders. Labels, numbers and tags use the normal UI font in sentence case (numbers keep even widths); monospace is kept only for code, file paths, the address bar and share codes.
+- **Graphics panel.** The **Your changes** list is pinned to the bottom of the panel next to Apply, on a solid background, so settings no longer show through it while scrolling.
 - **Security shield.** A static mark per state (check, exclamation, cross). It stays neutral and says "Checking your protection…" until the deep check is back, instead of saying "You're protected" and then switching to a warning.
 - **Motion.** Follows Windows' "Show animations" setting, and Settings → Reduce motion freezes everything.
 
@@ -635,7 +642,9 @@ What was run on the development PC (Windows 10 Pro 19045, Node 24.15, Electron 4
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | passes |
-| `npm test`: 377 Vitest tests in 25 files | all pass |
+| `npm test`: 388 Vitest tests in 26 files | all pass |
+| Game pictures (unit, fake Steam server and fixtures) | hashed `appdetails` header used and other hosts refused; a test build borrowed the main game's picture; local logo used only after Steam found nothing; old miss markers retried; uninstall entries parsed; DisplayIcon, install-folder and Epic manifest searches; icons read from a synthetic .exe and from the real `C:\Windows\explorer.exe` (read-only); broken files return nothing |
+| Game pictures on the development PC (read-only, real Steam + installed games) | 9 of 10 profiles got a picture: 7 Steam headers (including ROB RUN via the new hashed address and Rust - Staging Branch borrowing Rust's), VALORANT and Fortnite their own 256 px logos; League of Legends isn't installed here, so it keeps a letter tile |
 | Optimize analyze, read-only on the development PC | 458 ms: user temp 0.1 MB (the temp folder holds 353 MB, nearly all of it under 24 hours old, so it's kept), browser caches 10.9 MB, app caches 2.1 MB, shader caches 1.8 GB (not cleaned by Optimize my PC), update cache 110 MB, 11 startup items. Cleaning works; this PC simply has little safe junk, and the report now says where the rest of the space is. Nothing was deleted |
 | Optimize Cancel (unit, temp fixture) | a cleanup cancelled while running stopped early, reported `cancelled`, and left the rest of the fixture files in place; a second cleanup at the same time is refused |
 | Fan setup (unit + e2e, dry-run backend) | settings file built and merged (web server on, sign-in off, other keys kept); setup script quotes paths, runs only files in the Program Files helper folder elevated, tries winget before the pinned download, checks SHA-256, installs PawnIO only for 0.9.5+ when missing, picks a free port; launcher restarts LibreHardwareMonitor only when it isn't answering; both scripts parse in Windows PowerShell with 0 errors; automatic setup waits for the window, stops after "No", retries a failed download at most 3 times, sets up again when the launcher reports it can't fix things; the chosen port is remembered and followed; e2e: started with automatic setup on, fans were set up with no click; the one-click button still works |
@@ -674,7 +683,8 @@ What was run on the development PC (Windows 10 Pro 19045, Node 24.15, Electron 4
 | Home / Optimize / Security e2e (test mode) | name shown in the welcome; widgets hidden and added; cleanup deleted the fixture junk while keeping a fresh temp file and the browser's Login Data; firewall switch and its Fix were simulated, and the real firewall state was identical before and after |
 | Fans against a fake LibreHardwareMonitor server (unit + e2e) | readings parsed (comma and dot locales, older trees without `Type`), fans paired with their controls, slider/preset/Auto sent the right requests, non-control IDs refused without a request |
 | Audio page e2e (test mode: real device list, simulated changes) | mute flips on screen within 250 ms of the click; mic filter; a turned-off device can be turned on (simulated) |
-| `npm run test:e2e`: 25 Playwright tests (including the layout audit, now with the Guides page) driving the real Electron app against a temp fixture and a local HTTP test server (no internet) | all pass (dev build) |
+| `npm run test:e2e`: 25 Playwright tests (including the layout audit, now with the Guides page) driving the real Electron app against a temp fixture and a local HTTP test server (no internet) | all pass (dev build, 0.1.14 look) |
+| Test isolation from this PC's fans | with the real fan helper running on the development PC, test mode used to read its port and the two fan tests saw real fans; test mode now contacts no LibreHardwareMonitor unless a fake one is given (unit test checks no request is made) |
 | Game auto-switch e2e: a renamed copy of `node.exe` started as `DeismFakeGame.exe` | profile applied (EQ → Voice) within seconds; restored to Flat after the process exited |
 | System page in test mode | real read-only scan; toggling a switch was simulated and the real registry value was unchanged |
 | Native bindings, read-only | displays and max refresh, gamma ramp, mouse setting and NVIDIA vibrance all read correctly |

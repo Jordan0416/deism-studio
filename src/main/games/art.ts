@@ -1,13 +1,17 @@
 /**
  * Game pictures for profiles:
  *  1. a picture the user chose for that profile,
- *  2. the game's Steam header image (by Steam app id),
- *  3. otherwise a Steam store search by name (only an exact/close name match
- *     is accepted, so a wrong game's art is never shown),
+ *  2. the game's Steam header image: by Steam app id, or by a Steam store
+ *     search on the name (only an exact/close name match is accepted, so a
+ *     wrong game's art is never shown). The image address comes from Steam's
+ *     own app details, because newer games keep it under a hashed path;
+ *     "Rust - Staging Branch" and other test builds use the main game's art,
+ *  3. otherwise the game's own logo (icon) from its install on this PC
+ *     (see localart.ts), for games that aren't on Steam,
  *  4. otherwise nothing (the UI draws a letter tile).
  * Images are cached in the profile folder and returned as data: URLs, so the
  * app's strict content policy (img-src 'self' data:) stays as it is.
- * Lookups that found nothing are remembered for a week.
+ * Lookups that found nothing are remembered for a week (a day for icons).
  */
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
@@ -18,16 +22,31 @@ export interface ArtSources {
   cdn: string;
   /** e.g. https://store.steampowered.com/api/storesearch */
   search: string;
+  /** e.g. https://store.steampowered.com/api/appdetails (gives the real header address) */
+  details?: string;
 }
 
 export const STEAM_SOURCES: ArtSources = {
   cdn: 'https://cdn.cloudflare.steamstatic.com/steam/apps',
   search: 'https://store.steampowered.com/api/storesearch',
+  details: 'https://store.steampowered.com/api/appdetails',
 };
+
+/** 'banner' = a wide picture that fills the card; 'icon' = a square logo shown on a plain backdrop. */
+export interface GameArtView {
+  url: string;
+  kind: 'banner' | 'icon';
+}
+
+/** Returns the game's logo as PNG bytes (from its install on this PC), or null. */
+export type LocalIcon = (name: string) => Promise<Buffer | null>;
 
 const MAX_BYTES = 2_000_000;
 const MISS_TTL = 7 * 86_400_000;
+const ICON_MISS_TTL = 86_400_000;
+const MISS = 'miss'; // misses from older versions (.none) are ignored, so they're tried again
 const norm = (s: string) => s.toLowerCase().replace(/[™®©]/g, '').replace(/[^a-z0-9]+/g, '');
+const hashName = (s: string) => createHash('sha256').update(norm(s)).digest('hex').slice(0, 16);
 
 /** Accept a store search hit only if the names really match. */
 export function namesMatch(wanted: string, found: string): boolean {
@@ -39,20 +58,43 @@ export function namesMatch(wanted: string, found: string): boolean {
   return long.startsWith(short) && short.length / long.length >= 0.6;
 }
 
+/** "Rust - Staging Branch" → ["Rust - Staging Branch", "Rust"]: test builds use the main game's picture. */
+export function nameVariants(name: string): string[] {
+  const base = name
+    .replace(/\s*[-–—:(]\s*(staging branch|staging|test server|public test( server| realm)?|pts|playtest|beta|experimental|dev(elopment)? build)\)?\s*$/i, '')
+    .trim();
+  return base && base !== name.trim() ? [name, base] : [name];
+}
+
+/** Only Steam's own image hosts are trusted for header addresses from app details. */
+export function steamImageUrl(u: unknown, extraHost: string | null = null): string | null {
+  if (typeof u !== 'string') return null;
+  try {
+    const url = new URL(u);
+    const host = url.hostname.toLowerCase();
+    const ok = (url.protocol === 'https:' && (host.endsWith('.steamstatic.com') || host === 'steamcdn-a.akamaihd.net')) || (extraHost !== null && url.host === extraHost);
+    return ok ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 export class GameArt {
-  private mem = new Map<string, string | null>();
+  private mem = new Map<string, GameArtView | null>();
 
   constructor(
     private readonly dir: string,
     /** null = online lookups off (test mode); cached and custom pictures still work. */
     private readonly sources: ArtSources | null,
+    /** null = no logos from installed games (test mode). */
+    private readonly local: LocalIcon | null = null,
   ) {}
 
   private file(key: string, ext: string): string {
     return path.join(this.dir, `${key}.${ext}`);
   }
 
-  private async readCached(key: string): Promise<string | null | undefined> {
+  private async readCached(key: string, missTtl = MISS_TTL): Promise<string | null | undefined> {
     for (const [ext, mime] of [['jpg', 'image/jpeg'], ['png', 'image/png'], ['webp', 'image/webp']] as const) {
       try {
         const b = await fs.readFile(this.file(key, ext));
@@ -62,8 +104,8 @@ export class GameArt {
       }
     }
     try {
-      const st = await fs.stat(this.file(key, 'none'));
-      if (Date.now() - st.mtimeMs < MISS_TTL) return null;
+      const st = await fs.stat(this.file(key, MISS));
+      if (Date.now() - st.mtimeMs < missTtl) return null;
     } catch {
       /* no miss marker */
     }
@@ -84,10 +126,11 @@ export class GameArt {
   private async store(key: string, img: { bytes: Buffer; ext: string } | null): Promise<string | null> {
     await fs.mkdir(this.dir, { recursive: true });
     if (!img) {
-      await fs.writeFile(this.file(key, 'none'), '');
+      await fs.writeFile(this.file(key, MISS), '');
       return null;
     }
     await fs.writeFile(this.file(key, img.ext), img.bytes);
+    await fs.rm(this.file(key, MISS), { force: true });
     const mime = img.ext === 'jpg' ? 'image/jpeg' : `image/${img.ext}`;
     return `data:${mime};base64,${img.bytes.toString('base64')}`;
   }
@@ -102,43 +145,79 @@ export class GameArt {
     return hit ? (hit.id as number) : null;
   }
 
-  async get(q: { profileId?: string | null; steamAppId?: number | null; name: string }): Promise<string | null> {
-    // 1) the user's own picture
-    if (q.profileId) {
-      const custom = await this.readCached(`custom-${q.profileId.replace(/[^a-z0-9:]/gi, '').replace(':', '-')}`);
-      if (custom) return custom;
+  /** The header image: the address Steam reports for the app, else the classic path. */
+  private async steamHeader(id: number): Promise<{ bytes: Buffer; ext: string } | null> {
+    const src = this.sources!;
+    if (src.details) {
+      const r = await fetch(`${src.details}?appids=${id}&filters=basic`, { signal: AbortSignal.timeout(10_000) }).catch(() => null);
+      const j = r?.ok ? ((await r.json().catch(() => null)) as Record<string, { success?: boolean; data?: { header_image?: unknown } }> | null) : null;
+      const extra = (() => {
+        try {
+          return new URL(src.details).host;
+        } catch {
+          return null;
+        }
+      })();
+      const u = steamImageUrl(j?.[String(id)]?.data?.header_image, /^https:/.test(src.details) ? null : extra);
+      if (u) {
+        const img = await this.download(u);
+        if (img) return img;
+      }
     }
-    // 2/3) Steam
-    const memKey = `${q.steamAppId ?? ''}|${norm(q.name)}`;
-    if (this.mem.has(memKey)) return this.mem.get(memKey)!;
-    let id = q.steamAppId ?? null;
-    const nameKey = `name-${createHash('sha256').update(norm(q.name)).digest('hex').slice(0, 16)}`;
+    return this.download(`${src.cdn}/${id}/header.jpg`);
+  }
+
+  private async steamArt(appId: number | null, name: string): Promise<string | null> {
+    let id = appId;
+    const nameKey = `name-${hashName(name)}`;
     if (!id) {
       const cachedByName = await this.readCached(nameKey);
-      if (cachedByName !== undefined) {
-        this.mem.set(memKey, cachedByName);
-        return cachedByName;
-      }
+      if (cachedByName !== undefined) return cachedByName;
       if (!this.sources) return null;
-      id = await this.findSteamId(q.name);
+      id = await this.findSteamId(name);
       if (!id) {
         await this.store(nameKey, null);
-        this.mem.set(memKey, null);
         return null;
       }
     }
     const key = `steam-${id}`;
     const cached = await this.readCached(key);
-    if (cached !== undefined) {
-      this.mem.set(memKey, cached);
-      return cached;
-    }
+    if (cached !== undefined) return cached;
     if (!this.sources) return null;
-    const img = await this.download(`${this.sources.cdn}/${id}/header.jpg`);
+    const img = await this.steamHeader(id);
     const url = await this.store(key, img);
-    if (!q.steamAppId) await this.store(nameKey, img); // remember the name lookup too
-    this.mem.set(memKey, url);
+    if (!appId) await this.store(nameKey, img); // remember the name lookup too
     return url;
+  }
+
+  private async iconArt(name: string): Promise<string | null> {
+    const key = `icon-${hashName(name)}`;
+    const cached = await this.readCached(key, ICON_MISS_TTL);
+    if (cached !== undefined) return cached;
+    if (!this.local) return null;
+    const png = await this.local(name).catch(() => null);
+    return this.store(key, png && png.length <= MAX_BYTES ? { bytes: png, ext: 'png' } : null);
+  }
+
+  async get(q: { profileId?: string | null; steamAppId?: number | null; name: string }): Promise<GameArtView | null> {
+    // 1) the user's own picture
+    if (q.profileId) {
+      const custom = await this.readCached(`custom-${q.profileId.replace(/[^a-z0-9:]/gi, '').replace(':', '-')}`);
+      if (custom) return { url: custom, kind: 'banner' };
+    }
+    const memKey = `${q.steamAppId ?? ''}|${norm(q.name)}`;
+    if (this.mem.has(memKey)) return this.mem.get(memKey)!;
+    // 2) Steam (by id, else by name and the main game's name)
+    let url: string | null = null;
+    if (q.steamAppId) url = await this.steamArt(q.steamAppId, q.name);
+    for (const n of url ? [] : nameVariants(q.name)) {
+      url = await this.steamArt(null, n);
+      if (url) break;
+    }
+    // 3) the game's own logo from this PC
+    const view: GameArtView | null = url ? { url, kind: 'banner' } : await this.iconArt(q.name).then((u) => (u ? { url: u, kind: 'icon' as const } : null));
+    this.mem.set(memKey, view);
+    return view;
   }
 
   /** Save a picture the user picked for a profile. */
