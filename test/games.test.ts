@@ -22,7 +22,7 @@ beforeEach(async () => {
   running = ['explorer.exe'];
   store = new Store(dir);
   await store.load();
-  backend = new DryRunBackend(null, { displays: [{ device: 'D1', name: 'Display 1', primary: true, width: 1920, height: 1080, refreshHz: 240, maxRefreshHz: 240 }], vibrance: [{ cur: 0, max: 63 }] });
+  backend = new DryRunBackend(null, { displays: [{ device: 'D1', name: 'Display 1', primary: true, width: 1920, height: 1080, refreshHz: 240, maxRefreshHz: 240 }], vibrance: [{ cur: 0, max: 63 }], hue: [0] });
   svc = new SystemService(backend, path.join(dir, 's.json'), {
     allow: () => store.get().settings.allowSystemChanges,
     collectSpecs: async () => { throw new Error('unused'); },
@@ -79,6 +79,30 @@ describe('game profiles', () => {
     expect((await backend.powerPlans()).find((p) => p.active)!.guid).toBe(POWER_BALANCED);
     expect(isIdentityRamp(backend.getRamp('D1')!)).toBe(true);
     expect(backend.getVibrance()![0]!.cur).toBe(0);
+  });
+
+  it('NVIDIA colour (vibrance and hue) is applied when the game starts and put back when it closes', async () => {
+    await store.update((d) => (d.settings.allowSystemChanges = true));
+    await mgr.save({ ...profile, display: { enabled: true, brightness: 5, contrast: 0, gamma: 100, temperature: 0, vibrance: 100, hue: 20 } });
+    running.push('VALORANT-Win64-Shipping.exe');
+    await mgr.poll();
+    expect(backend.getVibrance()![0]!.cur).toBe(63);
+    expect(backend.getHue()).toEqual([20]);
+    running.pop();
+    await mgr.poll();
+    expect(backend.getVibrance()![0]!.cur).toBe(0);
+    expect(backend.getHue()).toEqual([0]);
+    expect(isIdentityRamp(backend.getRamp('D1')!)).toBe(true);
+  });
+
+  it('older profiles without a hue leave the hue alone', async () => {
+    await store.update((d) => (d.settings.allowSystemChanges = true));
+    const saved = await mgr.save(profile); // no hue field, as saved by 0.1.9
+    expect(saved.display.hue).toBeNull();
+    running.push('VALORANT-Win64-Shipping.exe');
+    await mgr.poll();
+    expect(backend.writes.some((w) => w.startsWith('hue 0'))).toBe(true); // re-sent the original, not changed
+    expect(backend.getHue()).toEqual([0]);
   });
 
   it('only switches EQ when system changes are not allowed', async () => {

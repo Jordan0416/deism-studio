@@ -1500,3 +1500,8 @@ dialog.nv-dialog { width: min(760px, 94vw); }
 .nv-row.cpu { border-top: 1px solid var(--line); border-bottom: 0; }
 @media (max-width: 900px) { .nv-row { grid-template-columns: 1fr; gap: 8px; } }/* The open notification panel must sit above the page content (which shares z-index 1 with the title bar). */
 .titlebar:has(.alerts-panel:not([hidden])) { z-index: 5; }
+/* Per-game colour in the Graphics panel */
+.nv-color { display: flex; flex-direction: column; gap: 10px; padding: 12px 0 4px; border-top: 1px solid var(--line); }
+.nv-color-head { display: flex; align-items: center; gap: 18px; }
+.nv-color-head .nv-label { flex: 1; }
+.nv-color .color-controls { padding-left: 2px; }

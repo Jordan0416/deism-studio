@@ -22,6 +22,8 @@ export function parseDisplayColor(input: unknown): DisplayColor {
     gamma: Math.round(clamp(num(o.gamma, 'gamma'), 50, 200)),
     temperature: Math.round(clamp(num(o.temperature, 'temperature'), -50, 50)),
     vibrance: o.vibrance === null || o.vibrance === undefined ? null : Math.round(clamp(num(o.vibrance, 'vibrance'), 50, 100)),
+    // Older saved profiles have no hue: leave it unchanged.
+    hue: o.hue === null || o.hue === undefined ? null : ((Math.round(num(o.hue, 'hue')) % 360) + 360) % 360,
   };
 }
 

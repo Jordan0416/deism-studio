@@ -184,7 +184,14 @@ export function setAccessibilityShortcuts(on: boolean): boolean {
 
 // ----- NVIDIA digital vibrance (NVAPI) ------------------------------------
 
-let nv: { handles: unknown[]; get: (h: unknown) => { cur: number; max: number } | null; set: (h: unknown, lvl: number) => boolean } | null | undefined;
+let nv: {
+  handles: unknown[];
+  get: (h: unknown) => { cur: number; max: number } | null;
+  set: (h: unknown, lvl: number) => boolean;
+  /** Hue angle 0..359 (the NVIDIA Control Panel's "Hue"); null when this driver lacks it. */
+  getHue: ((h: unknown) => number | null) | null;
+  setHue: ((h: unknown, angle: number) => boolean) | null;
+} | null | undefined;
 
 function nvapi() {
   if (nv !== undefined) return nv;
@@ -198,12 +205,17 @@ function nvapi() {
     const pEnum = k!.proto('int __cdecl DS_NvEnum(int i, _Out_ void **h)');
     const pGet = k!.proto('int __cdecl DS_NvGetDVC(void *h, uint32 out, _Inout_ DS_NV_DVC_INFO *info)');
     const pSet = k!.proto('int __cdecl DS_NvSetDVC(void *h, uint32 out, int level)');
+    const HUE = k!.struct('DS_NV_HUE_INFO', { version: 'uint32', currentHueAngle: 'uint32', defaultHueAngle: 'uint32' });
+    const pGetHue = k!.proto('int __cdecl DS_NvGetHUE(void *h, uint32 out, _Inout_ DS_NV_HUE_INFO *info)');
+    const pSetHue = k!.proto('int __cdecl DS_NvSetHUE(void *h, uint32 out, uint32 angle)');
     const fn = (id: number) => qi(id);
     const init = fn(0x0150e828);
     if (!init || k!.call(init, pInit) !== 0) return nv;
     const fEnum = fn(0x9abdd40d);
     const fGet = fn(0x4085de45);
     const fSet = fn(0x172409b4);
+    const fGetHue = fn(0x95b64341); // NvAPI_GetHUEInfo
+    const fSetHue = fn(0xf5a0f22c); // NvAPI_SetHUEAngle
     if (!fEnum || !fGet || !fSet) return nv;
     const handles: unknown[] = [];
     for (let i = 0; i < 8; i++) {
@@ -219,6 +231,13 @@ function nvapi() {
         return k!.call(fGet, pGet, h, 0, info) === 0 ? { cur: info.currentLevel, max: info.maxLevel } : null;
       },
       set: (h, lvl) => k!.call(fSet, pSet, h, 0, lvl) === 0,
+      getHue: fGetHue
+        ? (h) => {
+            const info: any = { version: k!.sizeof(HUE) | (1 << 16) };
+            return k!.call(fGetHue, pGetHue, h, 0, info) === 0 ? info.currentHueAngle % 360 : null;
+          }
+        : null,
+      setHue: fGetHue && fSetHue ? (h, angle) => k!.call(fSetHue, pSetHue, h, 0, ((Math.round(angle) % 360) + 360) % 360) === 0 : null,
     };
   } catch {
     nv = null;
@@ -238,4 +257,18 @@ export function setVibranceLevels(levels: number[]): boolean {
   const n = nvapi();
   if (!n) return false;
   return n.handles.every((h, i) => (levels[i] === undefined ? true : n.set(h, levels[i]!)));
+}
+
+/** Current hue angle per NVIDIA display, or null when unsupported. */
+export function getHue(): number[] | null {
+  const n = nvapi();
+  if (!n || !n.getHue || !n.handles.length) return null;
+  const out = n.handles.map((h) => n.getHue!(h));
+  return out.every((x): x is number => x !== null) ? out : null;
+}
+
+export function setHueAngles(angles: number[]): boolean {
+  const n = nvapi();
+  if (!n || !n.setHue) return false;
+  return n.handles.every((h, i) => (angles[i] === undefined ? true : n.setHue!(h, angles[i]!)));
 }

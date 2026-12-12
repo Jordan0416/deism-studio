@@ -2683,6 +2683,21 @@ async function openGameGraphics(p: GameProfile): Promise<void> {
     body.push(el('p', { class: 'muted', text: `NVIDIA settings: ${n.reason ?? 'not available on this PC'}.` }));
   }
 
+  // Colour, like the NVIDIA Control Panel's "Adjust desktop color settings", but only while this game runs.
+  const color: DisplayColor = { brightness: p.display.brightness, contrast: p.display.contrast, gamma: p.display.gamma, temperature: p.display.temperature, vibrance: p.display.vibrance, hue: p.display.hue };
+  const colorOn = el('input', { type: 'checkbox', role: 'switch', class: 'switch', id: 'nvg-color-on', 'aria-label': `Use these colours while ${p.name} runs` });
+  colorOn.checked = p.display.enabled;
+  colorOn.disabled = !allow;
+  const nvColor = sysSnap?.vibranceSupported ?? n.available;
+  body.push(
+    el(
+      'section',
+      { class: 'nv-color' },
+      el('div', { class: 'nv-color-head' }, el('div', { class: 'nv-label' }, el('strong', { text: 'Colour' }), el('span', { class: 'muted small', text: `Applied to every screen when ${p.name} starts and put back the moment it closes.${nvColor ? ' Digital vibrance and hue are NVIDIA settings.' : ''}` })), colorOn),
+      el('div', { class: 'color-controls' }, ...colorSliders(color, nvColor, !allow, () => (colorOn.checked = true))),
+    ),
+  );
+
   const cpuSel = el('select', { id: 'nvg-cpu', 'aria-label': 'CPU priority' });
   for (const [val, label] of CPU_OPTIONS) cpuSel.append(el('option', { value: val, text: label }));
   cpuSel.value = cpu ?? '';
@@ -2722,11 +2737,22 @@ async function openGameGraphics(p: GameProfile): Promise<void> {
     req.nvidia = Object.fromEntries(draft);
     if (cpu !== v.cpuPriority) req.cpu = cpu;
   }
-  if (!Object.keys(req.nvidia).length && !('cpu' in req)) {
+  const display: GameProfile['display'] = choice === 'reset' ? { enabled: false, ...NEUTRAL_COLOR } : { enabled: colorOn.checked, ...color };
+  const colorKeys = ['enabled', 'brightness', 'contrast', 'gamma', 'temperature', 'vibrance', 'hue'] as const;
+  const colorChanged = colorKeys.some((k) => display[k] !== p.display[k]);
+  const nvChanged = Object.keys(req.nvidia).length > 0 || 'cpu' in req;
+  if (!nvChanged && !colorChanged) {
     toast('Nothing to change.', 'info', 2500);
     return;
   }
-  await run(api.graphics.applyGame(req), `${p.name}: graphics settings ${choice === 'reset' ? 'restored' : 'saved'}${v.dryRun ? ' (test mode: simulated)' : ''}`);
+  // Colour lives in the game profile (applied at launch, undone at exit); the rest goes to the driver.
+  if (colorChanged) {
+    const g = await run(api.games.save({ ...p, display }));
+    if (!g) return;
+    applyGames(g);
+  }
+  if (nvChanged && !(await run(api.graphics.applyGame(req)))) return;
+  toast(`${p.name}: graphics settings ${choice === 'reset' ? 'restored' : 'saved'}${v.dryRun ? ' (test mode: simulated)' : ''}`, 'success');
 }
 
 // ------------------------------------------------------- notifications ---
@@ -2876,14 +2902,16 @@ function wireAlerts(): void {
   window.addEventListener('unhandledrejection', (e) => report(e.reason instanceof Error ? e.reason.message : String(e.reason ?? '')));
 }
 
-const COLOR_FIELDS: { key: keyof Omit<DisplayColor, 'vibrance'>; label: string; min: number; max: number; fmt: (v: number) => string }[] = [
+const COLOR_FIELDS: { key: keyof Omit<DisplayColor, 'vibrance' | 'hue'>; label: string; min: number; max: number; fmt: (v: number) => string }[] = [
   { key: 'brightness', label: 'Brightness', min: -50, max: 50, fmt: (v) => `${v > 0 ? '+' : ''}${v}` },
   { key: 'contrast', label: 'Contrast', min: -50, max: 50, fmt: (v) => `${v > 0 ? '+' : ''}${v}` },
   { key: 'gamma', label: 'Gamma', min: 50, max: 200, fmt: (v) => (v / 100).toFixed(2) },
   { key: 'temperature', label: 'Warm ↔ Cool', min: -50, max: 50, fmt: (v) => (v === 0 ? '0' : v < 0 ? `warm ${-v}` : `cool ${v}`) },
 ];
 
-function colorSliders(c: DisplayColor, vibranceSupported: boolean, disabled: boolean, onInput: (c: DisplayColor) => void): HTMLElement[] {
+/** Screen colour sliders. With an NVIDIA GPU (
+vidia) they include digital vibrance and hue, as in the NVIDIA Control Panel. */
+function colorSliders(c: DisplayColor, nvidia: boolean, disabled: boolean, onInput: (c: DisplayColor) => void): HTMLElement[] {
   const rows = COLOR_FIELDS.map((f) => {
     const out = el('output', { text: f.fmt(c[f.key]) });
     const r = el('input', { type: 'range', min: f.min, max: f.max, step: 1, value: c[f.key], 'aria-label': f.label, 'data-color': f.key });
@@ -2896,7 +2924,7 @@ function colorSliders(c: DisplayColor, vibranceSupported: boolean, disabled: boo
     });
     return el('div', { class: 'color-row' }, el('span', { text: f.label }), r, out);
   });
-  if (vibranceSupported) {
+  if (nvidia) {
     const on = c.vibrance !== null;
     const out = el('output', { text: on ? `${c.vibrance}%` : 'off' });
     const r = el('input', { type: 'range', min: 50, max: 100, step: 1, 'aria-label': 'Digital vibrance', 'data-color': 'vibrance' });
@@ -2908,6 +2936,16 @@ function colorSliders(c: DisplayColor, vibranceSupported: boolean, disabled: boo
       onInput(c);
     });
     rows.push(el('div', { class: 'color-row' }, el('span', { text: 'Digital vibrance' }), r, out));
+    const hOut = el('output', { text: `${c.hue ?? 0}°` });
+    const h = el('input', { type: 'range', min: 0, max: 359, step: 1, 'aria-label': 'Hue', 'data-color': 'hue' });
+    h.value = String(c.hue ?? 0);
+    h.disabled = disabled;
+    h.addEventListener('input', () => {
+      c.hue = Number(h.value);
+      hOut.textContent = `${c.hue}°`;
+      onInput(c);
+    });
+    rows.push(el('div', { class: 'color-row' }, el('span', { text: 'Hue' }), h, hOut));
   }
   return rows;
 }
@@ -3741,7 +3779,7 @@ async function editProfile(existing: GameProfile | null, detectedGame?: Detected
   rgbColor.value = p.rgb.color;
   const dispOn = el('input', { type: 'checkbox', role: 'switch', class: 'switch', id: 'pf-disp-on', 'aria-label': 'Change screen colour' });
   dispOn.checked = p.display.enabled;
-  const color: DisplayColor = { brightness: p.display.brightness, contrast: p.display.contrast, gamma: p.display.gamma, temperature: p.display.temperature, vibrance: p.display.vibrance };
+  const color: DisplayColor = { brightness: p.display.brightness, contrast: p.display.contrast, gamma: p.display.gamma, temperature: p.display.temperature, vibrance: p.display.vibrance, hue: p.display.hue };
   const enabled = el('input', { type: 'checkbox', role: 'switch', class: 'switch', id: 'pf-enabled', 'aria-label': 'Profile enabled' });
   enabled.checked = p.enabled;
   const body = el(

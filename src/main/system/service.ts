@@ -193,6 +193,8 @@ interface PersistedSystem {
   baseColor: DisplayColor | null;
   /** Vibrance levels before Deism Studio first changed them. */
   origVibrance: number[] | null;
+  /** NVIDIA hue angles before Deism Studio first changed them. */
+  origHue: number[] | null;
   /** RGB colour chosen on the System page; re-applied when OpenRGB connects. */
   rgbColor: string | null;
   /** Reconnect to OpenRGB automatically on start. */
@@ -201,7 +203,7 @@ interface PersistedSystem {
   chosen: Partial<Record<TweakId, boolean>>;
 }
 
-const EMPTY_STATE = (): PersistedSystem => ({ originals: {}, originalPlan: null, baseColor: null, origVibrance: null, rgbColor: null, rgbAuto: false, chosen: {} });
+const EMPTY_STATE = (): PersistedSystem => ({ originals: {}, originalPlan: null, baseColor: null, origVibrance: null, origHue: null, rgbColor: null, rgbAuto: false, chosen: {} });
 const TWEAK_ID_LIST: readonly TweakId[] = TWEAKS.map((t) => t.id);
 const boolMap = (v: unknown): Partial<Record<TweakId, boolean>> => {
   const out: Partial<Record<TweakId, boolean>> = {};
@@ -216,6 +218,7 @@ export class SystemService {
   private color: DisplayColor = { ...NEUTRAL_COLOR };
   private savedRamps = new Map<string, Uint16Array>();
   private savedVibrance: number[] | null = null;
+  private savedHue: number[] | null = null;
   private rgb: RgbProvider | null = null;
   private rgbError: string | null = null;
   private rgbDevices: (RgbDevice & { colors: [number, number, number][] })[] = [];
@@ -249,6 +252,7 @@ export class SystemService {
         originalPlan: typeof o.originalPlan === 'string' ? o.originalPlan : null,
         baseColor: base,
         origVibrance: Array.isArray(o.origVibrance) && o.origVibrance.every((n) => Number.isInteger(n)) ? o.origVibrance : null,
+        origHue: Array.isArray(o.origHue) && o.origHue.every((n) => Number.isInteger(n) && n >= 0 && n < 360) ? o.origHue : null,
         rgbColor: typeof o.rgbColor === 'string' && /^#[0-9a-f]{6}$/i.test(o.rgbColor) ? o.rgbColor : null,
         rgbAuto: o.rgbAuto === true,
         chosen: boolMap(o.chosen),
@@ -559,6 +563,16 @@ export class SystemService {
       if (c.vibrance !== null) this.backend.setVibrance(vib.map((v) => vibranceToLevel(c.vibrance!, v.max)));
       else this.backend.setVibrance(this.savedVibrance);
     }
+    const hue = this.backend.getHue();
+    if (hue) {
+      if (!this.savedHue) this.savedHue = this.state.origHue ?? [...hue];
+      if (!this.state.origHue) {
+        this.state.origHue = [...this.savedHue];
+        this.saveSoon();
+      }
+      if (c.hue !== null) this.backend.setHue(hue.map(() => c.hue!));
+      else this.backend.setHue(this.savedHue);
+    }
     this.color = { ...c };
     if (refused.length && isNeutralColor(c)) refused.length = 0;
     return { refused };
@@ -569,8 +583,11 @@ export class SystemService {
     for (const d of this.backend.displays()) this.backend.setRamp(d.device, buildGammaRamp(NEUTRAL_COLOR));
     const orig = this.state.origVibrance ?? this.savedVibrance;
     if (orig) this.backend.setVibrance(orig);
+    const origHue = this.state.origHue ?? this.savedHue;
+    if (origHue) this.backend.setHue(origHue);
     this.savedRamps.clear();
     this.savedVibrance = null;
+    this.savedHue = null;
     this.color = { ...NEUTRAL_COLOR };
     if (clearBase && this.state.baseColor) {
       this.state.baseColor = null;
@@ -585,7 +602,7 @@ export class SystemService {
   }
 
   get colorChanged(): boolean {
-    return this.savedRamps.size > 0 || this.savedVibrance !== null;
+    return this.savedRamps.size > 0 || this.savedVibrance !== null || this.savedHue !== null;
   }
 
   get baseColor(): DisplayColor | null {

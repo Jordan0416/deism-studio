@@ -191,9 +191,11 @@ export interface DisplayColor {
   temperature: number;
   /** NVIDIA digital vibrance 50..100 (%), null = leave unchanged */
   vibrance: number | null;
+  /** NVIDIA hue 0..359 (degrees), null = leave unchanged */
+  hue: number | null;
 }
 
-export const NEUTRAL_COLOR: DisplayColor = Object.freeze({ brightness: 0, contrast: 0, gamma: 100, temperature: 0, vibrance: null });
+export const NEUTRAL_COLOR: DisplayColor = Object.freeze({ brightness: 0, contrast: 0, gamma: 100, temperature: 0, vibrance: null, hue: null });
 
 export interface RgbDevice {
   index: number;

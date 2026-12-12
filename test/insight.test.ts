@@ -149,7 +149,7 @@ const profile = (exes: string[], name = 'Test game'): GameProfile => ({
   enabled: true,
   eqPresetId: null,
   rgb: { enabled: false, color: '#5ee1ff' },
-  display: { enabled: false, brightness: 0, contrast: 0, gamma: 100, temperature: 0, vibrance: 50 },
+  display: { enabled: false, brightness: 0, contrast: 0, gamma: 100, temperature: 0, vibrance: 50, hue: null },
   powerPlan: 'unchanged',
   steamAppId: null,
 });

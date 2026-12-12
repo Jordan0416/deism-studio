@@ -113,7 +113,11 @@ describe('screen colour maths', () => {
     expect(levelToVibrance(63, 63)).toBe(100);
   });
   it('clamps and validates colour input', () => {
-    expect(parseDisplayColor({ brightness: 999, contrast: -999, gamma: 1, temperature: 0, vibrance: 300 })).toEqual({ brightness: 50, contrast: -50, gamma: 50, temperature: 0, vibrance: 100 });
+    expect(parseDisplayColor({ brightness: 999, contrast: -999, gamma: 1, temperature: 0, vibrance: 300 })).toEqual({ brightness: 50, contrast: -50, gamma: 50, temperature: 0, vibrance: 100, hue: null });
+    // Hue is an angle: wraps into 0..359.
+    expect(parseDisplayColor({ brightness: 0, contrast: 0, gamma: 100, temperature: 0, hue: 370 }).hue).toBe(10);
+    expect(parseDisplayColor({ brightness: 0, contrast: 0, gamma: 100, temperature: 0, hue: -30 }).hue).toBe(330);
+    expect(() => parseDisplayColor({ brightness: 0, contrast: 0, gamma: 100, temperature: 0, hue: 'red' })).toThrow(ValidationError);
     expect(() => parseDisplayColor({ brightness: '1', contrast: 0, gamma: 100, temperature: 0 })).toThrow(ValidationError);
   });
 });

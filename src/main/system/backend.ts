@@ -31,6 +31,9 @@ export interface SystemBackend {
   setRamp(device: string, ramp: Uint16Array): boolean;
   getVibrance(): { cur: number; max: number }[] | null;
   setVibrance(levels: number[]): boolean;
+  /** NVIDIA hue angle per display (0..359), null when unsupported. */
+  getHue(): number[] | null;
+  setHue(angles: number[]): boolean;
 }
 
 /** The only registry keys Deism Studio may write (all per-user, HKCU). */
@@ -138,6 +141,12 @@ export class RealBackend implements SystemBackend {
   setVibrance(levels: number[]): boolean {
     return native.setVibranceLevels(levels);
   }
+  getHue(): number[] | null {
+    return native.getHue();
+  }
+  setHue(angles: number[]): boolean {
+    return native.setHueAngles(angles);
+  }
 }
 
 /** Reads from `base` (if given), records every write in memory instead of applying it. */
@@ -152,7 +161,7 @@ export class DryRunBackend implements SystemBackend {
 
   constructor(
     private readonly base: SystemBackend | null = null,
-    private readonly fake: { plans?: PowerPlan[]; displays?: DisplayInfo[]; vibrance?: { cur: number; max: number }[] | null } = {},
+    private readonly fake: { plans?: PowerPlan[]; displays?: DisplayInfo[]; vibrance?: { cur: number; max: number }[] | null; hue?: number[] | null } = {},
   ) {}
 
   async regGetDword(key: string, name: string): Promise<number | null> {
@@ -220,6 +229,16 @@ export class DryRunBackend implements SystemBackend {
   setVibrance(levels: number[]): boolean {
     this.vib = [...levels];
     this.writes.push(`vibrance ${levels.join(',')}`);
+    return true;
+  }
+  private hueNow: number[] | null = null;
+  getHue(): number[] | null {
+    const v = this.fake.hue !== undefined ? this.fake.hue : (this.base?.getHue() ?? null);
+    return v && this.hueNow ? v.map((x, i) => this.hueNow![i] ?? x) : v;
+  }
+  setHue(angles: number[]): boolean {
+    this.hueNow = [...angles];
+    this.writes.push(`hue ${angles.join(',')}`);
     return true;
   }
 }

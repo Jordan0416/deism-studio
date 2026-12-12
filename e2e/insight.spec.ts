@@ -121,12 +121,29 @@ test('per-game graphics panel: NVIDIA profile, frame cap and CPU priority', asyn
   await dlg.locator('#nvg-maxFps-fps').dispatchEvent('change');
   await dlg.locator('#nvg-lowLatency').selectOption('1');
   await dlg.locator('#nvg-cpu').selectOption('high');
+  // Colour while the game runs: moving a slider turns it on.
+  await expect(dlg.locator('#nvg-color-on')).not.toBeChecked();
+  await dlg.locator('input[data-color="brightness"]').fill('10');
+  await expect(dlg.locator('#nvg-color-on')).toBeChecked();
+  const hasNvidiaColor = (await dlg.locator('input[data-color="hue"]').count()) > 0; // test mode reads the real GPU
+  if (hasNvidiaColor) {
+    await dlg.locator('input[data-color="vibrance"]').fill('80');
+    await dlg.locator('input[data-color="hue"]').fill('30');
+    await expect(dlg.locator('.color-row', { hasText: 'Hue' }).locator('output')).toHaveText('30°');
+  }
+  await dlg.locator('.nv-color').scrollIntoViewIfNeeded();
   await page.screenshot({ path: path.join(ART, 'game-graphics.png') });
   await page.locator('#dialog-ok').click();
   await expect(page.locator('.toast', { hasText: 'CS2: graphics settings saved (test mode: simulated)' })).toBeVisible();
 
+  const display = () =>
+    page.evaluate(async () => ((await window.deism.games.state()) as unknown as { data: { profiles: { name: string; display: Record<string, unknown> }[] } }).data.profiles.find((p) => p.name === 'CS2')!.display);
+  expect(await display()).toMatchObject({ enabled: true, brightness: 10, ...(hasNvidiaColor ? { vibrance: 80, hue: 30 } : {}) });
+
   // Reopen: the choices stuck.
-  await card.getByRole('button', { name: 'Graphics…' }).click();
+  await page.locator('.card.profile', { hasText: 'CS2' }).getByRole('button', { name: 'Graphics…' }).click();
+  await expect(dlg.locator('#nvg-color-on')).toBeChecked();
+  if (hasNvidiaColor) await expect(dlg.locator('input[data-color="hue"]')).toHaveValue('30');
   await expect(dlg.locator('#nvg-maxFps')).toHaveValue('custom');
   await expect(dlg.locator('#nvg-maxFps-fps')).toHaveValue('237');
   await expect(dlg.locator('#nvg-lowLatency')).toHaveValue('1');
@@ -140,6 +157,7 @@ test('per-game graphics panel: NVIDIA profile, frame cap and CPU priority', asyn
   });
   expect(v.cpuPriority).toBeNull();
   expect(v.nvidia.values.every((x) => x.value === null)).toBe(true);
+  expect(await display()).toMatchObject({ enabled: false, brightness: 0, hue: null, vibrance: null });
 });
 
 test('an error on screen is reported to the notification list', async () => {
