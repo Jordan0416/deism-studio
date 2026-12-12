@@ -291,7 +291,8 @@ ${body!}
 }
 
 /** Run a fixed script through the Windows administrator prompt. */
-export async function runElevatedScript(script: string, timeoutMs = 180_000): Promise<void> {
+/** Runs a script with one administrator prompt; returns what it wrote to result.json (if anything). */
+export async function runElevatedScript(script: string, timeoutMs = 180_000): Promise<Record<string, unknown> | undefined> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'deism-sec-'));
   if (/['"`$]/.test(dir)) throw new Error('Unsupported temp folder path');
   const file = path.join(dir, 'op.ps1');
@@ -306,11 +307,12 @@ export async function runElevatedScript(script: string, timeoutMs = 180_000): Pr
     if (code === 1223) throw new Error('You cancelled the Windows permission prompt, so nothing was changed.');
     const res = await fs.readFile(path.join(dir, 'result.json'), 'utf8').catch(() => null);
     if (res) {
-      const r = JSON.parse(res.replace(/^\ufeff/, '')) as { ok: boolean; error?: string };
+      const r = JSON.parse(res.replace(/^\ufeff/, '')) as { ok: boolean; error?: string } & Record<string, unknown>;
       if (!r.ok) throw new Error(r.error ?? 'Windows refused the change.');
-      return;
+      return r;
     }
     if (code !== 0) throw new Error(`The change did not complete (code ${code}).`);
+    return undefined;
   } finally {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
@@ -370,8 +372,8 @@ export class RealSecurity implements SecurityBackend {
     raw.procs = arr<RawDeep['procs'][number]>(raw.procs).filter((p) => p.path.toLowerCase() !== self);
     return raw;
   }
-  elevated(op: ElevatedOp): Promise<void> {
-    return runElevatedScript(elevatedScript(op));
+  async elevated(op: ElevatedOp): Promise<void> {
+    await runElevatedScript(elevatedScript(op));
   }
   proxyOff(): Promise<void> {
     return new Promise((resolve, reject) =>

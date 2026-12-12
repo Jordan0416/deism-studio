@@ -392,10 +392,18 @@ if (isCleanup) {
     const optimizer = new Optimizer(defaultCategories(process.env, cleanRoot), { dryRun: testMode && !cleanRoot, fixture: cleanRoot !== null });
     // Fan speeds the user picks are saved and put back after LibreHardwareMonitor or the PC restarts.
     // Test mode reads/writes only a fake LibreHardwareMonitor given by DEISM_STUDIO_LHM_PORT.
-    // LibreHardwareMonitor is set up once (one click + one permission prompt) and then started
-    // silently whenever fans aren't connected. Test mode: dry run only (no winget, schtasks or prompts).
-    const lhm = new LhmManager(testMode ? new DryRunLhm() : new RealLhm(runElevatedScript), { minKickGapMs: testMode ? 0 : 60_000 });
-    const fans = new FanController(lhmPort ?? 8085, {
+    // LibreHardwareMonitor sets itself up on the first start (one permission prompt, once the window
+    // is up) and is then kept running with no prompts: whenever fans aren't connected, its task runs
+    // a launcher that fixes and restarts it. Test mode: dry run only (no winget, downloads, schtasks
+    // or prompts), and automatic setup only when DEISM_STUDIO_LHM_AUTOSETUP=1.
+    const lhm = new LhmManager(testMode ? new DryRunLhm() : new RealLhm(runElevatedScript), {
+      minKickGapMs: testMode ? 0 : 60_000,
+      auto: !testMode || process.env.DEISM_STUDIO_LHM_AUTOSETUP === '1',
+      stateFile: path.join(dataDir, 'lhm.json'),
+      onChange: (s) => send(IPC.fansHelper, s),
+    });
+    await lhm.load();
+    const fans = new FanController(lhmPort ?? (() => lhm.port()), {
       file: path.join(dataDir, 'fans.json'),
       writes: !testMode || lhmPort !== null,
       allow: () => store.get().settings.allowSystemChanges,
@@ -404,6 +412,21 @@ if (isCleanup) {
     await fans.load();
     // Connect fans at launch (starts LibreHardwareMonitor if it was set up and isn't running).
     void lhm.refresh().then(() => fans.snapshot()).catch(() => undefined);
+    // Once the window is on screen, automatic setup may ask Windows for permission (never before:
+    // a prompt with no window behind it looks suspicious).
+    {
+      let waited = 0;
+      const armTimer = setInterval(() => {
+        waited++;
+        if (!mainWindow?.isVisible() && waited < 120) return;
+        clearInterval(armTimer);
+        setTimeout(() => {
+          lhm.arm();
+          void fans.snapshot().catch(() => undefined);
+        }, testMode ? 500 : 4000).unref();
+      }, 1000);
+      armTimer.unref();
+    }
     // Threat hunt: test mode looks only inside a fixture folder (DEISM_STUDIO_HUNT_ROOT), never at the real PC, and skips scheduled tasks.
     const fixtureDir = (v: string | undefined) => (testMode && v && path.isAbsolute(v) ? v : null);
     const huntFixture = fixtureDir(process.env.DEISM_STUDIO_HUNT_ROOT);
@@ -684,7 +707,8 @@ if (isCleanup) {
     if (testMode && process.env.DEISM_STUDIO_FAKE_UPDATE === '1') setTimeout(() => updater.simulateLaunchUpdate(), 500);
     setInterval(() => void pushStatusIfChanged(ctrl), 10_000).unref();
     // Saved fan speeds: put them back if LibreHardwareMonitor restarted (it forgets them).
-    setInterval(() => void (access.isUnlocked ? fans.reapply() : null)?.catch(() => undefined), 60_000).unref();
+    // Every minute: check fans (starts LibreHardwareMonitor again if it stopped) and put saved speeds back.
+    setInterval(() => void fans.snapshot().then((s) => (access.isUnlocked ? fans.reapply(s) : 0)).catch(() => undefined), 60_000).unref();
 
     let cleaned = false;
     app.on('will-quit', (e) => {

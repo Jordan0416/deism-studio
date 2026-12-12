@@ -273,6 +273,10 @@ export interface FanHelperState {
   phase: 'idle' | 'setting-up' | 'starting';
   error: string | null;
   dryRun: boolean;
+  /** The current or last setup was started by Deism Studio on its own (not by a click). */
+  auto: boolean;
+  /** The port LibreHardwareMonitor's web server uses. */
+  port: number;
 }
 
 // ----- BIOS / firmware --------------------------------------------------

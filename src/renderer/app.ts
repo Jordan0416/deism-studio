@@ -166,7 +166,7 @@ interface Api {
     setMute(id: string, muted: boolean): R<AudioSnapshot>;
     setDefault(id: string): R<AudioSnapshot>;
   };
-  fans: { state(): R<FanSnapshot>; set(id: string, percent: number | null): R<FanSnapshot>; preset(name: string): R<FanSnapshot>; setup(): R<FanSnapshot> };
+  fans: { state(): R<FanSnapshot>; set(id: string, percent: number | null): R<FanSnapshot>; preset(name: string): R<FanSnapshot>; setup(): R<FanSnapshot>; onHelper(cb: (s: NonNullable<FanSnapshot['helper']>) => void): () => void };
   firmware: { state(refresh: boolean): R<FirmwareSnapshot>; restart(target: 'firmware' | 'advanced'): R<'restarting' | 'cancelled'> };
   hunt: {
     state(): R<HuntState>;
@@ -3469,11 +3469,13 @@ function renderFanLive(s: FanSnapshot): void {
     const setup = button(h?.autoStart ? 'Set up again' : 'Set up fans', h?.autoStart ? '' : 'primary', () => void setupFans(setup));
     setup.disabled = busy;
     const retry = button('Check again', h?.autoStart ? 'primary' : '', () => void loadFans());
-    const lead = h?.phase === 'starting'
-      ? 'Starting LibreHardwareMonitor… your fans appear here in a few seconds.'
-      : h?.autoStart
-        ? 'LibreHardwareMonitor is set up to start on its own, but it isn\'t answering yet. Give it a few seconds, or press Set up again.'
-        : 'Deism Studio reads and sets fan speeds through LibreHardwareMonitor, a free open-source hardware monitor. Press Set up fans once and Deism Studio does the rest:';
+    const lead = h?.phase === 'setting-up'
+      ? 'Setting up fan control. Windows asks for permission once; installing can take a minute.'
+      : h?.phase === 'starting'
+        ? 'Starting LibreHardwareMonitor… your fans appear here in a few seconds.'
+        : h?.autoStart
+          ? 'LibreHardwareMonitor is set up and Deism Studio restarts it whenever it stops answering, but it isn\'t answering yet. Give it a few seconds, or press Set up again.'
+          : 'Deism Studio connects to your fans through LibreHardwareMonitor, a free open-source hardware monitor, and sets it up by itself the first time it starts. If that didn\'t happen (for example, you said No to the Windows prompt), press Set up fans:';
     body.replaceChildren(...[
       el('p', { text: lead }),
       h?.autoStart
@@ -3481,9 +3483,9 @@ function renderFanLive(s: FanSnapshot): void {
         : el(
             'ul',
             { class: 'steps' },
-            el('li', { text: h?.installed ? 'Uses the LibreHardwareMonitor already on this PC.' : 'Installs LibreHardwareMonitor with winget (Windows\' own app installer).' }),
+            el('li', { text: h?.installed ? 'Uses the LibreHardwareMonitor already on this PC.' : 'Installs LibreHardwareMonitor with winget, or downloads it from its official GitHub release if winget can\'t (each file is checked against its known fingerprint), plus the PawnIO driver it needs.' }),
             el('li', { text: 'Turns on its local connection (this PC only, no password) and keeps it hidden in the tray.' }),
-            el('li', { text: 'Starts it with Windows, so fans connect on their own from now on.' }),
+            el('li', { text: 'Starts it with Windows and restarts it whenever it stops answering, so fans connect on their own from now on.' }),
           ),
       el('div', { class: 'row-actions' }, setup, retry),
       h?.autoStart ? null : el('p', { class: 'muted small', text: 'Windows asks for permission once, because reading the fan chip needs administrator access. After that there are no more prompts.' }),
@@ -3556,7 +3558,20 @@ async function setupFans(btn: HTMLButtonElement): Promise<void> {
     toast(r.connected ? 'Fans connected. They connect on their own from now on.' : 'LibreHardwareMonitor is set up. Fans appear here as soon as it has started.', 'success');
   } else void loadFans();
 }
+let fanHelperSeen: NonNullable<FanSnapshot['helper']> | null = null;
 function wireFans(): void {
+  // Automatic setup: say what's happening before Windows shows its prompt, and how it ended.
+  api.fans.onHelper((h) => {
+    const prev = fanHelperSeen;
+    fanHelperSeen = h;
+    if (h.auto && h.phase === 'setting-up' && prev?.phase !== 'setting-up') {
+      toast('Setting up fan control. Windows will ask for permission once; after that, fans connect on their own.', 'info', 10_000);
+    } else if (h.auto && prev?.phase === 'setting-up' && h.phase !== 'setting-up') {
+      if (h.error) toast(`Fan setup didn't finish: ${h.error}`, 'warning', 10_000, { label: 'Open Fans', run: () => goToSection('system', 'sys-fans') });
+      else toast('Fan control is set up. Fans connect on their own from now on.', 'success');
+    }
+    if (page === 'system') void loadFans();
+  });
   $('fan-presets').addEventListener('click', async (e) => {
     const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-preset]');
     if (!b) return;

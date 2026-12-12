@@ -1598,6 +1598,9 @@ dialog.nv-dialog { width: min(760px, 94vw); }
 dialog.nv-dialog .changes { position: sticky; top: -1px; z-index: 2; background: var(--panel-solid, #10141d); }
 dialog.nv-dialog .changes.has { background: color-mix(in srgb, var(--panel-solid, #10141d) 92%, var(--accent)); }
 
+/* A badge with nothing in it yet (still loading) shouldn't show as an empty pill. */
+.badge:empty { display: none; }
+
 /* Page eyebrows: sentence case, no tracking. */
 .eyebrow { text-transform: none; letter-spacing: 0; font-size: 12.5px; font-weight: 500; }
 

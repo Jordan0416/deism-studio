@@ -120,6 +120,7 @@ const api = {
     set: (id: string, percent: number | null) => call(IPC.fansSet, { id, percent }),
     preset: (name: string) => call(IPC.fansPreset, name),
     setup: () => call(IPC.fansSetup),
+    onHelper: (cb: (s: unknown) => void) => on(IPC.fansHelper, cb),
   },
   hunt: {
     state: () => call(IPC.huntState),

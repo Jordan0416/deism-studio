@@ -158,6 +158,7 @@ export const IPC = {
   gameCodeApply: 'ds:game-code-apply',
   boostStatus: 'ds:boost-status',
   boostChanged: 'ds:boost-changed',
+  fansHelper: 'ds:fans-helper',
   // real pictures (site icons, program icons)
   icon: 'ds:icon',
   // main -> renderer

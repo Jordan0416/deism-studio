@@ -215,6 +215,7 @@ test('Guides: search, topics, copy as plain text, and jump into the app', async 
   await expect(page.locator('#guide-title')).toHaveText('See the Wi-Fi password you are connected to');
   await expect(page.locator('#guide-view .guide-steps li')).toHaveCount(3);
   await expect(page.locator('#guide-view .guide-tip')).toContainText('netsh wlan show profile');
+  await page.waitForTimeout(700); // let the page finish fading in
   await page.screenshot({ path: path.join(ART, 'guides.png') });
 
   await app.evaluate(({ clipboard }) => clipboard.writeText(''));

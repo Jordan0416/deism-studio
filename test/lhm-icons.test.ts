@@ -3,14 +3,15 @@
  * real pictures (site icons from a fake fetcher, program icons from a fake
  * Windows icon reader). Nothing here touches the real PC or the internet.
  */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { FanController } from '../src/main/system/fans';
-import { buildLhmConfig, DryRunLhm, findLhm, LHM_TASK, LhmManager, lhmConfigReady, lhmSetupScript, readLhmConfig } from '../src/main/system/lhm';
+import { buildLhmConfig, DryRunLhm, findLhm, LHM_PINNED, LHM_TASK, LhmManager, lhmConfigReady, lhmLauncherScript, lhmSetupScript, parseLaunchStatus, PAWNIO_PINNED, readLhmConfig } from '../src/main/system/lhm';
 import { exeFromCommand, type Fetcher, IconService, iconLinks, manifestIcons, rankIcons, sniff } from '../src/main/icons';
 import { vIconKey } from '../src/shared/ipc';
 
@@ -76,66 +77,210 @@ describe('finding LibreHardwareMonitor', () => {
 });
 
 describe('the one-time setup script', () => {
-  const s = lhmSetupScript({ exe: "C:\\Tools\\Bob's LHM\\LibreHardwareMonitor.exe", user: 'PC\\bob', port: 8085 });
+  const s = lhmSetupScript({ exe: "C:\\Tools\\Bob's LHM\\LibreHardwareMonitor.exe", user: 'PC\\bob' });
+  const launcher = lhmLauncherScript();
+  const embedded = Buffer.from(/FromBase64String\('([A-Za-z0-9+/=]+)'\)/.exec(s)![1]!, 'base64').toString('utf8');
 
   it('quotes paths safely and only touches its own task', () => {
-    expect(s).toContain("$exe = 'C:\\Tools\\Bob''s LHM\\LibreHardwareMonitor.exe'");
+    expect(s).toContain("$found = 'C:\\Tools\\Bob''s LHM\\LibreHardwareMonitor.exe'");
     expect(s).toContain("$user = 'PC\\bob'");
     expect(s).toContain(`-TaskName '${LHM_TASK}'`);
     expect(s).toContain('-RunLevel Highest');
     expect(s).toContain('-AtLogOn -User $user');
-    expect(s).toContain("'runWebServerMenuItem' = 'true'");
-    expect(s).toContain("'listenerIp' = '127.0.0.1'");
-    expect(s).toContain("'authenticationEnabled' = 'false'");
-    // Closes LHM first (it rewrites its settings when it exits).
-    expect(s.indexOf('Stop-Process')).toBeLessThan(s.indexOf('$doc.Save($cfg)'));
+    expect(lhmSetupScript({ exe: null, user: 'PC\\bob' })).toContain("$found = ''");
   });
 
-  it('installs with winget only when LibreHardwareMonitor is missing', () => {
+  it('runs only files in the admin-only helper folder with administrator rights', () => {
+    // The task runs the launcher from Program Files, not the user-writable winget or Downloads copy.
+    expect(s).toContain("$helper = Join-Path $env:ProgramFiles 'Deism Studio Fan Helper'");
+    expect(s).toContain("$launch = Join-Path $helper 'launch.ps1'");
+    expect(s).toMatch(/New-ScheduledTaskAction -Execute \$ps -Argument \('-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' \+ \$launch/);
+    expect(s).toContain('Copy-Item -Path (Join-Path $src \'*\') -Destination $dest');
+    expect(launcher).toContain("$exe = Join-Path $PSScriptRoot 'LibreHardwareMonitor\\LibreHardwareMonitor.exe'");
+    // A copy loose in Downloads isn't copied wholesale (that would copy the whole folder).
+    expect(s).toContain("(Split-Path -Leaf $dir) -match 'libre|hardware|lhm'");
+  });
+
+  it('installs with winget, else downloads the pinned release and checks its fingerprint', () => {
     expect(s).toContain("install --id 'LibreHardwareMonitor.LibreHardwareMonitor' -e --silent");
-    expect(lhmSetupScript({ exe: null, user: 'PC\\bob', port: 8085 })).toContain("$exe = ''");
+    expect(s.indexOf('install --id')).toBeLessThan(s.indexOf(LHM_PINNED.url));
+    expect(s).toContain(`Get-Pinned '${LHM_PINNED.url}' '${LHM_PINNED.sha256}'`);
+    expect(s).toContain('(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $sha');
+    expect(LHM_PINNED.url).toMatch(/^https:\/\/github\.com\/LibreHardwareMonitor\/LibreHardwareMonitor\/releases\/download\//);
+    expect(LHM_PINNED.sha256).toMatch(/^[0-9A-F]{64}$/);
+  });
+
+  it('installs the PawnIO driver only for LibreHardwareMonitor 0.9.5 and newer, and only if missing', () => {
+    expect(s).toContain("$ver -ge [Version]'0.9.5'");
+    expect(s).toContain(`Get-Pinned '${PAWNIO_PINNED.url}' '${PAWNIO_PINNED.sha256}'`);
+    expect(s).toContain("-ArgumentList '-install', '-silent'");
+    expect(s.indexOf('$hasPawn = ')).toBeLessThan(s.indexOf(PAWNIO_PINNED.url));
+    expect(PAWNIO_PINNED.sha256).toMatch(/^[0-9A-F]{64}$/);
+  });
+
+  it('picks a free port and hands it to the launcher', () => {
+    expect(s).toContain('foreach ($p in 8085..8099)');
+    expect(s).toContain("Replace('__DEISM_PORT__', [string]$port)");
+    expect(s).toContain('port = $port');
+    expect(embedded).toBe(launcher);
+  });
+
+  it('the launcher fixes the settings and restarts LibreHardwareMonitor only when it isn\'t answering', () => {
+    expect(launcher).toContain('$port = __DEISM_PORT__');
+    expect(launcher).toContain("'runWebServerMenuItem' = 'true'");
+    expect(launcher).toContain("'listenerIp' = '127.0.0.1'");
+    expect(launcher).toContain("'authenticationEnabled' = 'false'");
+    expect(launcher).toContain("'listenerPort' = [string]$port");
+    // Answering already: leave it alone.
+    expect(launcher.indexOf("if (Test-Lhm) { Save-Status $true ''; exit 0 }")).toBeLessThan(launcher.indexOf('Stop-Process'));
+    // Closes LHM before writing its settings (it rewrites them when it exits).
+    expect(launcher.indexOf('Stop-Process')).toBeLessThan(launcher.indexOf('Set-LhmConfig ([IO.Path]'));
+    // Gives a freshly started copy time before deciding it's stuck.
+    expect(launcher).toContain('AddSeconds(-45)');
+    expect(launcher).toContain('$q.Proxy = $null');
+    // Windows PowerShell 5.1 reads it without surprises.
+    expect(/^[\x09\x0a\x0d\x20-\x7e]*$/.test(launcher)).toBe(true);
+  });
+
+  it.runIf(process.platform === 'win32')('both scripts parse in Windows PowerShell (parsed only, never run)', () => {
+    const f1 = path.join(dir, 'setup.ps1');
+    const f2 = path.join(dir, 'launch.ps1');
+    writeFileSync(f1, s);
+    writeFileSync(f2, launcher.replace('__DEISM_PORT__', '8085'));
+    const cmd = `foreach ($f in @('${f1}','${f2}')) { $e = $null; $null = [System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$null, [ref]$e); 'ERR ' + $e.Count; $e | ForEach-Object { $_.Message } }`;
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { encoding: 'utf8', windowsHide: true });
+    expect(out.trim().split(/\r?\n/)).toEqual(['ERR 0', 'ERR 0']);
+  });
+
+  it('reads the launcher\'s report', () => {
+    expect(parseLaunchStatus('\ufeff{"ok":false,"error":"missing","port":8090,"at":"2026-12-12T10:00:00Z"}')).toEqual({ ok: false, error: 'missing', port: 8090, at: '2026-12-12T10:00:00Z' });
+    expect(parseLaunchStatus('{"ok":true,"port":80}')?.port).toBeNull();
+    expect(parseLaunchStatus('garbage')).toBeNull();
+    expect(parseLaunchStatus(null)).toBeNull();
   });
 });
 
 describe('LhmManager (dry run)', () => {
-  it('does nothing until set up, then starts LibreHardwareMonitor on its own', async () => {
+  it('without automatic setup: nothing until set up, then the task runs on its own', async () => {
     const be = new DryRunLhm();
     const m = new LhmManager(be, { minKickGapMs: 0 });
+    m.arm();
     expect(await m.kick()).toBe(false);
     expect(be.log).toEqual([]);
     expect((await m.refresh()).autoStart).toBe(false);
     const st = await m.setup();
-    expect(st).toMatchObject({ installed: true, autoStart: true, phase: 'starting', dryRun: true });
+    expect(st).toMatchObject({ installed: true, autoStart: true, phase: 'starting', dryRun: true, auto: false });
     expect(be.log).toEqual(['install+setup']);
-    // LHM closed later: the next disconnected check starts it again, without setup.
-    be.isRunning = false;
+    // LHM closed later: the next disconnected check runs the task again, without setup.
     m.connected();
     expect(await m.kick()).toBe(true);
     expect(be.log).toEqual(['install+setup', 'start-task']);
-    expect(be.isRunning).toBe(true);
   });
 
-  it('starts at most once a minute', async () => {
+  it('runs the task at most once a minute', async () => {
     const be = new DryRunLhm({ installed: true });
     be.task = true;
     const m = new LhmManager(be);
     expect(await m.kick()).toBe(true);
-    be.isRunning = false;
     expect(await m.kick()).toBe(false);
     expect(be.log.filter((l) => l === 'start-task')).toHaveLength(1);
   });
 
   it('reports a failed setup', async () => {
     const be = new DryRunLhm();
-    be.setup = async () => {
-      throw new Error('You cancelled the Windows permission prompt, so nothing was changed.');
-    };
+    be.nextSetup = 'cancel';
     const m = new LhmManager(be);
     await expect(m.setup()).rejects.toThrow('cancelled');
     expect(m.status()).toMatchObject({ phase: 'idle', autoStart: false, error: expect.stringContaining('cancelled') });
   });
 
-  it('FanController starts LibreHardwareMonitor when fans are not connected', async () => {
+  it('sets itself up without a click, but only once the window is up', async () => {
+    const be = new DryRunLhm();
+    const seen: string[] = [];
+    const m = new LhmManager(be, { minKickGapMs: 0, auto: true, onChange: (s) => seen.push(`${s.phase}${s.auto ? '*' : ''}`) });
+    await m.kick();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(be.log).toEqual([]); // not armed yet: no prompt without a window
+    m.arm();
+    await m.kick();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(be.log).toEqual(['install+setup']);
+    expect(m.status()).toMatchObject({ autoStart: true, auto: true, phase: 'starting' });
+    expect(seen).toContain('setting-up*');
+    expect(seen.at(-1)).toBe('starting*');
+  });
+
+  it('after "No" to the Windows prompt it doesn\'t ask again this run; a click still works', async () => {
+    const be = new DryRunLhm();
+    be.nextSetup = 'cancel';
+    const m = new LhmManager(be, { minKickGapMs: 0, auto: true, autoRetryGapMs: 0 });
+    m.arm();
+    expect(await m.autoSetup()).toBe(false);
+    expect(await m.autoSetup()).toBe(false);
+    expect(be.log).toEqual(['install+setup']);
+    be.nextSetup = 'ok';
+    await m.setup();
+    expect(m.status().autoStart).toBe(true);
+  });
+
+  it('retries a failed download later, at most 3 times a run', async () => {
+    const be = new DryRunLhm();
+    be.nextSetup = 'offline';
+    const m = new LhmManager(be, { auto: true, autoRetryGapMs: 60_000 });
+    m.arm();
+    expect(await m.autoSetup()).toBe(false);
+    expect(await m.autoSetup()).toBe(false); // too soon
+    expect(be.log).toHaveLength(1);
+    const fast = new LhmManager(be, { auto: true, autoRetryGapMs: 0 });
+    fast.arm();
+    for (let i = 0; i < 5; i++) await fast.autoSetup();
+    expect(be.log).toHaveLength(4);
+    expect(fast.status().error).toMatch(/internet/);
+  });
+
+  it('sets up again when the launcher reports it can\'t fix things on its own', async () => {
+    const be = new DryRunLhm({ installed: true });
+    be.task = true;
+    be.status = { ok: false, error: 'LibreHardwareMonitor is missing from the Deism Studio Fan Helper folder.', port: 8085, at: null };
+    const m = new LhmManager(be, { minKickGapMs: 0, auto: true });
+    m.arm();
+    await m.kick();
+    await m.kick();
+    expect(be.log.filter((l) => l === 'setup')).toHaveLength(0);
+    await m.kick();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(be.log.filter((l) => l === 'setup')).toHaveLength(1);
+  });
+
+  it('uses the port setup picked, remembers it, and FanController follows it', async () => {
+    const stateFile = path.join(dir, 'lhm.json');
+    const be = new DryRunLhm();
+    be.setupPort = 8091;
+    const m = new LhmManager(be, { stateFile });
+    expect(m.port()).toBe(8085);
+    await m.setup();
+    expect(m.port()).toBe(8091);
+    const again = new LhmManager(new DryRunLhm(), { stateFile });
+    await again.load();
+    expect(again.port()).toBe(8091);
+    // The launcher's report wins (it's what LibreHardwareMonitor actually uses).
+    const be2 = new DryRunLhm({ installed: true });
+    be2.status = { ok: true, error: '', port: 8093, at: null };
+    const m2 = new LhmManager(be2, { stateFile });
+    await m2.refresh();
+    expect(m2.port()).toBe(8093);
+
+    const srv = createServer((_q, r) => r.end(JSON.stringify({ Text: 'Sensor', Children: [] })));
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    let port = 1;
+    const f = new FanController(() => port, { helper: m });
+    expect((await f.snapshot()).connected).toBe(false);
+    port = (srv.address() as AddressInfo).port;
+    expect((await f.snapshot()).connected).toBe(true);
+    await new Promise<void>((r) => srv.close(() => r()));
+  });
+
+  it('FanController runs the task when fans are not connected', async () => {
     const closed = createServer();
     await new Promise<void>((r) => closed.listen(0, '127.0.0.1', r));
     const freePort = (closed.address() as AddressInfo).port;
@@ -149,7 +294,6 @@ describe('LhmManager (dry run)', () => {
     expect(s.helper).toMatchObject({ autoStart: true, phase: 'starting' });
   });
 });
-
 describe('fan control with older and password-protected LibreHardwareMonitor', () => {
   let srv: Server;
   const seen: string[] = [];
@@ -182,7 +326,7 @@ describe('fan control with older and password-protected LibreHardwareMonitor', (
     mode = 'auth';
     const s = await f.snapshot();
     expect(s.connected).toBe(false);
-    expect(s.error).toMatch(/asks for a password.*Set up fans/);
+    expect(s.error).toMatch(/asks for a password.*turns it off on its own/);
   });
 });
 

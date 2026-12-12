@@ -84,7 +84,7 @@ function get(path: string, port: number, timeoutMs = 2000): Promise<string> {
       res.on('end', () =>
         res.statusCode && res.statusCode < 400
           ? resolve(body)
-          : reject(new Error(res.statusCode === 401 ? 'LibreHardwareMonitor asks for a password (its web server sign-in is on). Press Set up fans and Deism Studio turns it off.' : `LibreHardwareMonitor answered ${res.statusCode}`)),
+          : reject(new Error(res.statusCode === 401 ? 'LibreHardwareMonitor asks for a password (its web server sign-in is on). Deism Studio turns it off on its own (or press Set up fans).' : `LibreHardwareMonitor answered ${res.statusCode}`)),
       );
     });
     req.on('timeout', () => req.destroy(new Error('LibreHardwareMonitor did not answer')));
@@ -117,9 +117,14 @@ export class FanController {
   private saving: Promise<void> = Promise.resolve();
 
   constructor(
-    private readonly port = 8085,
+    /** A fixed port, or a function (the port can change when fan setup picks a free one). */
+    private readonly portOf: number | (() => number) = 8085,
     private readonly opts: FanOptions = {},
   ) {}
+
+  private get port(): number {
+    return typeof this.portOf === 'function' ? this.portOf() : this.portOf;
+  }
 
   async load(): Promise<void> {
     if (!this.opts.file) return;
