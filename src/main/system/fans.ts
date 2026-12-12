@@ -5,12 +5,14 @@
  *
  *  - GET /data.json                                  sensor tree
  *  - GET /Sensor?action=Set&id=<sensorId>&value=<%>  set a fan control
- *  - GET /Sensor?action=ResetToDefault&id=<sensorId> hand control back (auto)
+ *  - GET /Sensor?action=Set&id=<sensorId>&value=null  hand control back (auto); older
+ *    LHM versions used action=ResetToDefault, which is tried if that fails
  */
 import * as fs from 'node:fs/promises';
 import { request } from 'node:http';
 import * as path from 'node:path';
 import type { FanSnapshot } from '../../shared/types';
+import type { LhmManager } from './lhm';
 
 interface Node {
   Text?: string;
@@ -79,7 +81,11 @@ function get(path: string, port: number, timeoutMs = 2000): Promise<string> {
       let body = '';
       res.setEncoding('utf8');
       res.on('data', (d) => (body += d));
-      res.on('end', () => (res.statusCode && res.statusCode < 400 ? resolve(body) : reject(new Error(`LibreHardwareMonitor answered ${res.statusCode}`))));
+      res.on('end', () =>
+        res.statusCode && res.statusCode < 400
+          ? resolve(body)
+          : reject(new Error(res.statusCode === 401 ? 'LibreHardwareMonitor asks for a password (its web server sign-in is on). Press Set up fans and Deism Studio turns it off.' : `LibreHardwareMonitor answered ${res.statusCode}`)),
+      );
     });
     req.on('timeout', () => req.destroy(new Error('LibreHardwareMonitor did not answer')));
     req.on('error', reject);
@@ -97,6 +103,8 @@ export interface FanOptions {
   writes?: boolean;
   /** The "Allow changes to this PC" switch. */
   allow?: () => boolean;
+  /** Starts LibreHardwareMonitor on its own when fans aren't connected. */
+  helper?: LhmManager;
 }
 
 /**
@@ -148,7 +156,8 @@ export class FanController {
   async snapshot(): Promise<FanSnapshot> {
     try {
       const data = JSON.parse(await get('/data.json', this.port)) as Node;
-      const snap: FanSnapshot = { source: 'LibreHardwareMonitor', connected: true, error: null, checkedAt: new Date().toISOString(), ...parseLhm(data), saved: this.saved };
+      this.opts.helper?.connected();
+      const snap: FanSnapshot = { source: 'LibreHardwareMonitor', connected: true, error: null, checkedAt: new Date().toISOString(), ...parseLhm(data), saved: this.saved, helper: this.opts.helper?.status() };
       // LibreHardwareMonitor just came back (started, or restarted): put the saved speeds back.
       if (!this.wasConnected) {
         this.wasConnected = true;
@@ -157,6 +166,8 @@ export class FanController {
       return snap;
     } catch (e) {
       this.wasConnected = false;
+      // Set up before: start LibreHardwareMonitor again (no prompt; at most once a minute).
+      if (this.opts.helper) await this.opts.helper.kick().catch(() => false);
       return {
         source: null,
         connected: false,
@@ -165,6 +176,7 @@ export class FanController {
         fans: [],
         temps: [],
         saved: this.saved,
+        helper: this.opts.helper?.status(),
       };
     }
   }
@@ -173,7 +185,13 @@ export class FanController {
   private async write(controlId: string, percent: number | null): Promise<void> {
     if (this.opts.writes === false) return;
     const id = encodeURIComponent(controlId);
-    if (percent === null) await get(`/Sensor?action=ResetToDefault&id=${id}`, this.port);
+    if (percent === null) {
+      try {
+        await get(`/Sensor?action=Set&id=${id}&value=null`, this.port);
+      } catch {
+        await get(`/Sensor?action=ResetToDefault&id=${id}`, this.port);
+      }
+    }
     else await get(`/Sensor?action=Set&id=${id}&value=${Math.round(Math.min(100, Math.max(0, percent)))}`, this.port);
   }
 

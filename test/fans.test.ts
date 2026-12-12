@@ -100,8 +100,13 @@ describe('FanController against a fake LibreHardwareMonitor', () => {
         return res.end(JSON.stringify(lhmTree(state.pct === null ? '900 RPM' : `${state.pct * 20} RPM`, state.pct === null ? '-' : `${state.pct}.0 %`)));
       }
       if (u.pathname === '/Sensor' && u.searchParams.get('id') === '/lpc/it8689e/0/control/0') {
-        if (u.searchParams.get('action') === 'Set') state.pct = Number(u.searchParams.get('value'));
-        else if (u.searchParams.get('action') === 'ResetToDefault') state.pct = null;
+        // Like current LibreHardwareMonitor: value=null hands the fan back; there is no ResetToDefault.
+        if (u.searchParams.get('action') !== 'Set') {
+          res.statusCode = 400;
+          return res.end('{}');
+        }
+        const v = u.searchParams.get('value');
+        state.pct = v === 'null' ? null : Number(v);
         return res.end('{"result":"ok"}');
       }
       res.statusCode = 404;
@@ -128,7 +133,7 @@ describe('FanController against a fake LibreHardwareMonitor', () => {
     await f.set('/lpc/it8689e/0/control/0', 180);
     expect(state.pct).toBe(100);
     await f.set('/lpc/it8689e/0/control/0', null);
-    expect(calls.at(-1)).toContain('action=ResetToDefault');
+    expect(calls.at(-1)).toBe('/Sensor?action=Set&id=%2Flpc%2Fit8689e%2F0%2Fcontrol%2F0&value=null');
     expect((await f.snapshot()).fans[0]).toMatchObject({ percent: null });
   });
 

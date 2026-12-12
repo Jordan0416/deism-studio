@@ -11,7 +11,7 @@ import * as path from 'node:path';
 const ROOT = path.resolve(__dirname, '..');
 const ART = path.join(__dirname, '.artifacts');
 const PACKAGED_EXE = process.env.DEISM_E2E_EXE ? path.resolve(process.env.DEISM_E2E_EXE) : null;
-const PAGES = ['dashboard', 'equalizer', 'presets', 'audio', 'games', 'optimize', 'security', 'network', 'system', 'watch', 'browser', 'settings'];
+const PAGES = ['dashboard', 'equalizer', 'presets', 'audio', 'games', 'optimize', 'security', 'network', 'system', 'watch', 'browser', 'guides', 'settings'];
 
 /** Runs in the page. Returns human-readable problems. */
 function audit(): string[] {

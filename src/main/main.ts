@@ -45,11 +45,13 @@ import { SystemService } from './system/service';
 import { collectSpecs } from './system/specs';
 import { Store } from './store';
 import { Updater } from './updater';
-import { DryRunSecurity, RealSecurity, SecurityService } from './security/security';
+import { DryRunSecurity, RealSecurity, SecurityService, runElevatedScript } from './security/security';
+import { DryRunLhm, LhmManager, RealLhm } from './system/lhm';
 import { Optimizer, defaultCategories } from './optimize/optimizer';
 import { SPEED_BASE, SpeedHistory, SpeedService } from './system/speedtest';
 import { AiBridge } from './ai/bridge';
 import { GameArt, STEAM_SOURCES } from './games/art';
+import { IconService } from './icons';
 import { WATCH_SERVICES } from '../shared/watch';
 import { DryRunMedia, WindowsMedia } from './audio/media';
 
@@ -390,12 +392,18 @@ if (isCleanup) {
     const optimizer = new Optimizer(defaultCategories(process.env, cleanRoot), { dryRun: testMode && !cleanRoot, fixture: cleanRoot !== null });
     // Fan speeds the user picks are saved and put back after LibreHardwareMonitor or the PC restarts.
     // Test mode reads/writes only a fake LibreHardwareMonitor given by DEISM_STUDIO_LHM_PORT.
+    // LibreHardwareMonitor is set up once (one click + one permission prompt) and then started
+    // silently whenever fans aren't connected. Test mode: dry run only (no winget, schtasks or prompts).
+    const lhm = new LhmManager(testMode ? new DryRunLhm() : new RealLhm(runElevatedScript), { minKickGapMs: testMode ? 0 : 60_000 });
     const fans = new FanController(lhmPort ?? 8085, {
       file: path.join(dataDir, 'fans.json'),
       writes: !testMode || lhmPort !== null,
       allow: () => store.get().settings.allowSystemChanges,
+      helper: lhm,
     });
     await fans.load();
+    // Connect fans at launch (starts LibreHardwareMonitor if it was set up and isn't running).
+    void lhm.refresh().then(() => fans.snapshot()).catch(() => undefined);
     // Threat hunt: test mode looks only inside a fixture folder (DEISM_STUDIO_HUNT_ROOT), never at the real PC, and skips scheduled tasks.
     const fixtureDir = (v: string | undefined) => (testMode && v && path.isAbsolute(v) ? v : null);
     const huntFixture = fixtureDir(process.env.DEISM_STUDIO_HUNT_ROOT);
@@ -562,6 +570,7 @@ if (isCleanup) {
     };
 
     registerIpc(ctrl, () => mainWindow, rendererUrl, {
+      lhm,
       access,
       audio,
       fans,
@@ -633,6 +642,11 @@ if (isCleanup) {
       ai,
       // Test mode: cached/custom pictures only, no online lookups.
       art: new GameArt(path.join(dataDir, 'game-art'), testMode ? null : STEAM_SOURCES),
+      // Site icons are downloaded from each site (never in test mode); program icons come from Windows.
+      icons: new IconService(path.join(dataDir, 'icons'), testMode ? null : (url, init) => fetch(url, init), async (exe) => {
+        const img = await app.getFileIcon(exe, { size: 'large' });
+        return img.isEmpty() ? null : img.toDataURL();
+      }),
       pickImage: async () => {
         if (!mainWindow) return null;
         const r = await dialog.showOpenDialog(mainWindow, { title: 'Choose a picture', properties: ['openFile', 'dontAddToRecent'], filters: [{ name: 'Pictures', extensions: ['jpg', 'jpeg', 'png', 'webp'] }] });

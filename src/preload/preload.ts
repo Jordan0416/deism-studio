@@ -103,6 +103,8 @@ const api = {
     state: () => call(IPC.optimizeState),
     analyze: () => call(IPC.optimizeAnalyze),
     clean: (ids: string[]) => call(IPC.optimizeClean, ids),
+    cancel: () => call(IPC.optimizeCancel),
+    flushDns: () => call(IPC.optimizeDns),
     startup: (id: string, enabled: boolean) => call(IPC.optimizeStartup, { id, enabled }),
   },
   audio: {
@@ -117,6 +119,7 @@ const api = {
     state: () => call(IPC.fansState),
     set: (id: string, percent: number | null) => call(IPC.fansSet, { id, percent }),
     preset: (name: string) => call(IPC.fansPreset, name),
+    setup: () => call(IPC.fansSetup),
   },
   hunt: {
     state: () => call(IPC.huntState),
@@ -183,6 +186,7 @@ const api = {
     status: () => call(IPC.boostStatus),
     onChanged: (cb: (s: unknown) => void) => on(IPC.boostChanged, cb),
   },
+  icon: (key: string) => call(IPC.icon, key),
   onShortcut: (cb: (name: string) => void) => {
     const listener = (_e: unknown, name: unknown) => {
       if (name === 'palette' || name === 'newTab' || name === 'focusAddress' || name === 'showBrowser') cb(name);

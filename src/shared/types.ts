@@ -78,7 +78,7 @@ export const DEFAULT_SETTINGS: Settings = Object.freeze({
   searchEngine: 'duckduckgo',
   allowSystemChanges: false,
   autoProfiles: true,
-  background: 'topo',
+  background: 'grain',
   introAnimation: true,
   motion: 'full',
   onboarded: false,
@@ -260,6 +260,19 @@ export interface FanSnapshot {
   temps: { id: string; name: string; hardware: string; celsius: number | null }[];
   /** Speeds the user chose (control id → percent); re-applied after restarts. */
   saved: Record<string, number>;
+  /** LibreHardwareMonitor set up by Deism Studio (installed, starts with Windows). */
+  helper?: FanHelperState;
+}
+
+export interface FanHelperState {
+  /** LibreHardwareMonitor is on this PC. */
+  installed: boolean;
+  /** Deism Studio's sign-in task exists, so LHM starts on its own (no prompt). */
+  autoStart: boolean;
+  /** 'setting-up' = waiting for the permission prompt / installing; 'starting' = LHM was just started. */
+  phase: 'idle' | 'setting-up' | 'starting';
+  error: string | null;
+  dryRun: boolean;
 }
 
 // ----- BIOS / firmware --------------------------------------------------
@@ -697,6 +710,8 @@ export interface CleanResult {
   removedFiles: number;
   skippedFiles: number;
   perCategory: { id: string; freedBytes: number; removedFiles: number; skippedFiles: number }[];
+  /** Stopped early with Cancel: what was deleted up to then is counted. */
+  cancelled?: boolean;
 }
 
 export interface StartupItem {

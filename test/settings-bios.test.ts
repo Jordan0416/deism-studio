@@ -39,7 +39,8 @@ function fakeLhm() {
     if (u.pathname === '/data.json') return res.end(JSON.stringify(tree()));
     if (u.pathname === '/Sensor') {
       const id = u.searchParams.get('id')!;
-      if (u.searchParams.get('action') === 'Set') controls[id] = Number(u.searchParams.get('value'));
+      const v = u.searchParams.get('value');
+      if (u.searchParams.get('action') === 'Set' && v !== 'null') controls[id] = Number(v);
       else controls[id] = 40;
       sets.push(`${u.searchParams.get('action')} ${id} ${u.searchParams.get('value') ?? ''}`.trim());
       return res.end('{}');
@@ -109,7 +110,7 @@ describe('fan speeds are saved and put back', () => {
     const fans = new FanController(port, { file, writes: true, allow: () => true });
     await fans.load();
     await fans.set('/lpc/nct6687d/control/0', null);
-    expect(lhm.sets.at(-1)).toBe('ResetToDefault /lpc/nct6687d/control/0');
+    expect(lhm.sets.at(-1)).toBe('Set /lpc/nct6687d/control/0 null');
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ chosen: {} });
     expect((await fans.snapshot()).saved).toEqual({});
   });

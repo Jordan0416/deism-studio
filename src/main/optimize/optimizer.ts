@@ -100,7 +100,7 @@ interface WalkStats {
  * Walk a category root. With `remove`, delete eligible files (and folders
  * left empty), otherwise only measure. Never follows links.
  */
-async function walk(def: CategoryDef, root: string, remove: boolean, now: number, budget: { entries: number; until: number }): Promise<WalkStats> {
+async function walk(def: CategoryDef, root: string, remove: boolean, now: number, budget: { entries: number; until: number; stop?: () => boolean }): Promise<WalkStats> {
   const st: WalkStats = { bytes: 0, files: 0, removed: 0, freed: 0, skipped: 0 };
   const rootStat = await fs.lstat(root).catch(() => null);
   if (!rootStat || !rootStat.isDirectory() || rootStat.isSymbolicLink()) return st;
@@ -111,7 +111,7 @@ async function walk(def: CategoryDef, root: string, remove: boolean, now: number
   }
 
   const visit = async (dir: string, depth: number, eligible: boolean): Promise<boolean> => {
-    if (depth > 24 || budget.entries <= 0 || Date.now() > budget.until) return false;
+    if (depth > 24 || budget.entries <= 0 || Date.now() > budget.until || budget.stop?.()) return false;
     let entries: import('node:fs').Dirent[];
     try {
       entries = await fs.readdir(dir, { withFileTypes: true });
@@ -120,6 +120,7 @@ async function walk(def: CategoryDef, root: string, remove: boolean, now: number
     }
     let empty = true;
     for (const e of entries) {
+      if (budget.stop?.()) return false;
       budget.entries--;
       const p = path.join(dir, e.name);
       if (!inside(root, p)) {
@@ -262,6 +263,9 @@ export class Optimizer {
   private drives: OptimizeSnapshot['drives'] = [];
   private lastClean: OptimizeSnapshot['lastClean'] = null;
   private cpuPrev = os.cpus();
+  /** Cancel pressed while cleaning: stop after the file being deleted now. */
+  private stopRequested = false;
+  private cleaning = false;
 
   constructor(
     private readonly defs: CategoryDef[],
@@ -320,11 +324,30 @@ export class Optimizer {
       if (!d) throw new Error('Unknown cleanup category');
       return d;
     });
+    if (this.cleaning) throw new Error('A cleanup is already running.');
+    this.cleaning = true;
+    this.stopRequested = false;
+    try {
+      return await this.cleanNow(defs);
+    } finally {
+      this.cleaning = false;
+    }
+  }
+
+  /** Stop a running cleanup. Returns false when nothing is running. */
+  cancel(): boolean {
+    if (!this.cleaning) return false;
+    this.stopRequested = true;
+    return true;
+  }
+
+  private async cleanNow(defs: CategoryDef[]): Promise<{ snapshot: OptimizeSnapshot; result: CleanResult }> {
     const now = Date.now();
-    const budget = { entries: 600_000, until: now + 90_000 };
+    const budget = { entries: 600_000, until: now + 90_000, stop: () => this.stopRequested };
     const result: CleanResult = { dryRun: this.opts.dryRun, freedBytes: 0, removedFiles: 0, skippedFiles: 0, perCategory: [] };
     const adminIds = defs.filter((d) => d.admin && !this.opts.fixture).map((d) => d.id);
     for (const d of defs) {
+      if (this.stopRequested) break;
       if (d.admin && !this.opts.fixture) continue;
       const per = { id: d.id, freedBytes: 0, removedFiles: 0, skippedFiles: 0 };
       if (d.id === 'recycle-bin' && !this.opts.fixture) {
@@ -347,7 +370,7 @@ export class Optimizer {
       }
       result.perCategory.push(per);
     }
-    if (adminIds.length) {
+    if (adminIds.length && !this.stopRequested) {
       const before = adminIds.reduce((n, id) => n + (this.sizes.get(id)?.bytes ?? 0), 0);
       if (!this.opts.dryRun) await (this.opts.runElevated ?? runElevatedScript)(adminCleanScript(adminIds));
       // The elevated script can't report back per file: dry-run shows what would go, a real run re-measures below.
@@ -367,8 +390,15 @@ export class Optimizer {
       result.removedFiles += p.removedFiles;
       result.skippedFiles += p.skippedFiles;
     }
+    if (this.stopRequested) result.cancelled = true;
     this.lastClean = { ...result, at: new Date().toISOString() };
     return { snapshot: this.snapshot(), result };
+  }
+
+  /** Clear Windows' DNS cache (stale or poisoned entries). No admin needed. */
+  async flushDns(): Promise<boolean> {
+    if (this.opts.dryRun || process.platform !== 'win32') return true;
+    return new Promise((resolve) => execFile('ipconfig.exe', ['/flushdns'], { windowsHide: true, timeout: 15_000 }, (e) => resolve(!e)));
   }
 
   async refreshStartup(): Promise<void> {

@@ -74,6 +74,7 @@ export const IPC = {
   fansState: 'ds:fans-state',
   fansSet: 'ds:fans-set',
   fansPreset: 'ds:fans-preset',
+  fansSetup: 'ds:fans-setup',
   huntState: 'ds:hunt-state',
   huntStart: 'ds:hunt-start',
   huntCancel: 'ds:hunt-cancel',
@@ -103,6 +104,8 @@ export const IPC = {
   optimizeState: 'ds:optimize-state',
   optimizeAnalyze: 'ds:optimize-analyze',
   optimizeClean: 'ds:optimize-clean',
+  optimizeCancel: 'ds:optimize-cancel',
+  optimizeDns: 'ds:optimize-dns',
   optimizeStartup: 'ds:optimize-startup',
   systemUsage: 'ds:system-usage',
   speedState: 'ds:speed-state',
@@ -155,6 +158,8 @@ export const IPC = {
   gameCodeApply: 'ds:game-code-apply',
   boostStatus: 'ds:boost-status',
   boostChanged: 'ds:boost-changed',
+  // real pictures (site icons, program icons)
+  icon: 'ds:icon',
   // main -> renderer
   stateChanged: 'ds:state-changed',
 } as const;
@@ -532,6 +537,16 @@ export function vArtQuery(v: unknown): { profileId: string | null; steamAppId: n
   const steamAppId = typeof o.steamAppId === 'number' && Number.isInteger(o.steamAppId) && o.steamAppId > 0 && o.steamAppId < 100_000_000 ? o.steamAppId : null;
   if (typeof o.name !== 'string' || !o.name.trim() || o.name.length > 120) throw new ValidationError('Game name is required');
   return { profileId, steamAppId, name: o.name.trim() };
+}
+
+/**
+ * Icon keys. Sites: `watch:<service id>` or `link:<quick link index>` (URLs come
+ * from the app's own lists). Programs: `vendor:<id>`, `mixer:<id>` (paths from
+ * detection) or `cmd:<startup command>` (an .exe that must exist).
+ */
+export function vIconKey(v: unknown): string {
+  if (typeof v === 'string' && (/^(watch|vendor|mixer):[a-z0-9-]{1,40}$/.test(v) || /^link:\d{1,2}$/.test(v) || (/^cmd:/.test(v) && v.length <= 1100 && !/[\0\r\n]/.test(v)))) return v;
+  throw new ValidationError('Unknown picture');
 }
 
 export function vProfileId(v: unknown): string {

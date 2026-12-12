@@ -108,11 +108,18 @@ Notes:
 
   It pairs the events that belong to one crash, sorts them into blue screens, sudden restarts (no blue screen: the PC reset or lost power), power-button shutdowns, GPU resets and hardware/drive errors, and explains each stop code in plain words (about 35 codes, such as 0xD1 driver, 0x124 hardware, 0x116 graphics). Causes are ranked by how many events point at them and come with steps, using what the app knows about the PC: an Intel 13th/14th Gen CPU with microcode older than 0x12B gets the BIOS update and "Intel Default Settings" steps, memory running below its rating gets the XMP steps, and NVIDIA crash modules (`nvwgf2umx.dll`, `nvlddmkm`) are named. Buttons open Reliability Monitor, Event Viewer and Windows Memory Diagnostic (after a confirmation, since it restarts the PC).
 - **NVIDIA settings (global).** The global settings from the NVIDIA Control Panel's "Manage 3D settings" (the driver's base profile): max frame rate, low latency mode, power management mode, vertical sync, texture filtering quality, threaded optimization and preferred refresh rate. Read and written through NVAPI's driver settings (DRS) interface, the same storage the NVIDIA Control Panel uses, so they stay after Deism Studio closes. "Driver default" removes the value. Needs "Allow changes". Low latency mode offers Off/On only: the driver on the development PC didn't recognise the setting ids found for Ultra.
+  - **Easier to read:** settings are grouped (Frame rate and input lag, Performance, Picture). Each one says what it is and, under it, what the current choice does in plain words. As soon as you change something, the row is marked Changed and a **Your changes** list shows each one as old → new, before anything is applied. The button says how many changes it will apply. The per-game Graphics panel works the same way, and its list also covers colour, CPU priority and power plan.
 - **Your PC.** CPU (with microcode revision), GPUs (VRAM, driver), memory (modules, running vs. rated speed), motherboard/BIOS, displays (current vs. maximum refresh), storage, Windows build, WHEA count. Read-only.
 - **Screen colour.** Brightness, contrast, gamma and warm↔cool for all monitors via the Windows gamma ramp, plus **NVIDIA digital vibrance and hue** (NVAPI) on NVIDIA GPUs. The previous ramps, vibrance and hue are captured first. Reset, and quitting the app, restore them.
 - **RGB lighting.** Through **OpenRGB**: install it, open it, enable its SDK server (port 6742), then click Connect. Set every LED (fans, strips, RAM, …) to a colour; **Restore previous colours** puts back what OpenRGB reported before. Close L-Connect 3 while OpenRGB runs, since both talk to the same Lian Li hub.
 - **Fans.** Shows every fan with its live RPM, a status (Running, Running fast, Stopped, or "Stopped: check the fan" when it's being driven but not turning), and temperatures. Each adjustable fan has a 0–100% slider and an **Auto** button that hands it back to the BIOS curve, plus Quiet (35%), Balanced (55%), Performance (85%) and Auto presets for all fans at once. The panel updates every 2 seconds while the System page is open.
-  - **How:** through [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)'s built-in web server (`http://127.0.0.1:8085`: `/data.json` to read, `/Sensor?action=Set` and `ResetToDefault` to write). LibreHardwareMonitor does the hardware access, so Deism Studio installs no driver of its own. When it isn't running, the panel shows setup steps: run it as administrator, then Options → Remote Web Server → Run.
+  - **How:** through [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)'s built-in web server (`http://127.0.0.1:8085`: `/data.json` to read, `/Sensor?action=Set` to write, `value=null` to hand a fan back; older versions' `action=ResetToDefault` is tried if that fails). LibreHardwareMonitor does the hardware access, so Deism Studio installs no driver of its own.
+  - **Connects on its own:** when fans aren't connected, the card has one **Set up fans** button. After one Windows permission prompt (LibreHardwareMonitor needs administrator access to read the fan chip), Deism Studio:
+    - installs LibreHardwareMonitor with winget (`LibreHardwareMonitor.LibreHardwareMonitor`) if it isn't on the PC, or uses the copy it finds;
+    - closes it if it's running (it rewrites its settings file when it exits), then sets its settings file (`LibreHardwareMonitor.config` next to the exe): web server on, listening on `127.0.0.1:8085` only, sign-in (`authenticationEnabled`) off, start minimised to the tray. Other settings in the file are kept;
+    - registers a scheduled task, `Deism Studio - LibreHardwareMonitor`, that starts it at sign-in with highest privileges, and runs it.
+
+    From then on there are no prompts: whenever fans aren't connected (at launch, or after LibreHardwareMonitor was closed), Deism Studio starts that task with `schtasks /run`, at most once a minute. If LibreHardwareMonitor answers 401 (its web sign-in is on), the card says so, and **Set up again** turns it off.
   - **Gated:** changing speeds requires "Allow changes to this PC". Only IDs ending in `/control/N` are accepted, and values are clamped to 0–100.
   - **Limits:** fans on a USB hub (Lian Li UNI FAN / L-Connect, Corsair iCUE, NZXT CAM) are driven by the hub, not the motherboard, so only their own app can set them; they're listed under **Fan & RGB apps** with an Open button. Some kernel anti-cheats (such as Riot Vanguard) block hardware monitors while they run.
   - **Saved:** speeds you set are saved to `fans.json` and put back automatically when the app starts, when LibreHardwareMonitor comes back after a restart (it forgets manual speeds), and on a check every minute. **Auto** forgets the saved speed for that fan.
@@ -231,7 +238,8 @@ The first page is a personal home screen:
 ## Optimize
 
 - **PC health score** (0–100). It is built from real readings: protection status, deep-check findings, junk size, the number of startup apps, free space and memory use. Each deduction is listed and links to where to fix it.
-- **Optimize my PC.** One click re-analyzes, cleans every safe category, optionally turns on Gaming Boost, runs the security deep check, and then shows what it did.
+- **Optimize my PC.** One click re-analyzes, cleans every safe category, clears the DNS cache (`ipconfig /flushdns`), optionally turns on Gaming Boost, runs the security deep check, and then shows what it did: bytes and files deleted, free space before and after, and the large categories it left alone on purpose (shader caches, the Recycle Bin) so a small number doesn't look like nothing happened.
+- **Cancel.** Both Optimize my PC and a Junk files cleanup have a Cancel button. Cleanup stops between folders (a file already being deleted finishes), the remaining steps are skipped, and the report says "Stopped" with what was done so far.
 - **Junk files.** Temp files (anything from the last 24 hours is kept), browser caches, app caches (Discord, Spotify, Steam web, Teams), crash dumps and error reports. Off by default: thumbnail cache, GPU shader caches (games stutter while rebuilding them) and the Recycle Bin. Admin-only items are Windows Temp, Windows Update downloads and system error reports; those run a fixed script through the Windows administrator prompt.
   - **Safety:** only fixed locations, with the renderer sending category ids and never paths. Every path is checked to be inside its folder. Links and junctions are never followed. Browser cleanup removes cache folders only; cookies, history, logins and passwords are never touched. Files in use are skipped. After cleaning, everything is measured again, so the "freed" number is real.
 - **Startup apps.** Lists Run-key and Startup-folder entries. Per-user entries can be switched off and on the same way Task Manager does it (the `StartupApproved` registry key, nothing is deleted). All-user entries open Task Manager. Needs "Allow changes to this PC".
@@ -316,7 +324,19 @@ How it works: Windows' media session API reads now playing and drives the transp
 - **Streaming:** free (YouTube, Tubi, Pluto, Plex, Kanopy, hoopla, Twitch) and subscriptions (Netflix, Disney+, Max, Prime Video, Hulu, Peacock, Paramount+, Apple TV+, Crunchyroll).
 - **Where it opens:** free services open in the built-in browser. Services that use protected video (DRM) open in your default browser, because Electron has no Widevine.
 - **Where to watch** searches JustWatch to show which services legally carry a title.
+- **Logos:** each service shows its own icon (see [Game pictures](#game-pictures)).
 - **Safety:** the main process only opens URLs from the fixed service list.
+
+## Guides
+
+54 short how-tos for everyday things on a Windows 10/11 PC, in eight topics: Windows basics, speed and storage, games and graphics, sound, internet and Wi-Fi, fixing problems, safety and backups, and hardware. Examples: screenshots, running a monitor at 144 Hz, updating or cleanly reinstalling the graphics driver, XMP, fixing no sound or no internet, finding a saved Wi-Fi password, Safe Mode, `sfc`/`DISM`, resetting Windows, testing RAM. Each guide has numbered steps (Windows 11 path first, the Windows 10 path where it differs) and sometimes a tip.
+
+- **Search** needs every word you type to appear in the guide; topic buttons narrow the list.
+- **Copy** puts the guide on the clipboard as plain text (title, numbered steps, tip), ready to paste into a chat for someone else.
+- Where Deism Studio can do it, a button goes straight to that part of the app (for example Junk files or Fans).
+- Every guide is also in the command palette (Ctrl K).
+
+The guides are original writing, kept in `src/shared/guides.ts`. A unit test checks that every in-app link points at a page and section that exist.
 
 ## Logitech G HUB scripts
 
@@ -335,6 +355,13 @@ Paste one in G HUB → profile → Scripting. G HUB has no API for installing sc
 ## Game pictures
 
 Profile cards and the "Find my games" list show the game's official Steam header image, looked up by Steam app id. Games from other launchers are found by name in Steam's store search, and only an exact or close name match is accepted. For games not on Steam (e.g. VALORANT), a letter tile is shown, or you can **Change picture…** in the profile editor. Pictures are cached in the profile folder and shown as data URLs.
+
+Other pictures, so lists don't show letter tiles:
+- **Watch services and quick links** show the site's own icon. It is downloaded from the site itself, never from a third-party icon service. The app picks the largest of the web-app manifest icons, `apple-touch-icon` and sized `<link rel="icon">` entries, then tries `/apple-touch-icon.png` and `/favicon.ico`. Icons are checked by their bytes (PNG, JPEG, WebP, GIF, ICO, SVG, at most 1 MB) and cached in `icons/`. A site with nothing usable keeps its letter tile and is retried after 3 days.
+- White logos with a see-through background get a dark tile, other see-through logos a light tile, and square pictures fill the tile.
+- **Fan & RGB apps, mixer apps and startup apps** show the program's own Windows icon (`app.getFileIcon`). Paths come only from the app's own detection, or from a startup command that points at an existing `.exe`.
+- The renderer can only ask for fixed keys (`watch:<id>`, `link:<n>`, `vendor:<id>`, `mixer:<id>`, `cmd:<startup command>`); URLs come from the app's own lists.
+- Test mode never downloads anything.
 ## Notifications
 
 The bell in the title bar collects what needs attention, newest and most serious first:
@@ -393,7 +420,9 @@ These priority changes are for the running processes only. They are separate fro
 ## Look
 
 - **Intro ("Signal").** A hairline draws out and bends into an EQ curve with a playhead, resolves into the logo mark, and the wordmark wipes in. Skip with a click or any key, or turn it off (Settings → Appearance).
-- **Backgrounds.** Topographic contours, Dot matrix, Ridgelines (animated, 24 fps cap, paused when hidden), Grain or Still.
+- **Backgrounds.** Grain (the default since 0.1.13), Still, or the animated Topographic contours, Dot matrix and Ridgelines (24 fps cap, paused when hidden). People who never changed it from the old animated default are moved to Grain once.
+- **Finish.** Flat panels with no blur, glows, sheens or spinning borders. Labels and tags use the normal UI font in sentence case, not monospace capitals.
+- **Security shield.** A static mark per state (check, exclamation, cross). It stays neutral and says "Checking your protection…" until the deep check is back, instead of saying "You're protected" and then switching to a warning.
 - **Motion.** Follows Windows' "Show animations" setting, and Settings → Reduce motion freezes everything.
 
 ## Sidebar
@@ -585,7 +614,7 @@ If nothing changes audibly while the badge says *Connected*:
 | `DEISM_STUDIO_SPEED_URL` | Test mode only: speed tests use this local fake server (`http://127.0.0.1:port`). Without it, speed tests are off in test mode, so tests never touch the internet. |
 | `DEISM_STUDIO_AI_PORT` | Test mode only: port for the AI bridge (default 47822 in test mode, 47821 normally). |
 | `DEISM_STUDIO_FORCE_TITLE` | Test mode only: show the "press any key" start screen (normally skipped in test mode). |
-| `DEISM_STUDIO_LHM_PORT` | Test mode only: reads and writes fans through a fake LibreHardwareMonitor server on this port. In test mode without this variable, fan speed changes are never sent. |
+| `DEISM_STUDIO_LHM_PORT` | Test mode only: reads and writes fans through a fake LibreHardwareMonitor server on this port. In test mode without this variable, fan speed changes are never sent. **Set up fans** is always simulated in test mode (no winget, scheduled task or permission prompt). |
 | `DEISM_STUDIO_HUNT_ROOT` | Test mode only: the threat hunt searches this fixture folder (sub-folders `Temp`, `Roaming`, `Local`, `ProgramData`, `Public`, `Downloads`, `Startup`) and skips scheduled tasks. In test mode without it, the hunt searches nothing. |
 | `DEISM_STUDIO_FILES_ROOT` | Test mode only: Big files looks only in this folder, and Remove deletes the fixture file instead of using the real Recycle Bin. App updates are always simulated in test mode (winget is never run). |
 | `DEISM_STUDIO_GAMECFG_ROOT` | Test mode only: game settings files are read from this folder (sub-folders `Documents`, `LocalAppData`, `Steam`). In test mode without it, none are read. |
@@ -600,7 +629,13 @@ What was run on the development PC (Windows 10 Pro 19045, Node 24.15, Electron 4
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | passes |
-| `npm test`: 341 Vitest tests in 23 files | all pass |
+| `npm test`: 366 Vitest tests in 25 files | all pass |
+| Optimize analyze, read-only on the development PC | 458 ms: user temp 0.1 MB (the temp folder holds 353 MB, nearly all of it under 24 hours old, so it's kept), browser caches 10.9 MB, app caches 2.1 MB, shader caches 1.8 GB (not cleaned by Optimize my PC), update cache 110 MB, 11 startup items. Cleaning works; this PC simply has little safe junk, and the report now says where the rest of the space is. Nothing was deleted |
+| Optimize Cancel (unit, temp fixture) | a cleanup cancelled while running stopped early, reported `cancelled`, and left the rest of the fixture files in place; a second cleanup at the same time is refused |
+| Fan setup (unit + e2e, dry-run backend) | LibreHardwareMonitor settings file built and merged (web server on, `127.0.0.1:8085`, sign-in off, other keys kept); the elevated setup script quotes paths safely; Set up fans showed the winget step and the test-mode note, then "LibreHardwareMonitor is set up" with the start-at-sign-in task; a 401 is explained; disconnected fans start the task at most once a minute |
+| Site and program icons | icon links, web app manifests and fallbacks parsed and ranked (unit); file type checked from the bytes, misses remembered for 3 days, no fetching in test mode. Against the real sites (read-only), 38 of the 40 Watch and quick-link sites gave a logo; the other two show the name's first letter |
+| Graphics changes list e2e (test mode) | changing two global NVIDIA settings listed "Your changes (2)" and marked the rows before Apply, and the button read "Apply 2 changes"; the per-game panel listed its changes as they were made |
+| Guides (unit + e2e) | 54 guides, unique ids, every in-app link points at a real section; search ("wifi password" → one guide), topic filter, Copy put the numbered plain text with the tip on the clipboard, Open Audio went to the Audio page, and the palette opened a guide |
 | Game settings files, read-only on the development PC | Rainbow Six Siege: 1920×1080, 165 Hz, borderless (tip), unlimited fps, V-Sync off, Reflex On + Boost. Fortnite: borderless (tip), 120 fps cap below the 165 Hz screen (warning), Reflex On (tip), dynamic resolution on (tip). VALORANT and CS2 files aren't on this PC (CS2 checked against a fixture in Valve's format). Nothing was written |
 | Process priority, read-only on the development PC | 293 processes listed; this process and Explorer read as Normal through `GetPriorityClass`. Nothing was set |
 | Setups / share codes / Boost (unit) | recommendations for an RTX 4080 and RTX 3060 at 165 Hz; codes round-trip and survive chat line breaks; tampered, foreign, oversized, newer-version, bad-program, bad-value and compression-bomb codes refused; Boost raised the game, lowered only Normal background apps (not Discord, not itself), restored them on exit, left alone a process the user changed, and set and put back the NVIDIA power mode across a restart |
@@ -633,7 +668,7 @@ What was run on the development PC (Windows 10 Pro 19045, Node 24.15, Electron 4
 | Home / Optimize / Security e2e (test mode) | name shown in the welcome; widgets hidden and added; cleanup deleted the fixture junk while keeping a fresh temp file and the browser's Login Data; firewall switch and its Fix were simulated, and the real firewall state was identical before and after |
 | Fans against a fake LibreHardwareMonitor server (unit + e2e) | readings parsed (comma and dot locales, older trees without `Type`), fans paired with their controls, slider/preset/Auto sent the right requests, non-control IDs refused without a request |
 | Audio page e2e (test mode: real device list, simulated changes) | mute flips on screen within 250 ms of the click; mic filter; a turned-off device can be turned on (simulated) |
-| `npm run test:e2e`: 22 Playwright tests (including the layout audit) driving the real Electron app against a temp fixture and a local HTTP test server (no internet) | all pass (dev build) |
+| `npm run test:e2e`: 24 Playwright tests (including the layout audit, now with the Guides page) driving the real Electron app against a temp fixture and a local HTTP test server (no internet) | all pass (dev build) |
 | Game auto-switch e2e: a renamed copy of `node.exe` started as `DeismFakeGame.exe` | profile applied (EQ → Voice) within seconds; restored to Flat after the process exited |
 | System page in test mode | real read-only scan; toggling a switch was simulated and the real registry value was unchanged |
 | Native bindings, read-only | displays and max refresh, gamma ramp, mouse setting and NVIDIA vibrance all read correctly |
@@ -708,6 +743,7 @@ The main e2e tests cover:
 - **Offline scan and app updates not run live:** the offline scan restarts the PC, and updating apps changes them, so both ran simulated only. The winget list was read on the real PC.
 - **Windows update age** comes from `Get-HotFix`, which doesn't list every kind of update, so "overdue" can be a false alarm.
 - **Fan control** is verified against a fake LibreHardwareMonitor server built from its web API, not a real install: LibreHardwareMonitor isn't installed on the development PC, and its fans are on a Lian Li hub. Whether a given motherboard chip accepts software fan control depends on LibreHardwareMonitor's support for it.
+- **Set up fans not run live:** the winget install, settings file edit and scheduled task were only run with the dry-run backend, because they install software and need the permission prompt. The setting names come from LibreHardwareMonitor's source on GitHub (master, `LibreHardwareMonitor.Windows.Forms`), not from a real 0.9.6 install. Starting the task with `schtasks /run` without a prompt is how Windows handles tasks you own, but it wasn't run here. If winget isn't available, setup stops with a message.
 - **NVIDIA settings not saved live:** writes were verified on the real driver only in a session that was closed without saving. Saving (`NvAPI_DRS_SaveSettings`), whether this driver needs administrator rights for it (the app falls back to the permission prompt), and CPU priority writes were not run on the development PC. Only DWORD settings are shown; values set by other tools that aren't in the list show as "Custom".
 - **Crash causes are a best guess:** Windows records *that* the PC restarted, not why, when there's no blue screen. The ranking uses the patterns above and what the app knows about the CPU, memory and GPU; it can't see a failing power supply or overheating directly. Blue-screen drivers are only named from the stop code; reading the minidump (WinDbg) is left to the user.
 - **The new Windows tweaks** (accessibility shortcuts, fullscreen optimizations, Game Bar button, file extensions, tips and ads, web search, background apps, transparency, startup delay) were tested with the dry-run backend only, like the original switches.
@@ -721,7 +757,7 @@ The main e2e tests cover:
 - **In-game settings:** the setting names and value meanings come from how players document each game's files. Rainbow Six Siege and Fortnite were checked against real files on the development PC. VALORANT and CS2 were checked only against fixtures written in their formats. A game update can rename settings, and those settings then just don't show.
 - **Vibrance and hue:** use NVAPI functions that NVIDIA doesn't document publicly (the same ones community tools use). A future driver could change them.
 - **Auto-update** checks the GitHub releases of `Jordan0416/deism-studio` (set in `electron-builder.yml`). v0.1.0 is published by the release workflow; the update download and install from one release to the next hasn't been watched end to end yet.
-- **Browser limits:** it is a lightweight Chromium shell, not a full browser. There are no extensions, password manager, bookmarks sync or download manager (downloads use Windows' save dialog), and no favicons, because the app's own CSP blocks remote images. Some sites may still detect a non-standard browser.
+- **Browser limits:** it is a lightweight Chromium shell, not a full browser. There are no extensions, password manager, bookmarks sync or download manager (downloads use Windows' save dialog), and no favicons in tabs, because the app's own CSP blocks remote images (the Watch and quick-link icons are downloaded by the main process instead). Some sites may still detect a non-standard browser.
 - **Tray menu:** its items (Bypass, presets, Quit) have no automated test. Close-to-tray and hotkey registration do.
 - **Unsigned build:**
   - SmartScreen only checks files carrying the "downloaded from the internet" mark (Zone.Identifier). The locally built installer has none, so it runs on this PC without a warning; a copy downloaded through a browser or chat app will warn.

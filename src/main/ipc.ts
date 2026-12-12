@@ -28,6 +28,7 @@ import {
   vSecurityPage,
   vAiCopy,
   vArtQuery,
+  vIconKey,
   vCopyText,
   vMediaCommand,
   vSearchText,
@@ -81,6 +82,10 @@ import type { GraphicsService } from './system/nvidia';
 import type { AlertCenter } from './alerts';
 import type { GameLibrary } from './games/library';
 import type { BoostService } from './system/boost';
+import { type IconService, exeFromCommand } from './icons';
+import type { LhmManager } from './system/lhm';
+import { WATCH_SERVICES } from '../shared/watch';
+import { QUICK_LINKS } from '../shared/browser-url';
 import { vCpuPriority, vNvChange } from '../shared/nvidia';
 
 // An update found at launch can show (and be skipped) before the access key is entered.
@@ -135,6 +140,8 @@ export interface IpcHooks {
   alerts: AlertCenter;
   library: GameLibrary;
   boost: BoostService;
+  icons: IconService;
+  lhm: LhmManager;
 }
 
 export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | null, rendererUrlPrefix: string, hooks: IpcHooks): void {
@@ -237,6 +244,22 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
     const s = await hooks.fans.snapshot();
     if (!s.connected) throw new ValidationError(s.error ?? 'LibreHardwareMonitor is not connected.');
     for (const f of s.fans) if (f.controlId) await hooks.fans.set(f.controlId, FAN_PRESETS[name]!);
+    return hooks.fans.snapshot();
+  });
+  // One-time LibreHardwareMonitor setup: the click here plus Windows' own permission prompt are the consent.
+  handle(IPC.fansSetup, async (a) => {
+    vNone(a);
+    try {
+      await hooks.lhm.setup();
+    } catch (e) {
+      throw new ValidationError(e instanceof Error ? e.message : String(e));
+    }
+    // Give LibreHardwareMonitor a moment to open its web server.
+    for (let i = 0; i < 20; i++) {
+      const s = await hooks.fans.snapshot();
+      if (s.connected || hooks.testMode) return s;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
     return hooks.fans.snapshot();
   });
   // ----- threat hunt + quarantine (paths only ever come from the hunt's own results) -----
@@ -387,6 +410,9 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
     if (admin.length) requireAllow();
     return opt.clean(ids);
   });
+  // Quiet: Cancel must work even while the clean request is still running.
+  handle(IPC.optimizeCancel, (a) => (vNone(a), opt.cancel()), true);
+  handle(IPC.optimizeDns, (a) => (vNone(a), opt.flushDns()));
   handle(IPC.optimizeStartup, async (a) => {
     const r = vStartupToggle(a);
     requireAllow();
@@ -424,6 +450,22 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
 
   // ----- game pictures --------------------------------------------------------------
   handle(IPC.gamesArt, (a) => hooks.art.get(vArtQuery(a)), true);
+  // Real pictures: URLs and program paths come from the app's own lists and detection.
+  handle(IPC.icon, (a) => {
+    const key = vIconKey(a);
+    const [kind, rest] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)];
+    if (kind === 'watch') {
+      const s = WATCH_SERVICES.find((x) => x.id === rest);
+      return s ? hooks.icons.site(s.url) : null;
+    }
+    if (kind === 'link') {
+      const q = QUICK_LINKS[Number(rest)];
+      return q ? hooks.icons.site(q.url) : null;
+    }
+    if (kind === 'vendor') return hooks.icons.program(hooks.system.vendorPath(rest));
+    if (kind === 'mixer') return hooks.icons.program(hooks.audio.mixerPath(rest));
+    return hooks.icons.program(exeFromCommand(rest));
+  }, true);
   handle(IPC.gamesArtPick, async (a) => {
     const id = vProfileId(a);
     const file = await hooks.pickImage();

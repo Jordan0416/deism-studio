@@ -146,6 +146,10 @@
             <span>Browser</span>
           </button>
           <div class="nav-sep" aria-hidden="true"></div>
+          <button class="nav-item" data-nav="guides" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5C4 4.7 4.7 4 5.5 4H11v16H5.5c-.8 0-1.5-.7-1.5-1.5zM20 5.5c0-.8-.7-1.5-1.5-1.5H13v16h5.5c.8 0 1.5-.7 1.5-1.5zM7 8h1.5M15.5 8H17M7 11h1.5M15.5 11H17" /></svg>
+            <span>Guides</span>
+          </button>
           <button class="nav-item" data-nav="settings" type="button">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm7.4-3a7.4 7.4 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-2-1.2L14.5 3h-5l-.4 2.6a7.6 7.6 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6a7.4 7.4 0 0 0 0 2.4l-2 1.6 2 3.4 2.4-1c.6.5 1.3.9 2 1.2l.4 2.6h5l.4-2.6c.7-.3 1.4-.7 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2z" /></svg>
             <span>Settings</span>
@@ -341,6 +345,7 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12z" /></svg>
                 <span>Optimize my PC</span>
               </button>
+              <button type="button" class="btn" id="opt-stop" hidden>Cancel</button>
               <label class="check-row"><input type="checkbox" id="opt-include-boost" /><span>Also turn on Gaming Boost</span></label>
               <label class="check-row"><input type="checkbox" id="opt-include-deep" checked /><span>Run a security check</span></label>
             </div>
@@ -348,7 +353,7 @@
           <article class="card" aria-labelledby="opt-clean">
             <div class="card-head"><h2 id="opt-clean">Junk files</h2><span class="badge" id="opt-clean-badge"></span></div>
             <div class="clean-list" id="opt-cats"></div>
-            <div class="actions"><button type="button" class="btn primary" id="opt-clean-btn">Clean selected</button><span class="muted small" id="opt-clean-note"></span></div>
+            <div class="actions"><button type="button" class="btn primary" id="opt-clean-btn">Clean selected</button><button type="button" class="btn" id="opt-clean-stop" hidden>Cancel</button><span class="muted small" id="opt-clean-note"></span></div>
           </article>
           <div class="grid-2">
             <article class="card" aria-labelledby="opt-startup">
@@ -387,7 +392,7 @@
           </header>
           <article class="card sec-hero" id="sec-hero" aria-labelledby="sec-title">
             <div class="shield" id="sec-shield" aria-hidden="true">
-              <svg viewBox="0 0 48 48"><path class="shield-body" d="M24 4 7 10v12c0 11 7.3 18.6 17 22 9.7-3.4 17-11 17-22V10z" /><path class="shield-mark" d="m16 24 6 6 11-12" /></svg>
+              <svg viewBox="0 0 48 48"><path class="shield-body" d="M24 4 7 10v12c0 11 7.3 18.6 17 22 9.7-3.4 17-11 17-22V10z" /><path class="shield-mark mark-good" d="m16 24 6 6 11-12" /><path class="shield-mark mark-warn" d="M24 15v11M24 32.5v.5" /><path class="shield-mark mark-bad" d="m18 18 12 12M30 18 18 30" /></svg>
             </div>
             <div>
               <h2 id="sec-title">Checking your protection…</h2>
@@ -793,6 +798,23 @@
           </form>
           <div id="watch-body"></div>
           <p class="muted small">Free services open right here in the built-in browser. Subscription services use protected video (DRM) that only full browsers can play, so they open in your default browser. "Where to watch" uses JustWatch to show which services legally carry a title.</p>
+        </section>
+        <!-- Guides -->
+        <section class="page" data-page="guides" aria-labelledby="h-guides">
+          <header class="page-head">
+            <p class="eyebrow">How to</p>
+            <h1 id="h-guides">Guides</h1>
+            <p class="lede">Short steps for everyday things on a Windows PC. Press Copy to send one to a friend.</p>
+          </header>
+          <form class="watch-search guide-search" id="guide-search-form" role="search">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4 4" /></svg>
+            <input type="search" id="guide-search" placeholder="What do you want to do? For example: screenshot, 144 Hz, no sound" spellcheck="false" autocomplete="off" maxlength="80" aria-label="Search guides" />
+          </form>
+          <div class="guide-cats" id="guide-cats" role="group" aria-label="Topics"></div>
+          <div class="guide-layout">
+            <ul class="guide-list" id="guide-list" aria-label="Guides"></ul>
+            <article class="card guide-view" id="guide-view" aria-live="polite"></article>
+          </div>
         </section>
         <!-- Browser -->
         <section class="page page-browser" data-page="browser" aria-labelledby="h-browser">

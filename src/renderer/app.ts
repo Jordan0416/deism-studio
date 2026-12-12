@@ -84,7 +84,8 @@ import {
   type BoostStatus,
 } from '../shared/types';
 import type { CrashReport, CrashKind } from '../shared/crash';
-import { NV_SETTINGS, type NvChange, type NvKey, type NvValue, type NvidiaState, type GameTuneView, type CpuPriority, nvValueLabel } from '../shared/nvidia';
+import { GUIDES, GUIDE_CATEGORIES, type Guide, type GuideCategory, guideText, searchGuides } from '../shared/guides';
+import { NV_SETTINGS, type NvChange, type NvKey, type NvValue, type NvidiaState, type GameTuneView, type CpuPriority, nvDef, nvValueLabel } from '../shared/nvidia';
 import type { GameLibraryView, ResolvedSetup, SharePreview } from '../shared/gamelib';
 
 type R<T> = Promise<IpcResult<T>>;
@@ -153,6 +154,8 @@ interface Api {
     state(): R<OptimizeSnapshot>;
     analyze(): R<OptimizeSnapshot>;
     clean(ids: string[]): R<{ snapshot: OptimizeSnapshot; result: CleanResult }>;
+    cancel(): R<boolean>;
+    flushDns(): R<boolean>;
     startup(id: string, enabled: boolean): R<OptimizeSnapshot>;
   };
   audio: {
@@ -163,7 +166,7 @@ interface Api {
     setMute(id: string, muted: boolean): R<AudioSnapshot>;
     setDefault(id: string): R<AudioSnapshot>;
   };
-  fans: { state(): R<FanSnapshot>; set(id: string, percent: number | null): R<FanSnapshot>; preset(name: string): R<FanSnapshot> };
+  fans: { state(): R<FanSnapshot>; set(id: string, percent: number | null): R<FanSnapshot>; preset(name: string): R<FanSnapshot>; setup(): R<FanSnapshot> };
   firmware: { state(refresh: boolean): R<FirmwareSnapshot>; restart(target: 'firmware' | 'advanced'): R<'restarting' | 'cancelled'> };
   hunt: {
     state(): R<HuntState>;
@@ -197,6 +200,7 @@ interface Api {
     codeApply(code: string): R<{ profile: GameProfile; tune: GameTuneView; created: boolean }>;
   };
   boost: { status(): R<BoostStatus>; onChanged(cb: (s: BoostStatus) => void): () => void };
+  icon(key: string): R<string | null>;
   browser: {
     state(): R<BrowserState>;
     newTab(input?: string): R<BrowserState>;
@@ -388,13 +392,13 @@ function cachedLook(): { accent: Accent; background: BackgroundStyle; reduced: b
     const o = JSON.parse(localStorage.getItem('ds-look') ?? '{}');
     return {
       accent: ACCENTS.includes(o.accent) ? o.accent : 'cyan',
-      background: BACKGROUNDS.includes(o.background) ? o.background : 'topo',
+      background: BACKGROUNDS.includes(o.background) ? o.background : 'grain',
       reduced: o.reduced === true,
       intro: o.intro !== false,
       title: o.title !== false,
     };
   } catch {
-    return { accent: 'cyan', background: 'topo', reduced: false, intro: true, title: true };
+    return { accent: 'cyan', background: 'grain', reduced: false, intro: true, title: true };
   }
 }
 
@@ -451,6 +455,7 @@ function navigate(to: string): void {
     void loadSpeed();
   }
   if (to === 'watch') renderWatch();
+  if (to === 'guides') renderGuides();
   if (to === 'games') {
     renderGames();
     if (!sysSnap) void loadSystem().then(renderLogi);
@@ -1759,8 +1764,8 @@ function wireBrowser(): void {
   $('br-forward').addEventListener('click', act2('forward'));
   $('br-reload').addEventListener('click', act2('reload'));
   $('br-quick').replaceChildren(
-    ...QUICK_LINKS.map((q) => {
-      const b = el('button', { type: 'button', class: 'quick-link' }, el('span', { class: 'link-initial', 'aria-hidden': 'true', text: q.title.slice(0, 1) }), el('strong', { text: q.title }), el('span', { text: q.note }));
+    ...QUICK_LINKS.map((q, i) => {
+      const b = el('button', { type: 'button', class: 'quick-link' }, linkIcon(i, q.title), el('strong', { text: q.title }), el('span', { text: q.note }));
       b.addEventListener('click', () => openInBrowser(q.url));
       return b;
     }),
@@ -1779,7 +1784,7 @@ interface Command {
   run: () => void;
 }
 
-const PAGES = ['dashboard', 'equalizer', 'presets', 'audio', 'games', 'optimize', 'security', 'network', 'system', 'watch', 'browser', 'settings'] as const;
+const PAGES = ['dashboard', 'equalizer', 'presets', 'audio', 'games', 'optimize', 'security', 'network', 'system', 'watch', 'browser', 'guides', 'settings'] as const;
 let paletteItems: Command[] = [];
 let paletteIndex = 0;
 
@@ -1792,7 +1797,7 @@ function paletteCommands(q: string): Command[] {
   const list: Command[] = PAGES.map((p, i) => ({
     cat: 'Go to',
     label: p[0]!.toUpperCase() + p.slice(1),
-    hint: `Ctrl ${i + 1}`,
+    hint: i < 8 ? `Ctrl ${i + 1}` : undefined,
     run: () => navigate(p),
   }));
   list.push(
@@ -1804,6 +1809,7 @@ function paletteCommands(q: string): Command[] {
     { cat: 'Sound', label: 'Next preset', run: () => void act(api.cyclePreset()) },
     { cat: 'System', label: s?.settings.gamingBoost ? 'Turn Gaming Boost off' : 'Turn Gaming Boost on', run: () => void setBoost(!s?.settings.gamingBoost) },
   );
+  for (const g of GUIDES) list.push({ cat: 'Guide', label: g.title, run: () => openGuide(g.id) });
   for (const p of s?.presets ?? []) list.push({ cat: 'Preset', label: p.name, run: () => void act(api.applyPreset(p.id), `Applied "${p.name}"`) });
   if (s?.apo.kind === 'disconnected') list.push({ cat: 'APO', label: 'Connect to Equalizer APO…', run: () => void startConnect() });
   if (s && (s.apo.kind === 'connected' || s.apo.kind === 'conflict')) list.push({ cat: 'APO', label: 'Disconnect from Equalizer APO…', run: () => void startDisconnect() });
@@ -2597,6 +2603,98 @@ function nvControl(key: NvKey, current: number | null, first: string, idPrefix: 
   return el('div', { class: 'nv-ctl' }, sel);
 }
 
+// What each choice does, in plain words. Shown under the setting and updated as you pick.
+const NV_CHOICE_HELP: Partial<Record<NvKey, Record<string, string>>> = {
+  lowLatency: {
+    '0': 'The driver may line up a few frames ahead. Can feel smoother, adds a little input lag.',
+    '1': 'At most one frame waits for the graphics card. Less input lag when the card is the bottleneck.',
+  },
+  power: {
+    '0': 'The card slows down whenever it can, to save power and heat.',
+    '1': 'The card stays at full speed. Steadier frame times, a bit more power and heat.',
+  },
+  vsync: {
+    [String(0x60925292)]: 'The game\'s own V-Sync option decides.',
+    [String(0x08416747)]: 'Lowest input lag. The picture can tear when the frame rate and screen disagree.',
+    [String(0x47814940)]: 'No tearing. Adds input lag above your refresh rate, so pair it with a frame cap (works best with G-SYNC).',
+    [String(0x18888888)]: 'No tearing at very high frame rates, with less lag than On. Can stutter below your refresh rate.',
+  },
+  textureQuality: {
+    [String(0xfffffff6 >>> 0)]: 'Sharpest textures. Costs a frame or two.',
+    '0': 'The normal balance of sharpness and speed.',
+    '10': 'Slightly softer textures for a few more fps.',
+    '20': 'Softest textures, most fps. Hard to spot on modern cards.',
+  },
+  threaded: {
+    '1': 'The driver spreads its work over more CPU cores. Helps most modern games.',
+    '2': 'One driver thread. Only for old OpenGL games that stutter with it on.',
+  },
+  refresh: {
+    '0': 'The game picks the refresh rate.',
+    '1': 'Always runs at your monitor\'s highest refresh rate, even if the game asks for less.',
+  },
+};
+
+/** One line saying what the current choice does. */
+function nvChoiceText(key: NvKey, v: number | null, inherit: string): string {
+  if (v === null) return `Not set here: ${inherit.charAt(0).toLowerCase()}${inherit.slice(1)} applies.`;
+  if (key === 'maxFps') return v === 0 ? 'No cap: the game runs as fast as it can.' : `Never above ${v} fps. Steadier frame times and less heat; a cap 3 below your refresh rate suits G-SYNC.`;
+  return NV_CHOICE_HELP[key]?.[String(v >>> 0)] ?? `${nvValueLabel(key, v)} (set by another tool).`;
+}
+
+const nvShort = (key: NvKey, v: number | null, inherit: string) => (v === null ? inherit : nvValueLabel(key, v));
+
+const NV_GROUPS: [string, NvKey[]][] = [
+  ['Frame rate and input lag', ['maxFps', 'lowLatency', 'vsync', 'refresh']],
+  ['Performance', ['power', 'threaded']],
+  ['Picture', ['textureQuality']],
+];
+
+interface PendingChange {
+  label: string;
+  from: string;
+  to: string;
+}
+
+/** "Your changes": everything you've adjusted, shown before anything is applied. */
+function changeList(id: string): { el: HTMLElement; set(list: PendingChange[]): void } {
+  const box = el('section', { class: 'changes', id, 'aria-live': 'polite' });
+  return {
+    el: box,
+    set(list) {
+      box.classList.toggle('has', list.length > 0);
+      box.replaceChildren(
+        el('strong', { text: list.length ? `Your changes (${list.length})` : 'Your changes' }),
+        list.length
+          ? el('ul', {}, ...list.map((c) => el('li', {}, el('span', { class: 'chg-label', text: c.label }), el('span', { class: 'chg-from', text: c.from }), el('span', { class: 'chg-arrow', 'aria-hidden': 'true', text: '→' }), el('span', { class: 'chg-to', text: c.to }))))
+          : el('p', { class: 'muted small', text: 'Nothing yet. Anything you adjust shows up here, and nothing changes on your PC until you press Apply.' }),
+      );
+    },
+  };
+}
+
+/** A setting row: name, what it is, what the current choice does, and the control. */
+function nvSettingRow(key: NvKey, shown: number | null, original: number | null, inherit: string, idPrefix: string, disabled: boolean, onChange: (v: number | null) => void, badge: HTMLElement | null = null): HTMLElement {
+  const def = nvDef(key);
+  const choice = el('span', { class: 'nv-choice', text: nvChoiceText(key, shown, inherit) });
+  const tag = el('span', { class: 'chg-tag', text: 'Changed' });
+  const row = el('div', { class: `nv-row${shown !== original ? ' changed' : ''}`, 'data-nv': key });
+  const ctl = nvControl(key, shown, inherit, idPrefix, (v) => {
+    choice.textContent = nvChoiceText(key, v, inherit);
+    row.classList.toggle('changed', v !== original);
+    onChange(v);
+  }, disabled);
+  row.append(el('div', { class: 'nv-label' }, el('strong', { text: def.label }, badge, tag), el('span', { class: 'nv-help', text: def.help }), choice), ctl);
+  return row;
+}
+
+function nvGrouped(rows: Map<NvKey, HTMLElement>): HTMLElement[] {
+  return NV_GROUPS.map(([title, keys]) => el('section', { class: 'nv-group' }, el('h3', { text: title }), ...keys.map((k) => rows.get(k)!).filter(Boolean)));
+}
+
+function setApplyLabel(btn: HTMLElement | null, n: number): void {
+  if (btn) btn.textContent = n ? `Apply ${n} change${n === 1 ? '' : 's'}` : 'Apply';
+}
 function renderNvidia(): void {
   const s = nvSt;
   if (!s) return;
@@ -2613,20 +2711,25 @@ function renderNvidia(): void {
   apply.hidden = false;
   badge.className = 'badge ok';
   badge.textContent = s.dryRun ? 'Test mode' : 'NVIDIA driver found';
-  const rows = NV_SETTINGS.map((def) => {
+  const changes = changeList('nv-changes');
+  const update = () => {
+    changes.set([...nvDraft].map(([k, v]) => ({ label: nvDef(k).label, from: nvShort(k, valueOf(s.global, k), 'Driver default'), to: nvShort(k, v, 'Driver default') })));
+    apply.disabled = !allow || nvDraft.size === 0;
+    setApplyLabel(apply, nvDraft.size);
+  };
+  const rows = new Map<NvKey, HTMLElement>();
+  for (const def of NV_SETTINGS) {
     const cur = valueOf(s.global, def.key);
     const shown = nvDraft.has(def.key) ? nvDraft.get(def.key)! : cur;
-    const ctl = nvControl(def.key, shown, 'Driver default', 'nv', (v) => {
+    rows.set(def.key, nvSettingRow(def.key, shown, cur, 'Driver default', 'nv', !allow, (v) => {
       if (v === cur) nvDraft.delete(def.key);
       else nvDraft.set(def.key, v);
-      apply.disabled = !allow || nvDraft.size === 0;
-    }, !allow);
-    return el('div', { class: 'nv-row' }, el('div', { class: 'nv-label' }, el('strong', { text: def.label }), el('span', { class: 'muted small', text: def.help })), ctl);
-  });
-  $('nv-body').replaceChildren(...(allow ? [] : [el('p', { class: 'muted small', text: 'Turn on "Allow Deism Studio to make changes to this PC" above to change these.' })]), ...rows);
-  apply.disabled = !allow || nvDraft.size === 0;
+      update();
+    }));
+  }
+  $('nv-body').replaceChildren(...(allow ? [] : [el('p', { class: 'muted small', text: 'Turn on "Allow Deism Studio to make changes to this PC" above to change these.' })]), ...nvGrouped(rows), changes.el);
+  update();
 }
-
 function wireNvidia(): void {
   $('nv-apply').addEventListener('click', async () => {
     if (!nvDraft.size) return;
@@ -2635,7 +2738,7 @@ function wireNvidia(): void {
     b.disabled = true;
     b.textContent = 'Applying…';
     const r = await run(api.graphics.applyGlobal(change), `NVIDIA settings saved${nvSt?.dryRun ? ' (test mode: simulated)' : ''}`);
-    b.textContent = 'Apply';
+    setApplyLabel(b, 0);
     if (r) {
       nvSt = r;
       nvDraft.clear();
@@ -2706,6 +2809,9 @@ async function openGameGraphics(p: GameProfile, preset?: ResolvedSetup): Promise
   let cpu: CpuPriority = preset ? preset.cpu : v.cpuPriority;
   let plan: GameProfile['powerPlan'] = preset ? preset.powerPlan : p.powerPlan;
   const dlg = $<HTMLDialogElement>('dialog');
+  // Everything you adjust is listed right away; nothing is applied until Apply.
+  const changes = changeList('nvg-changes');
+  let refresh = () => {};
 
   const body: HTMLElement[] = [];
   body.push(el('p', { class: 'muted small', text: `Settings for ${p.exes.join(', ')}. They apply every time the game runs, even when Deism Studio is closed.` }));
@@ -2726,25 +2832,22 @@ async function openGameGraphics(p: GameProfile, preset?: ResolvedSetup): Promise
   const n = v.nvidia;
   if (n.available) {
     body.push(el('div', { class: 'nv-prof' }, el('span', { class: 'muted small', text: 'NVIDIA profile' }), el('strong', { text: n.profileName ?? 'None yet — one is created when you apply' })));
-    const rows = NV_SETTINGS.map((def) => {
+    const rows = new Map<NvKey, HTMLElement>();
+    for (const def of NV_SETTINGS) {
       const here = n.values.find((x) => x.key === def.key);
       const cur = here?.value ?? null;
       // A setup's "use global" leaves values NVIDIA ships for the game alone; it only clears ones set here before.
       const shown = preset && (preset.nvidia[def.key] !== null || !here?.nvidiaDefault) ? preset.nvidia[def.key] : cur;
       if (shown !== cur) draft.set(def.key, shown);
       const g = valueOf(n.global, def.key);
-      const ctl = nvControl(def.key, shown, `Use global setting (${g === null ? 'driver default' : nvValueLabel(def.key, g)})`, 'nvg', (val) => {
+      const badge = here?.nvidiaDefault ? el('span', { class: 'badge', text: 'Set by NVIDIA', title: 'NVIDIA\'s driver ships this value for the game. Choosing "Use global setting" removes it.' }) : null;
+      rows.set(def.key, nvSettingRow(def.key, shown, cur, `Use global setting (${g === null ? 'driver default' : nvValueLabel(def.key, g)})`, 'nvg', !allow, (val) => {
         if (val === cur) draft.delete(def.key);
         else draft.set(def.key, val);
-      }, !allow);
-      return el(
-        'div',
-        { class: 'nv-row' },
-        el('div', { class: 'nv-label' }, el('strong', { text: def.label }, here?.nvidiaDefault ? el('span', { class: 'badge', text: 'Set by NVIDIA', title: 'NVIDIA\'s driver ships this value for the game. Choosing "Use global setting" removes it.' }) : null), el('span', { class: 'muted small', text: def.help })),
-        ctl,
-      );
-    });
-    body.push(el('div', { class: 'nv-grid in-dialog' }, ...rows));
+        refresh();
+      }, badge));
+    }
+    body.push(el('div', { class: 'nv-grid in-dialog' }, ...nvGrouped(rows)));
   } else {
     body.push(el('p', { class: 'muted', text: `NVIDIA settings: ${n.reason ?? 'not available on this PC'}.` }));
   }
@@ -2762,20 +2865,27 @@ async function openGameGraphics(p: GameProfile, preset?: ResolvedSetup): Promise
       'section',
       { class: 'nv-color' },
       el('div', { class: 'nv-color-head' }, el('div', { class: 'nv-label' }, el('strong', { text: 'Colour' }), el('span', { class: 'muted small', text: `Applied to every screen when ${p.name} starts and put back the moment it closes.${nvColor ? ' Digital vibrance and hue are NVIDIA settings.' : ''}` })), colorOn),
-      el('div', { class: 'color-controls' }, ...colorSliders(color, nvColor, !allow, () => (colorOn.checked = true))),
+      el('div', { class: 'color-controls' }, ...colorSliders(color, nvColor, !allow, () => {
+        colorOn.checked = true;
+        refresh();
+      })),
     ),
   );
+  colorOn.addEventListener('change', () => refresh());
 
   const cpuSel = el('select', { id: 'nvg-cpu', 'aria-label': 'CPU priority' });
   for (const [val, label] of CPU_OPTIONS) cpuSel.append(el('option', { value: val, text: label }));
   cpuSel.value = cpu ?? '';
   cpuSel.disabled = !allow;
-  cpuSel.addEventListener('change', () => (cpu = cpuSel.value === '' ? null : (cpuSel.value as CpuPriority)));
+  cpuSel.addEventListener('change', () => {
+    cpu = cpuSel.value === '' ? null : (cpuSel.value as CpuPriority);
+    refresh();
+  });
   body.push(
     el(
       'div',
       { class: 'nv-row cpu' },
-      el('div', { class: 'nv-label' }, el('strong', { text: 'CPU priority' }), el('span', { class: 'muted small', text: 'Windows gives the game more CPU time than background apps. Set by Windows each time the game starts. Asks for administrator permission.' })),
+      el('div', { class: 'nv-label' }, el('strong', { text: 'CPU priority' }), el('span', { class: 'nv-help', text: 'How much CPU time Windows gives the game compared with background apps. High helps when the CPU is busy (streaming, many tabs). Set by Windows each time the game starts; asks for administrator permission once.' })),
       el('div', { class: 'nv-ctl' }, cpuSel),
     ),
   );
@@ -2784,20 +2894,45 @@ async function openGameGraphics(p: GameProfile, preset?: ResolvedSetup): Promise
   for (const [val, label] of PLAN_OPTIONS) planSel.append(el('option', { value: val, text: label }));
   planSel.value = plan;
   planSel.disabled = !allow;
-  planSel.addEventListener('change', () => (plan = planSel.value as GameProfile['powerPlan']));
+  planSel.addEventListener('change', () => {
+    plan = planSel.value as GameProfile['powerPlan'];
+    refresh();
+  });
   body.push(
     el(
       'div',
       { class: 'nv-row cpu' },
-      el('div', { class: 'nv-label' }, el('strong', { text: 'Power plan while playing' }), el('span', { class: 'muted small', text: 'Switched when the game starts and put back when it closes.' })),
+      el('div', { class: 'nv-label' }, el('strong', { text: 'Power plan while playing' }), el('span', { class: 'nv-help', text: 'High performance stops Windows from slowing the CPU down between frames. Switched when the game starts and put back when it closes.' })),
       el('div', { class: 'nv-ctl' }, planSel),
     ),
   );
   const ig = lib ? inGameSection(lib) : null;
   if (ig) body.push(ig);
+  // The changes list sits right under the setups, so it's in view while you adjust.
+  body.splice(lib ? body.indexOf(body.find((b) => b.id === 'nvg-setups')!) + (preset ? 2 : 1) : body.length, 0, changes.el);
+
+  const label = (opts: [string | null, string][], v: string | null) => opts.find(([k]) => (k ?? '') === (v ?? ''))?.[1] ?? String(v);
+  refresh = () => {
+    const list: PendingChange[] = [];
+    for (const [k, val] of draft) {
+      const g = valueOf(n.global, k);
+      const inherit = `Global (${g === null ? 'driver default' : nvValueLabel(k, g)})`;
+      list.push({ label: nvDef(k).label, from: nvShort(k, n.values.find((x) => x.key === k)?.value ?? null, inherit), to: nvShort(k, val, inherit) });
+    }
+    if (colorOn.checked !== p.display.enabled) list.push({ label: 'Colour while playing', from: p.display.enabled ? 'On' : 'Off', to: colorOn.checked ? 'On' : 'Off' });
+    if (colorOn.checked) {
+      for (const f of COLOR_FIELDS) if (color[f.key] !== p.display[f.key]) list.push({ label: f.label, from: f.fmt(p.display[f.key]), to: f.fmt(color[f.key]) });
+      if (color.vibrance !== p.display.vibrance) list.push({ label: 'Digital vibrance', from: p.display.vibrance === null ? 'Unchanged' : `${p.display.vibrance}%`, to: color.vibrance === null ? 'Unchanged' : `${color.vibrance}%` });
+      if (color.hue !== p.display.hue) list.push({ label: 'Hue', from: `${p.display.hue ?? 0}°`, to: `${color.hue ?? 0}°` });
+    }
+    if (cpu !== v.cpuPriority) list.push({ label: 'CPU priority', from: label(CPU_OPTIONS, v.cpuPriority), to: label(CPU_OPTIONS, cpu) });
+    if (plan !== p.powerPlan) list.push({ label: 'Power plan while playing', from: label(PLAN_OPTIONS, p.powerPlan), to: label(PLAN_OPTIONS, plan) });
+    changes.set(list);
+    setApplyLabel(document.getElementById('dialog-ok'), list.length);
+  };
 
   dlg.classList.add('nv-dialog');
-  const choice = await openDialog(
+  const opened = openDialog(
     `${p.name} — graphics`,
     body,
     [
@@ -2807,6 +2942,8 @@ async function openGameGraphics(p: GameProfile, preset?: ResolvedSetup): Promise
       { label: 'Cancel', value: 'cancel' },
     ],
   );
+  refresh();
+  const choice = await opened;
   dlg.classList.remove('nv-dialog');
   if (choice.startsWith('setup:') && lib) {
     const id = choice.slice(6);
@@ -3111,8 +3248,7 @@ const COLOR_FIELDS: { key: keyof Omit<DisplayColor, 'vibrance' | 'hue'>; label: 
   { key: 'temperature', label: 'Warm ↔ Cool', min: -50, max: 50, fmt: (v) => (v === 0 ? '0' : v < 0 ? `warm ${-v}` : `cool ${v}`) },
 ];
 
-/** Screen colour sliders. With an NVIDIA GPU (
-vidia) they include digital vibrance and hue, as in the NVIDIA Control Panel. */
+/** Screen colour sliders. With an NVIDIA GPU (`nvidia`) they include digital vibrance and hue, as in the NVIDIA Control Panel. */
 function colorSliders(c: DisplayColor, nvidia: boolean, disabled: boolean, onInput: (c: DisplayColor) => void): HTMLElement[] {
   const rows = COLOR_FIELDS.map((f) => {
     const out = el('output', { text: f.fmt(c[f.key]) });
@@ -3212,7 +3348,7 @@ function renderFans(s: SystemSnapshot): void {
     return el(
       'li',
       { class: `rec ${x.running ? 'good' : 'info'}` },
-      el('span', { class: 'lvl', 'aria-hidden': 'true' }),
+      appIcon(`vendor:${x.id}`, x.name),
       el('div', { class: 'body' }, el('strong', { text: x.name }), el('span', { text: `${x.kind} · ${x.running ? 'running' : 'installed'}` })),
       b,
     );
@@ -3327,21 +3463,33 @@ function renderFanLive(s: FanSnapshot): void {
     badge.className = 'badge';
     badge.textContent = 'Not connected';
     fanIds = '';
-    const dl = button('Get LibreHardwareMonitor', 'primary', () => void run(api.system.open('lhm-site')));
-    const retry = button('Check again', '', () => void loadFans());
+    const h = s.helper;
+    const busy = h?.phase === 'setting-up' || h?.phase === 'starting';
+    badge.textContent = h?.phase === 'setting-up' ? 'Setting up…' : h?.phase === 'starting' ? 'Connecting…' : 'Not connected';
+    const setup = button(h?.autoStart ? 'Set up again' : 'Set up fans', h?.autoStart ? '' : 'primary', () => void setupFans(setup));
+    setup.disabled = busy;
+    const retry = button('Check again', h?.autoStart ? 'primary' : '', () => void loadFans());
+    const lead = h?.phase === 'starting'
+      ? 'Starting LibreHardwareMonitor… your fans appear here in a few seconds.'
+      : h?.autoStart
+        ? 'LibreHardwareMonitor is set up to start on its own, but it isn\'t answering yet. Give it a few seconds, or press Set up again.'
+        : 'Deism Studio reads and sets fan speeds through LibreHardwareMonitor, a free open-source hardware monitor. Press Set up fans once and Deism Studio does the rest:';
     body.replaceChildren(...[
-      el('p', { text: 'Deism Studio reads and sets fan speeds through LibreHardwareMonitor, a free open-source hardware monitor. It does the hardware access, so Deism Studio needs no driver of its own.' }),
-      el(
-        'ol',
-        { class: 'steps' },
-        el('li', { text: 'Download LibreHardwareMonitor and unzip it anywhere.' }),
-        el('li', { text: 'Run LibreHardwareMonitor.exe as administrator (needed to read the fan chip).' }),
-        el('li', { text: 'In its menu: Options → Remote Web Server → Run (port 8085). Also tick Run On Windows Startup and Start Minimized if you want fans here every time.' }),
-        el('li', { text: 'Come back here: your fans appear within a couple of seconds.' }),
-      ),
-      el('div', { class: 'row-actions' }, dl, retry),
+      el('p', { text: lead }),
+      h?.autoStart
+        ? null
+        : el(
+            'ul',
+            { class: 'steps' },
+            el('li', { text: h?.installed ? 'Uses the LibreHardwareMonitor already on this PC.' : 'Installs LibreHardwareMonitor with winget (Windows\' own app installer).' }),
+            el('li', { text: 'Turns on its local connection (this PC only, no password) and keeps it hidden in the tray.' }),
+            el('li', { text: 'Starts it with Windows, so fans connect on their own from now on.' }),
+          ),
+      el('div', { class: 'row-actions' }, setup, retry),
+      h?.autoStart ? null : el('p', { class: 'muted small', text: 'Windows asks for permission once, because reading the fan chip needs administrator access. After that there are no more prompts.' }),
       el('p', { class: 'muted small', text: 'Fans on a USB fan hub (Lian Li UNI FAN / L-Connect, Corsair iCUE, NZXT CAM) are driven by the hub, not the motherboard, so only their own app can set them. Some kernel anti-cheats (e.g. Riot Vanguard) block hardware monitors while they run.' }),
-      s.error ? el('p', { class: 'muted small', text: `Status: ${s.error}` }) : null,
+      h?.error ? el('p', { class: 'muted small warn-text', text: `Last setup: ${h.error}` }) : s.error && !busy ? el('p', { class: 'muted small', text: `Status: ${s.error}` }) : null,
+      h?.dryRun ? el('p', { class: 'muted small', text: 'Test mode: setup is simulated. Nothing is installed and no task is created.' }) : null,
     ].filter((n) => n !== null));
     return;
   }
@@ -3396,6 +3544,18 @@ function renderFanLive(s: FanSnapshot): void {
   );
 }
 
+async function setupFans(btn: HTMLButtonElement): Promise<void> {
+  btn.disabled = true;
+  btn.textContent = 'Waiting for Windows…';
+  fanBusyUntil = Date.now() + 60_000;
+  toast('Windows will ask for permission once. Setting up can take a minute if LibreHardwareMonitor needs installing.', 'info', 6000);
+  const r = await run(api.fans.setup());
+  fanBusyUntil = 0;
+  if (r) {
+    renderFanLive(r);
+    toast(r.connected ? 'Fans connected. They connect on their own from now on.' : 'LibreHardwareMonitor is set up. Fans appear here as soon as it has started.', 'success');
+  } else void loadFans();
+}
 function wireFans(): void {
   $('fan-presets').addEventListener('click', async (e) => {
     const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-preset]');
@@ -3790,7 +3950,7 @@ function serviceTile(s: WatchService): HTMLElement {
   const main = el(
     'button',
     { type: 'button', class: 'svc-main', 'data-service': s.id, title: s.drm ? `${s.name} opens in your default browser` : `Watch ${s.name} here` },
-    artBox({ name: s.name }, 'svc-logo', false),
+    iconBox(`watch:${s.id}`, s.name, 'svc-logo'),
     el('span', { class: 'svc-text' }, el('strong', { text: s.name }), el('span', { class: 'muted small', text: s.note })),
   );
   main.addEventListener('click', () => openService(s));
@@ -3826,6 +3986,89 @@ function wireWatch(): void {
     const q = $<HTMLInputElement>('watch-search').value.trim();
     if (q) openInBrowser(whereToWatchUrl(q));
   });
+}
+// ---------------------------------------------------------------- guides ---
+
+let guideCat: GuideCategory | 'all' = 'all';
+let guideId = GUIDES[0]!.id;
+
+function guideMatches(): Guide[] {
+  const found = searchGuides($<HTMLInputElement>('guide-search').value);
+  return guideCat === 'all' ? found : found.filter((g) => g.cat === guideCat);
+}
+
+function renderGuideCats(): void {
+  const cats: (GuideCategory | 'all')[] = ['all', ...GUIDE_CATEGORIES];
+  $('guide-cats').replaceChildren(
+    ...cats.map((c) => {
+      const b = el('button', { type: 'button', class: 'guide-chip', 'aria-pressed': String(c === guideCat), text: c === 'all' ? 'All' : c });
+      b.addEventListener('click', () => {
+        guideCat = c;
+        renderGuideCats();
+        renderGuides();
+      });
+      return b;
+    }),
+  );
+}
+
+function renderGuides(): void {
+  const list = guideMatches();
+  if (list.length && !list.some((g) => g.id === guideId)) guideId = list[0]!.id;
+  const ul = $('guide-list');
+  if (!list.length) {
+    ul.replaceChildren(el('li', { class: 'muted small guide-none', text: 'No guide for that yet. Try a shorter word, like "sound" or "wifi".' }));
+  } else {
+    ul.replaceChildren(
+      ...list.map((g) => {
+        const b = el('button', { type: 'button', class: 'guide-item', 'aria-current': g.id === guideId ? 'true' : undefined, 'data-guide': g.id }, el('span', { class: 'guide-item-title', text: g.title }), el('span', { class: 'guide-item-cat', text: g.cat }));
+        b.addEventListener('click', () => {
+          guideId = g.id;
+          renderGuides();
+          if (window.matchMedia('(max-width: 900px)').matches) $('guide-view').scrollIntoView({ block: 'start' });
+        });
+        return el('li', {}, b);
+      }),
+    );
+  }
+  const g = list.find((x) => x.id === guideId);
+  const view = $('guide-view');
+  if (!g) {
+    view.replaceChildren();
+    view.hidden = true;
+    return;
+  }
+  view.hidden = false;
+  const copy = el('button', { type: 'button', class: 'btn small', id: 'guide-copy', text: 'Copy' });
+  copy.addEventListener('click', async () => {
+    if (await run(api.copy(guideText(g)))) {
+      copy.textContent = 'Copied';
+      window.setTimeout(() => (copy.textContent = 'Copy'), 1600);
+    }
+  });
+  const go = g.app ? el('button', { type: 'button', class: 'btn small primary', text: g.app.label }) : null;
+  if (go && g.app) {
+    const a = g.app;
+    go.addEventListener('click', () => (a.section ? goToSection(a.nav, a.section) : navigate(a.nav)));
+  }
+  view.replaceChildren(
+    el('header', { class: 'guide-head' }, el('div', {}, el('p', { class: 'guide-cat', text: g.cat }), el('h2', { id: 'guide-title', text: g.title })), el('div', { class: 'guide-actions' }, copy, go)),
+    el('ol', { class: 'guide-steps' }, ...g.steps.map((s) => el('li', { text: s }))),
+  );
+  if (g.tip) view.append(el('p', { class: 'guide-tip', text: `Tip: ${g.tip}` }));
+}
+
+function openGuide(id: string): void {
+  guideId = id;
+  guideCat = 'all';
+  $<HTMLInputElement>('guide-search').value = '';
+  renderGuideCats();
+  navigate('guides');
+}
+
+function wireGuides(): void {  renderGuideCats();
+  $<HTMLFormElement>('guide-search-form').addEventListener('submit', (e) => e.preventDefault());
+  $('guide-search').addEventListener('input', () => renderGuides());
 }
 // ------------------------------------------------------ logitech scripts ---
 
@@ -3881,6 +4124,84 @@ function artBox(q: { profileId?: string | null; steamAppId?: number | null; name
   });
   return box;
 }
+// ------------------------------------------------------- real pictures ---
+
+const iconCache = new Map<string, Promise<string | null>>();
+
+function iconFor(key: string): Promise<string | null> {
+  if (!iconCache.has(key)) iconCache.set(key, api.icon(key).then((r) => (r.ok ? r.data : null)));
+  return iconCache.get(key)!;
+}
+
+/**
+ * How a logo should sit on its tile: 'opaque' (a full square picture: fill the tile),
+ * 'light' (white logo on a see-through background: dark tile) or 'dark' (light tile).
+ */
+function logoKind(img: HTMLImageElement): 'opaque' | 'light' | 'dark' {
+  try {
+    const c = document.createElement('canvas');
+    c.width = c.height = 24;
+    const g = c.getContext('2d', { willReadFrequently: true })!;
+    g.drawImage(img, 0, 0, 24, 24);
+    const d = g.getImageData(0, 0, 24, 24).data;
+    let lum = 0;
+    let n = 0;
+    let transparent = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3]! < 40) {
+        transparent++;
+        continue;
+      }
+      lum += 0.2126 * d[i]! + 0.7152 * d[i + 1]! + 0.0722 * d[i + 2]!;
+      n++;
+    }
+    if (transparent < 30) return 'opaque';
+    return n > 0 && lum / n > 200 ? 'light' : 'dark';
+  } catch {
+    return 'dark';
+  }
+}
+
+/** Logo tile: the site's or program's own icon when it arrives, letters until then (or if there is none). */
+function iconBox(key: string, name: string, cls: string): HTMLElement {
+  const box = artBox({ name }, `${cls} icon-art`, false);
+  box.classList.add('dark-art');
+  void iconFor(key).then((url) => {
+    if (!url) return;
+    const img = el('img', { src: url, alt: '', draggable: 'false' });
+    img.addEventListener('load', () => {
+      const kind = logoKind(img);
+      box.classList.toggle('dark-art', kind === 'light');
+      box.classList.toggle('opaque-art', kind === 'opaque');
+      box.classList.add('has-art');
+    });
+    box.append(img);
+  });
+  return box;
+}
+
+/** Quick-link tile icon: the site's own icon, its first letter until then. */
+function linkIcon(index: number, title: string): HTMLElement {
+  const box = el('span', { class: 'link-initial', 'aria-hidden': 'true', text: title.slice(0, 1) });
+  void iconFor(`link:${index}`).then((url) => {
+    if (!url) return;
+    const img = el('img', { src: url, alt: '', draggable: 'false' });
+    img.addEventListener('load', () => box.replaceChildren(img));
+  });
+  return box;
+}
+
+/** Small program icon for list rows. */
+function appIcon(key: string, name: string): HTMLElement {
+  const box = el('span', { class: 'app-icon', 'aria-hidden': 'true' }, el('span', { class: 'app-initial', text: (name.match(/[A-Za-z0-9]/)?.[0] ?? '?').toUpperCase() }));
+  void iconFor(key).then((url) => {
+    if (!url) return;
+    const img = el('img', { src: url, alt: '', draggable: 'false' });
+    img.addEventListener('load', () => box.replaceChildren(img));
+  });
+  return box;
+}
+
 function renderGames(): void {
   const g = gamesSnap;
   if (!g || !snap) return;
@@ -4350,7 +4671,7 @@ function renderAudio(): void {
       ? el('ul', { class: 'rec-list' }, ...a.mixerApps.map((m) => {
           const b = button('Open', 'small', () => void run(api.system.open(`mixer:${m.id}`)));
           b.disabled = !m.canOpen;
-          return el('li', { class: `rec ${m.running ? 'good' : 'info'}` }, el('span', { class: 'lvl', 'aria-hidden': 'true' }), el('div', { class: 'body' }, el('strong', { text: m.name }), el('span', { text: m.running ? 'running' : 'installed' })), b);
+          return el('li', { class: `rec ${m.running ? 'good' : 'info'}` }, appIcon(`mixer:${m.id}`, m.name), el('div', { class: 'body' }, el('strong', { text: m.name }), el('span', { text: m.running ? 'running' : 'installed' })), b);
         }))
       : el('p', { class: 'muted', text: 'No mixer software found (GoXLR, Voicemeeter, Wave Link, BEACN, Sonar).' }),
   );
@@ -4779,9 +5100,9 @@ async function loadFanWidget(): Promise<void> {
   const b = $('w-fans-badge');
   if (!s.connected) {
     b.className = 'badge';
-    b.textContent = 'Not connected';
-    const go = button('Set up', 'small', () => goToSection('system', 'sys-fans'));
-    $('w-fans-body').replaceChildren(el('p', { class: 'muted small', text: 'Fan speeds come from LibreHardwareMonitor.' }), go);
+    b.textContent = s.helper?.phase === 'starting' ? 'Connecting…' : 'Not connected';
+    const go = button(s.helper?.autoStart ? 'Open' : 'Set up fans', 'small', () => goToSection('system', 'sys-fans'));
+    $('w-fans-body').replaceChildren(el('p', { class: 'muted small', text: s.helper?.autoStart ? 'LibreHardwareMonitor starts on its own; fans appear in a few seconds.' : 'One click sets up fan control. After that fans connect on their own.' }), go);
     return;
   }
   const spinning = s.fans.filter((f) => (f.rpm ?? 0) > 0);
@@ -4851,8 +5172,8 @@ function wireHome(): void {
     void act(api.updateSettings({ clock24: v }));
   });
   $('w-links-list').replaceChildren(
-    ...QUICK_LINKS.slice(0, 8).map((q) => {
-      const b = el('button', { type: 'button', class: 'link-tile' }, el('span', { class: 'link-initial', text: q.title.slice(0, 1) }), el('span', { text: q.title }));
+    ...QUICK_LINKS.slice(0, 8).map((q, i) => {
+      const b = el('button', { type: 'button', class: 'link-tile' }, linkIcon(i, q.title), el('span', { text: q.title }));
       b.addEventListener('click', () => openInBrowser(q.url));
       return b;
     }),
@@ -4960,6 +5281,30 @@ function showWelcome(name: string, firstTime: boolean): void {
 const cleanSel = new Set<string>();
 let cleanSelInit = false;
 let optBusy = false;
+/** Cancel was pressed during Optimize my PC / Clean: stop and skip the remaining steps. */
+let optStop = false;
+
+function showOptStop(on: boolean): void {
+  $('opt-stop').hidden = !on;
+  $('opt-clean-stop').hidden = !on;
+  for (const id of ['opt-stop', 'opt-clean-stop']) {
+    const b = $<HTMLButtonElement>(id);
+    b.disabled = false;
+    b.textContent = 'Cancel';
+  }
+}
+
+async function stopOptimize(): Promise<void> {
+  optStop = true;
+  for (const id of ['opt-stop', 'opt-clean-stop']) {
+    const b = $<HTMLButtonElement>(id);
+    b.disabled = true;
+    b.textContent = 'Stopping…';
+  }
+  await api.optimize.cancel();
+}
+
+const systemDrive = (o: OptimizeSnapshot | null) => o?.drives.find((d) => /^c:?$/i.test(d.letter)) ?? o?.drives[0] ?? null;
 
 async function loadOptimizePage(): Promise<void> {
   if (!optSnap) await refreshOptimize(false);
@@ -5031,6 +5376,7 @@ function renderOptimize(): void {
           return el(
             'div',
             { class: `startup-row${s.enabled ? '' : ' off'}` },
+            appIcon(`cmd:${s.command.slice(0, 1000)}`, s.name),
             el('div', { class: 'body' }, el('strong', { text: s.name }), el('span', { class: 'muted small', text: s.command, title: s.command })),
             s.canToggle ? null : el('span', { class: 'tag', text: 'All users' }),
             sw,
@@ -5070,13 +5416,16 @@ async function doClean(ids: string[], confirm = true): Promise<CleanResult | nul
     if (r !== 'ok') return null;
   }
   optBusy = true;
+  if (confirm) optStop = false;
   renderOptimize();
+  showOptStop(true);
   $('opt-clean-btn').textContent = 'Cleaning…';
   const r = await run(api.optimize.clean(ids));
   optBusy = false;
+  if (confirm) showOptStop(false);
   if (r) optSnap = r.snapshot;
   renderOptimize();
-  if (r) toast(`${r.result.dryRun ? 'Test mode: would free' : 'Freed'} ${fmtBytes(r.result.freedBytes)} (${r.result.removedFiles.toLocaleString()} files${r.result.skippedFiles ? `, ${r.result.skippedFiles} in use skipped` : ''})`, 'success');
+  if (r) toast(`${r.result.cancelled ? 'Stopped. ' : ''}${r.result.dryRun ? 'Test mode: would free' : 'Freed'} ${fmtBytes(r.result.freedBytes)} (${r.result.removedFiles.toLocaleString()} files${r.result.skippedFiles ? `, ${r.result.skippedFiles} in use skipped` : ''})`, r.result.cancelled ? 'info' : 'success');
   return r?.result ?? null;
 }
 
@@ -5085,28 +5434,45 @@ async function optimizeAll(): Promise<void> {
   const boost = $<HTMLInputElement>('opt-include-boost').checked;
   const deep = $<HTMLInputElement>('opt-include-deep').checked;
   const safe = optSnap.categories.filter((c) => c.safe && !c.admin);
-  const steps = [`Clean ${safe.map((c) => c.title.toLowerCase()).join(', ')}`, boost ? 'Turn on Gaming Boost' : null, deep ? 'Run a security check' : null].filter(Boolean) as string[];
+  const steps = [`Delete ${safe.map((c) => c.title.toLowerCase()).join(', ')} (files in use are skipped)`, 'Clear the DNS cache (fixes sites that stopped loading after a network change)', boost ? 'Turn on Gaming Boost' : null, deep ? 'Run a security check' : null].filter(Boolean) as string[];
   const ok = await openDialog('Optimize my PC', [el('p', { class: 'muted', text: 'Deism Studio will:' }), el('ul', { class: 'plain-list' }, ...steps.map((s) => el('li', { text: s })))], [
     { label: 'Optimize', kind: 'primary', value: 'ok', id: 'dialog-ok' },
     { label: 'Cancel', value: 'cancel' },
   ]);
   if (ok !== 'ok') return;
   optBusy = true;
+  optStop = false;
+  showOptStop(true);
   const go = $('opt-go');
   go.classList.add('working');
   go.querySelector('span')!.textContent = 'Analyzing…';
   const report: string[] = [];
   await refreshOptimize(true);
-  go.querySelector('span')!.textContent = 'Cleaning…';
-  const res = await doClean(optSnap.categories.filter((c) => c.safe && !c.admin).map((c) => c.id), false);
-  optBusy = true;
-  if (res) report.push(`${res.dryRun ? 'Would free' : 'Freed'} ${fmtBytes(res.freedBytes)} of junk`);
-  if (boost && !snap?.settings.gamingBoost) {
+  const before = systemDrive(optSnap);
+  if (!optStop) {
+    go.querySelector('span')!.textContent = 'Cleaning…';
+    const res = await doClean(optSnap.categories.filter((c) => c.safe && !c.admin).map((c) => c.id), false);
+    optBusy = true;
+    if (res) {
+      report.push(`${res.dryRun ? 'Would free' : 'Deleted'} ${fmtBytes(res.freedBytes)} of junk (${res.removedFiles.toLocaleString()} files${res.skippedFiles ? `; ${res.skippedFiles.toLocaleString()} in use were skipped` : ''})`);
+      const after = systemDrive(optSnap);
+      if (before && after && !res.dryRun) report.push(`Free space on ${after.letter}: ${fmtBytes(before.freeBytes)} before, ${fmtBytes(after.freeBytes)} now`);
+      // Say where the rest of the space is, so a small number doesn't look like nothing happened.
+      const big = (optSnap?.categories ?? []).filter((c) => !c.safe && (c.bytes ?? 0) >= 100 * 1024 * 1024).sort((a, b) => (b.bytes ?? 0) - (a.bytes ?? 0));
+      if (big.length) report.push(`Left alone on purpose: ${big.map((c) => `${c.title.toLowerCase()} (${fmtBytes(c.bytes)})`).join(', ')}. You can clean ${big.length === 1 ? 'it' : 'them'} under Junk files.`);
+    }
+  }
+  if (!optStop) {
+    go.querySelector('span')!.textContent = 'Clearing DNS…';
+    const d = await api.optimize.flushDns();
+    if (d.ok && d.data) report.push(optSnap?.dryRun ? 'DNS cache: would be cleared (test mode)' : 'DNS cache cleared');
+  }
+  if (boost && !optStop && !snap?.settings.gamingBoost) {
     go.querySelector('span')!.textContent = 'Boosting…';
     await setBoost(true);
     if (snap?.settings.gamingBoost) report.push('Gaming Boost is on');
   }
-  if (deep) {
+  if (deep && !optStop) {
     go.querySelector('span')!.textContent = 'Checking security…';
     const d = await fetchDeep(true);
     if (d) {
@@ -5116,12 +5482,14 @@ async function optimizeAll(): Promise<void> {
     await refreshSecurity(true);
   }
   optBusy = false;
+  showOptStop(false);
   go.classList.remove('working');
   go.querySelector('span')!.textContent = 'Optimize my PC';
   renderOptimize();
+  if (optStop) report.push('Stopped early: the remaining steps were skipped.');
   const actions: DialogAction[] = [{ label: 'Done', kind: 'primary', value: 'ok', id: 'dialog-ok' }];
   if (deepRes?.findings.some((f) => f.severity === 'high' || f.severity === 'medium')) actions.push({ label: 'Review findings', value: 'sec' });
-  const r = await openDialog('All done', [el('ul', { class: 'plain-list done' }, ...report.map((s) => el('li', { text: s })))], actions);
+  const r = await openDialog(optStop ? 'Stopped' : 'All done', [el('ul', { class: 'plain-list done' }, ...report.map((s) => el('li', { text: s })))], actions);
   if (r === 'sec') goToSection('security', 'sec-findings');
 }
 
@@ -5136,6 +5504,8 @@ function wireOptimize(): void {
   });
   $('opt-clean-btn').addEventListener('click', () => void doClean([...cleanSel]));
   $('opt-go').addEventListener('click', () => void optimizeAll());
+  $('opt-stop').addEventListener('click', () => void stopOptimize());
+  $('opt-clean-stop').addEventListener('click', () => void stopOptimize());
 }
 
 // -------------------------------------------------------------- security ---
@@ -5185,10 +5555,22 @@ function renderSecurity(): void {
   const hr = healthReport();
   const problems = (deepRes?.findings ?? []).filter((f) => f.severity === 'high' || f.severity === 'medium');
   const shield = $('sec-shield');
-  const bad = s.error ? 'warn' : problems.some((f) => f.severity === 'high') ? 'bad' : problems.length ? 'warn' : 'good';
-  shield.className = `shield ${bad}`;
-  $('sec-hero').className = `card sec-hero ${bad}`;
-  $('sec-title').textContent = s.error ? 'Windows security status is unavailable' : bad === 'good' ? "You're protected" : `${problems.length || 'Some'} thing${problems.length === 1 ? '' : 's'} need${problems.length === 1 ? 's' : ''} attention`;
+  // Until the deep check is back, don't claim "protected" and then flip to a warning a few seconds later.
+  const basicOff = s.defender.realtime === false && !s.defender.otherAv.length;
+  const bad = s.error ? 'warn' : !deepRes ? (basicOff ? 'bad' : '') : problems.some((f) => f.severity === 'high') ? 'bad' : problems.length ? 'warn' : 'good';
+  const cls = `shield ${bad}`.trim();
+  if (shield.getAttribute('class') !== cls) shield.setAttribute('class', cls);
+  const heroCls = `card sec-hero ${bad}`.trim();
+  if ($('sec-hero').className !== heroCls) $('sec-hero').className = heroCls;
+  $('sec-title').textContent = s.error
+    ? 'Windows security status is unavailable'
+    : bad === ''
+      ? 'Checking your protection…'
+      : bad === 'good'
+        ? "You're protected"
+        : !deepRes
+          ? 'Real-time protection is off'
+          : `${problems.length || 'Some'} thing${problems.length === 1 ? '' : 's'} need${problems.length === 1 ? 's' : ''} attention`;
   $('sec-summary').textContent = s.error ?? `${s.defender.otherAv.length ? `${s.defender.otherAv.join(', ')} is your antivirus. ` : ''}Checked ${new Date(s.checkedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}${hr.score !== null ? ` · PC health ${hr.score}/100` : ''}${s.dryRun ? ' · test mode: changes and scans are simulated' : ''}`;
   const drift = $('sec-drift');
   drift.hidden = v.drift.length === 0;
@@ -6022,6 +6404,7 @@ async function boot(): Promise<void> {
   wireAi();
   wireLogi();
   wireWatch();
+  wireGuides();
   wireMusic();
   wireBoost();
   buildEqualizer();
@@ -6052,6 +6435,16 @@ async function boot(): Promise<void> {
     return;
   }
   applySnapshot(r.data);
+  // 0.1.13: the moving contour-line background is no longer the default. Move people who
+  // never changed it to the still grain once; anyone can pick it again in Settings.
+  try {
+    if (!localStorage.getItem('ds-look-v2')) {
+      localStorage.setItem('ds-look-v2', '1');
+      if (r.data.settings.background === 'topo') await act(api.updateSettings({ background: 'grain' }));
+    }
+  } catch {
+    /* storage unavailable */
+  }
   if (pendingName.trim() && !r.data.settings.userName) await act(api.updateSettings({ userName: pendingName }));
   const g = await api.games.state();
   if (g.ok) gamesSnap = g.data;

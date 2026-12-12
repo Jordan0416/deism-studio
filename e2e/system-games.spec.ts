@@ -73,8 +73,10 @@ test.beforeAll(async () => {
     if (u.pathname === '/data.json') return res.end(JSON.stringify(lhmData()));
     const id = u.searchParams.get('id') ?? '';
     if (u.pathname === '/Sensor' && id in fanPct) {
-      lhmSets.push(`${id}=${u.searchParams.get('value') ?? 'auto'}`);
-      fanPct[id] = u.searchParams.get('action') === 'Set' ? Number(u.searchParams.get('value')) : null;
+      // Current LibreHardwareMonitor hands a fan back with action=Set&value=null.
+      const v = u.searchParams.get('value');
+      lhmSets.push(`${id}=${v === null || v === 'null' ? 'auto' : v}`);
+      fanPct[id] = u.searchParams.get('action') === 'Set' && v !== null && v !== 'null' ? Number(v) : null;
       return res.end('{}');
     }
     res.statusCode = 404;

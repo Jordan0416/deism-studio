@@ -90,6 +90,12 @@ test('PC tweaks are grouped; global NVIDIA settings apply (simulated)', async ()
   await page.locator('#nv-maxFps').selectOption('custom');
   await page.locator('#nv-maxFps-fps').fill('160');
   await page.locator('#nv-maxFps-fps').dispatchEvent('change');
+  // Every change is listed straight away, before anything is applied.
+  await expect(page.locator('#nv-changes')).toHaveClass(/has/);
+  await expect(page.locator('#nv-changes strong')).toHaveText('Your changes (2)');
+  await expect(page.locator('#nv-changes li')).toHaveCount(2);
+  await expect(page.locator('.nv-row[data-nv="maxFps"]')).toHaveClass(/changed/);
+  await expect(page.locator('#nv-apply')).toHaveText('Apply 2 changes');
   await page.locator('#nv-apply').click();
   await expect(page.locator('.toast', { hasText: 'NVIDIA settings saved (test mode: simulated)' })).toBeVisible();
   await expect(page.locator('#nv-apply')).toBeDisabled();
@@ -121,6 +127,9 @@ test('per-game graphics panel: NVIDIA profile, frame cap and CPU priority', asyn
   await dlg.locator('#nvg-maxFps-fps').dispatchEvent('change');
   await dlg.locator('#nvg-lowLatency').selectOption('1');
   await dlg.locator('#nvg-cpu').selectOption('high');
+  await expect(dlg.locator('#nvg-changes')).toHaveClass(/has/);
+  await expect(dlg.locator('#nvg-changes li')).toHaveCount(3);
+  await expect(dlg.locator('#nvg-changes')).toContainText('237');
   // Colour while the game runs: moving a slider turns it on.
   await expect(dlg.locator('#nvg-color-on')).not.toBeChecked();
   await dlg.locator('input[data-color="brightness"]').fill('10');

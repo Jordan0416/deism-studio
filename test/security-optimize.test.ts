@@ -266,6 +266,28 @@ describe('cleaner', () => {
     await expect(opt.clean(['../../etc'])).rejects.toThrow('Unknown cleanup category');
   });
 
+  it('Cancel stops a running cleanup and reports what was deleted so far', async () => {
+    for (let i = 0; i < 400; i++) old(path.join(dir('app-cache'), `f${i}.bin`));
+    old(path.join(dir('shader-cache'), 'later.bin'));
+    const opt = new Optimizer(defs, { dryRun: false, fixture: true });
+    await opt.analyze();
+    expect(opt.cancel()).toBe(false); // nothing running yet
+    const running = opt.clean(['app-cache', 'shader-cache']);
+    // A second cleanup while one runs is refused.
+    await expect(opt.clean(['app-cache'])).rejects.toThrow();
+    expect(opt.cancel()).toBe(true);
+    const { result } = await running;
+    expect(result.cancelled).toBe(true);
+    expect(result.removedFiles).toBeLessThan(400);
+    // The category after the stop was never started.
+    expect(existsSync(path.join(dir('shader-cache'), 'later.bin'))).toBe(true);
+    expect(opt.snapshot().lastClean?.cancelled).toBe(true);
+    // The next cleanup runs normally.
+    const { result: again } = await opt.clean(['app-cache', 'shader-cache']);
+    expect(again.cancelled).toBeUndefined();
+    expect(existsSync(path.join(dir('shader-cache'), 'later.bin'))).toBe(false);
+  });
+
   it('real categories point only at cache and temp folders', () => {
     const real = defaultCategories({ LOCALAPPDATA: 'C:\\Users\\x\\AppData\\Local', APPDATA: 'C:\\Users\\x\\AppData\\Roaming', TEMP: 'C:\\Users\\x\\AppData\\Local\\Temp', SystemRoot: 'C:\\Windows', ProgramData: 'C:\\ProgramData' });
     for (const d of real) for (const r of d.roots) expect(r).toMatch(/temp|cache|crashdumps|wer\\report|explorer|user data|profiles|opera|softwaredistribution\\download|spotify\\data|d3dscache|dxcache|glcache|vkcache|dxccache/i);

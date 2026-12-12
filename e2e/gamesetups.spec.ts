@@ -183,3 +183,67 @@ test('Gaming Boost raises the running game and slows background apps (simulated)
   const after = await page.evaluate(async () => ((await window.deism.graphics.state()) as unknown as { data: { global: { key: string; value: number | null }[] } }).data.global.find((x) => x.key === 'power')!.value);
   expect(after).toBeNull();
 });
+
+test('Fans: one click sets up LibreHardwareMonitor, then it starts on its own (simulated)', async () => {
+  test.setTimeout(60_000);
+  await page.locator('.nav-item[data-nav="system"]').click();
+  const card = page.locator('#fan-live');
+  await card.scrollIntoViewIfNeeded();
+  await expect(card.getByRole('button', { name: 'Set up fans' })).toBeVisible({ timeout: 15_000 });
+  await expect(card).toContainText('Installs LibreHardwareMonitor with winget');
+  await expect(card).toContainText('Windows asks for permission once');
+  await expect(card).toContainText('Test mode: setup is simulated');
+  // The old manual steps are gone.
+  await expect(card).not.toContainText('Run LibreHardwareMonitor.exe as administrator');
+  await page.screenshot({ path: path.join(ART, 'fans-setup.png') });
+  await card.getByRole('button', { name: 'Set up fans' }).click();
+  await expect(page.locator('.toast', { hasText: 'LibreHardwareMonitor is set up' })).toBeVisible({ timeout: 15_000 });
+  const st = await page.evaluate(async () => ((await window.deism.fans.state()) as unknown as { data: { helper: { autoStart: boolean; dryRun: boolean } } }).data.helper);
+  expect(st).toMatchObject({ autoStart: true, dryRun: true });
+  await expect(card.getByRole('button', { name: 'Set up again' })).toBeVisible();
+  await expect(card).toContainText('Starting LibreHardwareMonitor');
+});
+
+test('Guides: search, topics, copy as plain text, and jump into the app', async () => {
+  test.setTimeout(60_000);
+  await page.locator('.nav-item[data-nav="guides"]').click();
+  await expect(page.locator('.page[data-page="guides"]')).toHaveClass(/active/);
+  expect(await page.locator('#guide-list .guide-item').count()).toBeGreaterThanOrEqual(40);
+
+  await page.locator('#guide-search').fill('wifi password');
+  await expect(page.locator('#guide-list .guide-item')).toHaveCount(1);
+  await expect(page.locator('#guide-title')).toHaveText('See the Wi-Fi password you are connected to');
+  await expect(page.locator('#guide-view .guide-steps li')).toHaveCount(3);
+  await expect(page.locator('#guide-view .guide-tip')).toContainText('netsh wlan show profile');
+  await page.screenshot({ path: path.join(ART, 'guides.png') });
+
+  await app.evaluate(({ clipboard }) => clipboard.writeText(''));
+  await page.locator('#guide-copy').click();
+  await expect(page.locator('#guide-copy')).toHaveText('Copied');
+  const text = await app.evaluate(({ clipboard }) => clipboard.readText());
+  expect(text.split('\n')[0]).toBe('See the Wi-Fi password you are connected to');
+  expect(text).toContain('1. Press Windows + R, type ncpa.cpl and press Enter.');
+  expect(text).toContain('Tip: For a network you saved earlier');
+
+  await page.locator('#guide-search').fill('zzqqxx');
+  await expect(page.locator('#guide-list')).toContainText('No guide for that yet');
+  await expect(page.locator('#guide-view')).toBeHidden();
+
+  await page.locator('#guide-search').fill('');
+  await page.locator('.guide-chip', { hasText: 'Sound' }).click();
+  await expect(page.locator('.guide-chip', { hasText: 'Sound' })).toHaveAttribute('aria-pressed', 'true');
+  const sound = page.locator('#guide-list .guide-item');
+  expect(await sound.count()).toBeGreaterThanOrEqual(4);
+  await expect(page.locator('#guide-list .guide-item-cat').first()).toHaveText('Sound');
+
+  await page.locator('#guide-list .guide-item', { hasText: 'Fix no sound' }).click();
+  await page.locator('#guide-view').getByRole('button', { name: 'Open Audio' }).click();
+  await expect(page.locator('.page[data-page="audio"]')).toHaveClass(/active/);
+
+  // Every guide is in the command palette too.
+  await page.keyboard.press('Control+K');
+  await page.locator('#palette-input').fill('take a screenshot');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.page[data-page="guides"]')).toHaveClass(/active/);
+  await expect(page.locator('#guide-title')).toHaveText('Take a screenshot');
+});
