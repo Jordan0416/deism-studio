@@ -1,7 +1,8 @@
 /**
  * Layout audit: on every page, at the default and the minimum window size,
  * no control may have clipped text, stick out of its card, or overlap
- * another control.
+ * another control. Nothing on screen may glow (coloured blurred shadows,
+ * text shadows, drop-shadow filters or radial-gradient blobs).
  */
 import { _electron as electron, expect, test } from '@playwright/test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -82,6 +83,42 @@ function audit(): string[] {
   return problems;
 }
 
+/** Runs in the page. Lists everything that glows (the app's look is flat). */
+function glowAudit(): string[] {
+  const problems = new Set<string>();
+  const split = (v: string) => v.split(/,(?![^(]*\))/).map((s) => s.trim()).filter((s) => s && s !== 'none');
+  const coloured = (s: string) => {
+    const m = /rgba?\(([^)]+)\)/.exec(s);
+    if (!m) return true;
+    const [r = 0, g = 0, b = 0, a = 1] = m[1]!.split(/[ ,/]+/).filter(Boolean).map(Number);
+    return a > 0.06 && Math.max(r, g, b) > 40; // black shadows (depth) are fine
+  };
+  const blur = (s: string) => {
+    const n = s.replace(/rgba?\([^)]*\)/, '').match(/-?[\d.]+px/g) ?? [];
+    return parseFloat(n[2] ?? '0');
+  };
+  const name = (el: Element, pseudo: string) => {
+    const id = el.id ? `#${el.id}` : '';
+    const cls = typeof el.className === 'string' && el.className ? `.${el.className.trim().split(/\s+/).slice(0, 3).join('.')}` : '';
+    return `${el.tagName.toLowerCase()}${id}${cls}${pseudo}`;
+  };
+  for (const el of document.querySelectorAll('body *')) {
+    if (el.closest('.bg-opt, canvas, svg.intro, #intro, [hidden]')) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) continue;
+    for (const pseudo of ['', '::before', '::after']) {
+      const s = getComputedStyle(el, pseudo || null);
+      if (pseudo && (s.content === 'none' || s.content === 'normal')) continue;
+      if (s.display === 'none' || s.visibility === 'hidden') continue;
+      for (const sh of split(s.boxShadow)) if (!sh.includes('inset') && blur(sh) > 0 && coloured(sh)) problems.add(`glow (box-shadow): ${name(el, pseudo)} ${sh}`);
+      for (const sh of split(s.textShadow)) if (blur(sh) > 0 || coloured(sh)) problems.add(`glow (text-shadow): ${name(el, pseudo)} ${sh}`);
+      if (/drop-shadow\(/.test(s.filter) && coloured(s.filter.slice(s.filter.indexOf('drop-shadow')))) problems.add(`glow (filter): ${name(el, pseudo)} ${s.filter}`);
+      if (/radial-gradient\(/.test(s.backgroundImage)) problems.add(`glow (radial gradient): ${name(el, pseudo)}`);
+    }
+  }
+  return [...problems];
+}
+
 test('no clipped, overflowing or overlapping controls on any page', async () => {
   test.setTimeout(240_000);
   const tmp = mkdtempSync(path.join(tmpdir(), 'deism-layout-'));
@@ -115,6 +152,7 @@ test('no clipped, overflowing or overlapping controls on any page', async () => 
         await page.waitForTimeout(p === 'security' || p === 'optimize' ? 4000 : 1500);
         const issues = await page.evaluate(audit);
         for (const i of issues) all.push(`${w}x${h} ${p}: ${i}`);
+        if (w === 1300) for (const i of await page.evaluate(glowAudit)) all.push(`${p}: ${i}`);
         if (w === 1000) await page.screenshot({ path: path.join(ART, `layout-${p}-${w}.png`) });
       }
     }

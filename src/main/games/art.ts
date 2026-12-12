@@ -1,10 +1,12 @@
 /**
  * Game pictures for profiles:
  *  1. a picture the user chose for that profile,
- *  2. the game's Steam header image: by Steam app id, or by a Steam store
- *     search on the name (only an exact/close name match is accepted, so a
- *     wrong game's art is never shown). The image address comes from Steam's
- *     own app details, because newer games keep it under a hashed path;
+ *  2. the game's Steam capsule picture in HD (1232x706, or 616x353 for older
+ *     games): by Steam app id, or by a Steam store search on the name (only an
+ *     exact/close name match is accepted, so a wrong game's art is never shown).
+ *     Addresses come from Steam's store item assets, because newer games keep
+ *     them under hashed paths. If that fails, the header image (from app
+ *     details, then the classic path) is used instead.
  *     "Rust - Staging Branch" and other test builds use the main game's art,
  *  3. otherwise the game's own logo (icon) from its install on this PC
  *     (see localart.ts), for games that aren't on Steam,
@@ -24,13 +26,40 @@ export interface ArtSources {
   search: string;
   /** e.g. https://store.steampowered.com/api/appdetails (gives the real header address) */
   details?: string;
+  /** e.g. https://api.steampowered.com/IStoreBrowseService/GetItems/v1/ (gives the HD picture addresses) */
+  items?: string;
+  /** e.g. https://shared.akamai.steamstatic.com/store_item_assets (where those addresses live) */
+  assets?: string;
 }
 
 export const STEAM_SOURCES: ArtSources = {
   cdn: 'https://cdn.cloudflare.steamstatic.com/steam/apps',
   search: 'https://store.steampowered.com/api/storesearch',
   details: 'https://store.steampowered.com/api/appdetails',
+  items: 'https://api.steampowered.com/IStoreBrowseService/GetItems/v1/',
+  assets: 'https://shared.akamai.steamstatic.com/store_item_assets',
 };
+
+/** Steam's store item assets (only the fields used here). */
+interface SteamAssets {
+  asset_url_format?: unknown;
+  main_capsule?: unknown;
+  main_capsule_2x?: unknown;
+}
+
+/**
+ * HD capsule addresses from Steam's store item assets, sharpest first. Only file
+ * names Steam itself uses are accepted (no "..", no other hosts).
+ */
+export function capsuleUrls(assets: SteamAssets | null | undefined, base: string): string[] {
+  const fmt = assets?.asset_url_format;
+  if (typeof fmt !== 'string' || !/^steam\/apps\/\d+\/\$\{FILENAME\}(\?t=\d+)?$/.test(fmt)) return [];
+  const out: string[] = [];
+  for (const f of [assets?.main_capsule_2x, assets?.main_capsule]) {
+    if (typeof f === 'string' && /^([0-9a-f]{40}\/)?capsule_616x353(_alt_assets_\d{1,4})?(_2x)?\.jpg$/.test(f)) out.push(`${base.replace(/\/+$/, '')}/${fmt.replace('${FILENAME}', f)}`);
+  }
+  return out;
+}
 
 /** 'banner' = a wide picture that fills the card; 'icon' = a square logo shown on a plain backdrop. */
 export interface GameArtView {
@@ -145,6 +174,23 @@ export class GameArt {
     return hit ? (hit.id as number) : null;
   }
 
+  /** The HD capsule picture (616:353), else the header image. */
+  private async steamPicture(id: number): Promise<{ bytes: Buffer; ext: string } | null> {
+    const src = this.sources!;
+    if (src.items && src.assets) {
+      const input = JSON.stringify({ ids: [{ appid: id }], context: { language: 'english', country_code: 'US' }, data_request: { include_assets: true } });
+      const r = await fetch(`${src.items}?input_json=${encodeURIComponent(input)}`, { signal: AbortSignal.timeout(10_000) }).catch(() => null);
+      const j = r?.ok ? ((await r.json().catch(() => null)) as { response?: { store_items?: { appid?: unknown; assets?: SteamAssets }[] } } | null) : null;
+      const item = j?.response?.store_items?.find((i) => i.appid === id);
+      for (const u of capsuleUrls(item?.assets, src.assets)) {
+        const ok = steamImageUrl(u, /^https:/.test(src.assets) ? null : new URL(src.assets).host);
+        const img = ok ? await this.download(ok) : null;
+        if (img) return img;
+      }
+    }
+    return this.steamHeader(id);
+  }
+
   /** The header image: the address Steam reports for the app, else the classic path. */
   private async steamHeader(id: number): Promise<{ bytes: Buffer; ext: string } | null> {
     const src = this.sources!;
@@ -169,7 +215,8 @@ export class GameArt {
 
   private async steamArt(appId: number | null, name: string): Promise<string | null> {
     let id = appId;
-    const nameKey = `name-${hashName(name)}`;
+    // "hd-" keys: pictures cached by versions before the HD capsules are fetched again once.
+    const nameKey = `hd-name-${hashName(name)}`;
     if (!id) {
       const cachedByName = await this.readCached(nameKey);
       if (cachedByName !== undefined) return cachedByName;
@@ -180,11 +227,11 @@ export class GameArt {
         return null;
       }
     }
-    const key = `steam-${id}`;
+    const key = `hd-steam-${id}`;
     const cached = await this.readCached(key);
     if (cached !== undefined) return cached;
     if (!this.sources) return null;
-    const img = await this.steamHeader(id);
+    const img = await this.steamPicture(id);
     const url = await this.store(key, img);
     if (!appId) await this.store(nameKey, img); // remember the name lookup too
     return url;

@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { GameArt, nameVariants, namesMatch, steamImageUrl } from '../src/main/games/art';
+import { GameArt, capsuleUrls, nameVariants, namesMatch, steamImageUrl } from '../src/main/games/art';
 import { DryRunMedia, parseMediaState } from '../src/main/audio/media';
 import { WATCH_SERVICES, whereToWatchUrl } from '../src/shared/watch';
 import { LOGI_SCRIPTS } from '../src/renderer/logitech';
@@ -18,6 +18,8 @@ import { parseGameProfile } from '../src/shared/system';
 const tmp = mkdtempSync(path.join(tmpdir(), 'deism-maw-'));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 0xff, 0xd9]);
+const HD = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 7, 7, 7, 7, 0xff, 0xd9]); // the HD capsule
+const H40 = 'a'.repeat(40);
 
 describe('game pictures (fake Steam)', () => {
   let srv: Server;
@@ -48,6 +50,24 @@ describe('game pictures (fake Steam)', () => {
         if (id === '4262460') return res.end(JSON.stringify({ [id]: { success: true, data: { header_image: `${base}/hashed/4262460/db8e0cf4/header.jpg?t=1` } } }));
         if (id === '666') return res.end(JSON.stringify({ [id]: { success: true, data: { header_image: 'https://evil.example/x.jpg' } } }));
         return res.end(JSON.stringify({ [id ?? '']: { success: false } }));
+      }
+      // Store item assets: where the HD capsule pictures live.
+      if (u.pathname === '/items') {
+        const id = (JSON.parse(u.searchParams.get('input_json') ?? '{}') as { ids?: { appid: number }[] }).ids?.[0]?.appid;
+        res.setHeader('content-type', 'application/json');
+        const assets =
+          id === 730
+            ? { asset_url_format: 'steam/apps/730/${FILENAME}?t=5', main_capsule: `${H40}/capsule_616x353.jpg`, main_capsule_2x: `${H40}/capsule_616x353_2x.jpg` }
+            : id === 648800
+              ? { asset_url_format: 'steam/apps/648800/${FILENAME}?t=5', main_capsule: 'capsule_616x353.jpg' } // older game: no 2x
+              : id === 667
+                ? { asset_url_format: 'steam/apps/667/${FILENAME}', main_capsule_2x: '../../evil/capsule_616x353_2x.jpg' }
+                : null;
+        return res.end(JSON.stringify({ response: { store_items: assets ? [{ appid: id, assets }] : [] } }));
+      }
+      if (u.pathname === `/assets/steam/apps/730/${H40}/capsule_616x353_2x.jpg` || u.pathname === '/assets/steam/apps/648800/capsule_616x353.jpg') {
+        res.setHeader('content-type', 'image/jpeg');
+        return res.end(HD);
       }
       if (u.pathname === '/hashed/4262460/db8e0cf4/header.jpg') {
         res.setHeader('content-type', 'image/jpeg');
@@ -106,6 +126,30 @@ describe('game pictures (fake Steam)', () => {
     expect(steamImageUrl('http://shared.akamai.steamstatic.com/x.jpg')).toBeNull();
     expect(steamImageUrl('https://steamstatic.com.evil.example/x.jpg')).toBeNull();
     expect(steamImageUrl(42)).toBeNull();
+  });
+
+  it('HD: uses Steam\'s capsule picture (2x when there is one), and refetches pictures cached by older versions', async () => {
+    const src = { cdn: `${base}/cdn`, search: `${base}/search`, items: `${base}/items`, assets: `${base}/assets` };
+    const dir = path.join(tmp, 'art8');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'steam-730.jpg'), JPEG); // a 460 px header from an older version
+    const hd = { url: `data:image/jpeg;base64,${HD.toString('base64')}`, kind: 'banner' };
+    expect(await new GameArt(dir, src).get({ steamAppId: 730, name: 'Counter-Strike 2' })).toEqual(hd);
+    expect(hits).toContain(`/assets/steam/apps/730/${H40}/capsule_616x353_2x.jpg?t=5`);
+    // An older game with only the 1x capsule gets that.
+    expect(await new GameArt(dir, src).get({ steamAppId: 648800, name: 'Raft' })).toEqual(hd);
+    // A file name Steam doesn't use is refused; the header is used instead.
+    expect(await new GameArt(dir, src).get({ steamAppId: 667, name: 'Odd' })).toEqual({ url: `data:image/jpeg;base64,${JPEG.toString('base64')}`, kind: 'banner' });
+    expect(hits.some((h) => h.includes('evil'))).toBe(false);
+    expect(capsuleUrls({ asset_url_format: 'steam/apps/1/${FILENAME}?t=2', main_capsule_2x: 'capsule_616x353_2x.jpg', main_capsule: 'capsule_616x353.jpg' }, 'https://x/a/')).toEqual([
+      'https://x/a/steam/apps/1/capsule_616x353_2x.jpg?t=2',
+      'https://x/a/steam/apps/1/capsule_616x353.jpg?t=2',
+    ]);
+    expect(capsuleUrls({ asset_url_format: 'https://evil/${FILENAME}', main_capsule: 'capsule_616x353.jpg' }, 'https://x')).toEqual([]);
+    // Seasonal artwork (e.g. Rainbow Six Siege) has its own file names.
+    expect(capsuleUrls({ asset_url_format: 'steam/apps/359550/${FILENAME}?t=1', main_capsule_2x: `${H40}/capsule_616x353_alt_assets_29_2x.jpg` }, 'https://x')).toEqual([`https://x/steam/apps/359550/${H40}/capsule_616x353_alt_assets_29_2x.jpg?t=1`]);
+    expect(capsuleUrls({ asset_url_format: 'steam/apps/1/${FILENAME}', main_capsule: 'capsule_616x353_alt_assets_x.jpg' }, 'https://x')).toEqual([]);
+    expect(capsuleUrls(null, 'https://x')).toEqual([]);
   });
 
   it('test builds use the main game\'s picture', async () => {

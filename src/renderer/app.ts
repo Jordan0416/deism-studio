@@ -4129,7 +4129,10 @@ function artFor(q: { profileId?: string | null; steamAppId?: number | null; name
 
 /** Picture box: shows the game's art when it arrives, a letter tile until then (or if there is none). */
 function artBox(q: { profileId?: string | null; steamAppId?: number | null; name: string }, cls: string, lookup = true): HTMLElement {
-  const initials = q.name.replace(/[^A-Za-z0-9 ]/g, '').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join('') || '?';
+  // "League of Legends" → LL: small words don't count.
+  const words = q.name.replace(/[^A-Za-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean);
+  const main = words.filter((w) => !/^(of|the|and|a|an|to|in|on|for)$/i.test(w));
+  const initials = (main.length ? main : words).slice(0, 2).map((w) => w[0]!.toUpperCase()).join('') || '?';
   const box = el('div', { class: `game-art ${cls}`, 'aria-hidden': 'true' }, el('span', { class: 'game-initials', text: initials }));
   // a stable tint per game for the letter tile
   let h = 0;
@@ -4145,12 +4148,44 @@ function artBox(q: { profileId?: string | null; steamAppId?: number | null; name
         box.classList.add('logo-art');
         const bg = logoBackdrop(img);
         if (bg) box.style.setProperty('--logo-bg', bg);
+      } else if (Math.abs(img.naturalWidth / Math.max(1, img.naturalHeight) / ART_RATIO - 1) > 0.04) {
+        // Not the tile's shape (a Steam header or your own picture): show all of it, never crop,
+        // on a dark backdrop in the picture's own colour.
+        box.classList.add('fit-whole');
+        box.style.setProperty('--fit-bg', pictureBackdrop(img));
       }
       box.classList.add('has-art');
     });
     box.append(img);
   });
   return box;
+}
+
+/** Game tiles have the shape of Steam's capsule pictures (616 x 353), so those fill them exactly. */
+const ART_RATIO = 616 / 353;
+
+/** A dark flat colour from a picture's average, for the space beside a picture shown whole. */
+function pictureBackdrop(img: HTMLImageElement): string {
+  try {
+    const c = document.createElement('canvas');
+    c.width = c.height = 16;
+    const g = c.getContext('2d', { willReadFrequently: true })!;
+    g.drawImage(img, 0, 0, 16, 16);
+    const d = g.getImageData(0, 0, 16, 16).data;
+    let r = 0;
+    let gr = 0;
+    let b = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      r += d[i]!;
+      gr += d[i + 1]!;
+      b += d[i + 2]!;
+    }
+    const n = d.length / 4;
+    const k = 0.32; // dark enough that white text and the picture stand out
+    return `rgb(${Math.round((r / n) * k)} ${Math.round((gr / n) * k)} ${Math.round((b / n) * k)})`;
+  } catch {
+    return '#121417';
+  }
 }
 
 /** A dark, flat backdrop in a logo's main colour (null if the logo has no clear colour). */

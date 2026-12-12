@@ -1774,3 +1774,42 @@ dialog.nv-dialog .changes { max-height: 34vh; overflow-y: auto; flex-shrink: 0; 
 .band.preamp { border-radius: var(--radius); background: #0f1113; }
 .changes { border-radius: 6px; }
 .curve-legend .swatch { box-shadow: none; }
+
+/* ===================== No glow (final word) =====================
+   Every state that used to glow gets a flat equivalent: solid fills, 1-2 px rings, no blur.
+   The layout audit (e2e/layout.spec.ts) fails if anything on screen glows again. */
+.nav-item[aria-current="page"]::before, .sub-item.current::before, .active-strip .dot, .onb-steps span.on,
+.rec.warn .lvl, .rec.suggest .lvl, .boost-list li.on .dot, .mini-issues li .dot, .mini-status li .dot,
+.check-list li .dot, .ai-btn.on .ai-dot, .sec-tile::before, .key-progress span, .net-row .bar span,
+.lock-bars span, .curve-legend .swatch, .status-pill::before, .intro-bars span { box-shadow: none !important; }
+.status-pill::before, .active-strip .dot { animation: none; }
+.intro-ring { filter: none; }
+.key-progress span, .net-row .bar span { background: var(--accent); }
+.switch:checked, #sidebar-bypass:checked, #eq-bypass:checked, .big-switch input:checked + .track { box-shadow: none; }
+.btn.primary, .btn.primary:hover:not(:disabled) { box-shadow: none !important; }
+.preset.active, .profile.active, .boost-card.on { box-shadow: 0 0 0 1px rgb(var(--accent-rgb) / 0.55); border-color: rgb(var(--accent-rgb) / 0.55); }
+.vslider::-webkit-slider-thumb, .vslider:hover::-webkit-slider-thumb { box-shadow: 0 0 0 3px rgb(var(--accent-rgb) / 0.22); }
+.vslider:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px rgb(var(--accent-rgb) / 0.5); }
+.home-search:focus-within, .page-browser .start-search:focus-within, .key-field:focus-within, .address:focus-within,
+.watch-search:focus-within, textarea.notes:focus { box-shadow: 0 0 0 2px rgb(var(--accent-rgb) / 0.3); }
+.lock-ring { box-shadow: none; }
+.curve-line, .curve-point:hover, .curve-point.dragging, .score-ring .ring-fg, .g-fill, .intro-mark, .intro-logo { filter: none; }
+*, *::before, *::after { text-shadow: none !important; }
+@keyframes flash { 0%, 100% { box-shadow: 0 0 0 0 rgb(var(--accent-rgb) / 0); } 25% { box-shadow: 0 0 0 2px rgb(var(--accent-rgb) / 0.6); } }
+
+/* ===================== Game pictures (HD, never cropped) =====================
+   Tiles have the shape of Steam's capsule pictures (616:353), so those fill them exactly.
+   Anything else is shown whole (contain) on a dark backdrop in its own colour. */
+.game-art.banner, .game-art.banner:not(.has-art) { aspect-ratio: 616 / 353; height: auto; }
+.game-art.thumb { width: 70px; height: 40px; }
+.game-art.fit-whole { background: var(--fit-bg, #121417); }
+.game-art.fit-whole img { object-fit: contain; }
+.game-art img { image-rendering: auto; }
+.game-art.has-art .game-initials { display: none; }
+.profile-list { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+/* A game's own logo: a fixed box (68% of the tile's height), the whole logo inside it. */
+.game-art.logo-art img, .game-art.thumb.logo-art img { top: 16%; bottom: auto; left: 0; right: 0; width: 100%; height: 68%; object-fit: contain; }
+.game-art.banner .game-initials { font-size: 34px; font-weight: 700; letter-spacing: 1px; }
+.game-art.svc-logo { width: 44px; height: 44px; border-radius: 8px; }
+.link-initial { border-radius: 6px; }
+.app-icon { border-radius: 6px; }

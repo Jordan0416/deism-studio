@@ -359,18 +359,18 @@ Paste one in G HUB → profile → Scripting. G HUB has no API for installing sc
 
 ## Game pictures
 
-Profile cards and the "Find my games" list show the game's official Steam header image, looked up by Steam app id. Games from other launchers are found by name in Steam's store search, and only an exact or close name match is accepted.
+Profile cards and the "Find my games" list show the game's official Steam picture in HD, looked up by Steam app id. Games from other launchers are found by name in Steam's store search, and only an exact or close name match is accepted.
 
-- **Newer Steam games.** Steam now stores headers for many new games under a hashed address, so the old fixed address returns "not found". The app asks Steam's store for the real address first (ppdetails) and accepts it only from Steam's own image hosts over HTTPS.
+- **HD and never cut off.** Game tiles have the exact shape of Steam's capsule picture (616 × 353), and the app downloads the 2× version (1232 × 706) when the game has one, or the 616 × 353 one for older games. The addresses come from Steam's store item assets (`IStoreBrowseService/GetItems`), because newer games keep them under hashed paths and some (e.g. Rainbow Six Siege) use seasonal artwork. Only Steam's own file names and HTTPS image hosts are accepted. If that fails, the header image is used (from `appdetails`, then the classic address).
+- **Any other shape** (a header image, or a picture you choose yourself) is shown whole, never cropped, on a dark backdrop in the picture's own colour.
 - **Test builds.** Names like "Rust - Staging Branch", "… Public Test Server", "… PTS", "… Playtest" or "… Beta" also try the main game's name, so they borrow its picture.
-- **Games not on Steam** (e.g. VALORANT, Fortnite). The app uses the game's own logo from the install: the icon Windows lists for it in Apps & features, or one read out of the game's .exe (found from the install folder or the Epic Games Launcher's records). Logos smaller than 64 px are ignored. A logo is shown centred on a plain backdrop in its own colour.
-- **Misses.** A failed lookup is remembered for 7 days (1 day for local logos) and then tried again. Misses recorded by older versions are ignored, so games that had no picture before are looked up again once.
-- Anything else shows a letter tile the same shape as a picture, or you can **Change picture…** in the profile editor. Pictures are cached in the profile folder and shown as data URLs.
-
+- **Games not on Steam** (e.g. VALORANT, Fortnite). The app uses the game's own logo from the install, at full size (up to 256 px): the icon Windows lists for it in Apps & features, or one read out of the game's .exe (found from the install folder or the Epic Games Launcher's records). Logos smaller than 64 px are ignored. The whole logo is shown centred on a plain backdrop in its own colour.
+- **Misses.** A failed lookup is remembered for 7 days (1 day for local logos) and then tried again. Pictures cached by versions before 0.1.15 are fetched again once in HD.
+- Anything else shows a letter tile the same shape as a picture ("League of Legends" → LL), or you can **Change picture…** in the profile editor. Pictures are cached in the profile folder and shown as data URLs.
 Other pictures, so lists don't show letter tiles:
 - **Watch services and quick links** show the site's own icon. It is downloaded from the site itself, never from a third-party icon service. The app picks the largest of the web-app manifest icons, `apple-touch-icon` and sized `<link rel="icon">` entries, then tries `/apple-touch-icon.png` and `/favicon.ico`. Icons are checked by their bytes (PNG, JPEG, WebP, GIF, ICO, SVG, at most 1 MB) and cached in `icons/`. A site with nothing usable keeps its letter tile and is retried after 3 days.
 - White logos with a see-through background get a dark tile, other see-through logos a light tile, and square pictures fill the tile.
-- **Fan & RGB apps, mixer apps and startup apps** show the program's own Windows icon (`app.getFileIcon`). Paths come only from the app's own detection, or from a startup command that points at an existing `.exe`.
+- **Fan & RGB apps, mixer apps and startup apps** show the program's own icon at full size: the largest icon inside the .exe (up to 256 px), so it stays sharp at any screen scale. Windows' shell icon (`app.getFileIcon`, 32-48 px) is only a fallback. Paths come only from the app's own detection, or from a startup command that points at an existing `.exe`.
 - The renderer can only ask for fixed keys (`watch:<id>`, `link:<n>`, `vendor:<id>`, `mixer:<id>`, `cmd:<startup command>`); URLs come from the app's own lists.
 - Test mode never downloads anything.
 ## Notifications
@@ -432,6 +432,7 @@ These priority changes are for the running processes only. They are separate fro
 
 - **Intro ("Signal").** A hairline draws out and bends into an EQ curve with a playhead, resolves into the logo mark, and the wordmark wipes in. Skip with a click or any key, or turn it off (Settings → Appearance).
 - **Backgrounds.** Still (a plain dark background, the default since 0.1.14), Grain, or the animated Topographic contours, Dot matrix and Ridgelines (24 fps cap, paused when hidden). People on an older default (Grain or Topographic) are moved to Still once; anyone can pick another in Settings.
+- **No glow.** Selected and active states use solid fills and thin rings; nothing has a coloured blurred shadow, text shadow, drop-shadow filter or radial-gradient blob. The layout audit checks every page for these and fails if one comes back.
 - **Finish.** Styled like pro gaming hardware software, in an original design: neutral charcoal, solid panels, squarer corners (8 px cards, 6 px controls), one calm accent colour, and game tiles led by their picture. No blur, gradients, glows, sheens or spinning borders. Labels, numbers and tags use the normal UI font in sentence case (numbers keep even widths); monospace is kept only for code, file paths, the address bar and share codes.
 - **Graphics panel.** The **Your changes** list is pinned to the bottom of the panel next to Apply, on a solid background, so settings no longer show through it while scrolling.
 - **Security shield.** A static mark per state (check, exclamation, cross). It stays neutral and says "Checking your protection…" until the deep check is back, instead of saying "You're protected" and then switching to a warning.
@@ -642,7 +643,8 @@ What was run on the development PC (Windows 10 Pro 19045, Node 24.15, Electron 4
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | passes |
-| `npm test`: 388 Vitest tests in 26 files | all pass |
+| `npm test`: 389 Vitest tests in 26 files | all pass |
+| HD game pictures on the development PC (read-only: real Steam, installed games, shown in the test-mode app with a pre-filled cache) | 9 of 10 profiles got a picture: 7 Steam capsules (5 at 1232 × 706 including Rainbow Six Siege's seasonal artwork, Raft and Wallpaper Engine at 616 × 353), Fortnite and VALORANT their own 256 px logos shown whole; every tile 340 × 195 at 1300 px wide with nothing cropped; League of Legends isn't installed, so it shows an LL letter tile |
 | Game pictures (unit, fake Steam server and fixtures) | hashed `appdetails` header used and other hosts refused; a test build borrowed the main game's picture; local logo used only after Steam found nothing; old miss markers retried; uninstall entries parsed; DisplayIcon, install-folder and Epic manifest searches; icons read from a synthetic .exe and from the real `C:\Windows\explorer.exe` (read-only); broken files return nothing |
 | Game pictures on the development PC (read-only, real Steam + installed games) | 9 of 10 profiles got a picture: 7 Steam headers (including ROB RUN via the new hashed address and Rust - Staging Branch borrowing Rust's), VALORANT and Fortnite their own 256 px logos; League of Legends isn't installed here, so it keeps a letter tile |
 | Optimize analyze, read-only on the development PC | 458 ms: user temp 0.1 MB (the temp folder holds 353 MB, nearly all of it under 24 hours old, so it's kept), browser caches 10.9 MB, app caches 2.1 MB, shader caches 1.8 GB (not cleaned by Optimize my PC), update cache 110 MB, 11 startup items. Cleaning works; this PC simply has little safe junk, and the report now says where the rest of the space is. Nothing was deleted |
@@ -683,7 +685,7 @@ What was run on the development PC (Windows 10 Pro 19045, Node 24.15, Electron 4
 | Home / Optimize / Security e2e (test mode) | name shown in the welcome; widgets hidden and added; cleanup deleted the fixture junk while keeping a fresh temp file and the browser's Login Data; firewall switch and its Fix were simulated, and the real firewall state was identical before and after |
 | Fans against a fake LibreHardwareMonitor server (unit + e2e) | readings parsed (comma and dot locales, older trees without `Type`), fans paired with their controls, slider/preset/Auto sent the right requests, non-control IDs refused without a request |
 | Audio page e2e (test mode: real device list, simulated changes) | mute flips on screen within 250 ms of the click; mic filter; a turned-off device can be turned on (simulated) |
-| `npm run test:e2e`: 25 Playwright tests (including the layout audit, now with the Guides page) driving the real Electron app against a temp fixture and a local HTTP test server (no internet) | all pass (dev build, 0.1.14 look) |
+| `npm run test:e2e`: 25 Playwright tests (including the layout audit, now with the Guides page and a no-glow check on every page) driving the real Electron app against a temp fixture and a local HTTP test server (no internet) | all pass (dev build, 0.1.14 look) |
 | Test isolation from this PC's fans | with the real fan helper running on the development PC, test mode used to read its port and the two fan tests saw real fans; test mode now contacts no LibreHardwareMonitor unless a fake one is given (unit test checks no request is made) |
 | Game auto-switch e2e: a renamed copy of `node.exe` started as `DeismFakeGame.exe` | profile applied (EQ → Voice) within seconds; restored to Flat after the process exited |
 | System page in test mode | real read-only scan; toggling a switch was simulated and the real registry value was unchanged |

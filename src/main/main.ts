@@ -41,9 +41,8 @@ import { BoostService, DryRunPriority, RealPriority } from './system/boost';
  * .ico files are read by Electron at full size; an .exe's icon is copied out of its
  * resources into a temporary .ico first (Windows' file-icon call only gives 48 px).
  */
-async function gameLogo(name: string, exes: string[]): Promise<Buffer | null> {
-  const file = await findGameIconFile(name, exes, realLocalIconDeps());
-  if (!file) return null;
+/** A sharp PNG from an .ico or .exe (the largest icon inside, up to 256 px), or null if it's smaller than minPx. */
+async function iconFilePng(file: string, minPx: number): Promise<Buffer | null> {
   let icoPath = file;
   let tmp: string | null = null;
   try {
@@ -51,12 +50,12 @@ async function gameLogo(name: string, exes: string[]): Promise<Buffer | null> {
       const r = await fileReader(file);
       const ico = await exeIconIco(r.read).finally(() => r.close());
       if (!ico) return null;
-      tmp = path.join(app.getPath('temp'), `deism-logo-${process.pid}-${Date.now()}.ico`);
+      tmp = path.join(app.getPath('temp'), `deism-logo-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.ico`);
       await fsp.writeFile(tmp, ico);
       icoPath = tmp;
     }
     const img = nativeImage.createFromPath(icoPath);
-    if (img.isEmpty() || img.getSize().width < 64) return null; // too small to look good on a card
+    if (img.isEmpty() || img.getSize().width < minPx) return null;
     const size = img.getSize();
     return (size.width > 256 ? img.resize({ width: 256, quality: 'best' }) : img).toPNG();
   } catch {
@@ -65,7 +64,11 @@ async function gameLogo(name: string, exes: string[]): Promise<Buffer | null> {
     if (tmp) await fsp.rm(tmp, { force: true }).catch(() => undefined);
   }
 }
-let gameLogoProfiles: (() => { name: string; exes: string[] }[]) | null = null;
+
+async function gameLogo(name: string, exes: string[]): Promise<Buffer | null> {
+  const file = await findGameIconFile(name, exes, realLocalIconDeps());
+  return file ? iconFilePng(file, 64) : null; // smaller than 64 px doesn't look good on a card
+}
 const lhmPortEnv = Number(process.env.DEISM_STUDIO_LHM_PORT);
 const lhmPort = process.env.DEISM_STUDIO_APO_CONFIG_DIR && Number.isInteger(lhmPortEnv) && lhmPortEnv > 1024 && lhmPortEnv < 65536 ? lhmPortEnv : null;
 import { latencyTest, networkInfo } from './system/network';
@@ -701,6 +704,9 @@ if (isCleanup) {
       art: new GameArt(path.join(dataDir, 'game-art'), testMode ? null : STEAM_SOURCES, testMode ? null : (name) => gameLogo(name, store.get().gameProfiles.find((p) => p.name.toLowerCase() === name.toLowerCase())?.exes ?? [])),
       // Site icons are downloaded from each site (never in test mode); program icons come from Windows.
       icons: new IconService(path.join(dataDir, 'icons'), testMode ? null : (url, init) => fetch(url, init), async (exe) => {
+        // The program's own icon at full size (up to 256 px); Windows' shell icon (32-48 px) only as a fallback.
+        const png = await iconFilePng(exe, 48);
+        if (png) return `data:image/png;base64,${png.toString('base64')}`;
         const img = await app.getFileIcon(exe, { size: 'large' });
         return img.isEmpty() ? null : img.toDataURL();
       }),
