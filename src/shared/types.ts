@@ -360,6 +360,19 @@ export interface GameProfile {
   steamAppId: number | null;
 }
 
+/** What Gaming Boost is doing right now (beyond the Windows switches). */
+export interface BoostStatus {
+  on: boolean;
+  /** Program name of the game Boost is looking after, if one is running. */
+  game: string | null;
+  /** The game was given High CPU priority. */
+  gamePriority: boolean;
+  /** Background programs lowered to Below normal while the game runs. */
+  lowered: string[];
+  nvidia: 'off' | 'set' | 'needs-admin' | 'unavailable';
+  dryRun: boolean;
+}
+
 export interface DetectedGame {
   id: string;
   name: string;

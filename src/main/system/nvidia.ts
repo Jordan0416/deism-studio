@@ -500,6 +500,24 @@ export class GraphicsService {
     return this.gameView(p);
   }
 
+  /** Global power mode for Gaming Boost: undefined = no NVIDIA driver, null = driver default. */
+  boostPower(): number | null | undefined {
+    const st = this.state();
+    if (!st.available) return undefined;
+    return st.global.find((v) => v.key === 'power')?.value ?? null;
+  }
+
+  /** Set the global power mode without an administrator prompt (Boost runs in the background, so no prompts). */
+  async setBoostPower(v: number | null): Promise<'ok' | 'admin' | 'unavailable'> {
+    if (!this.drs.status().ok) return 'unavailable';
+    try {
+      const rc = this.drs.apply({ exes: null, label: 'Global' }, { power: v });
+      return rc === 0 ? 'ok' : rc === -137 ? 'admin' : 'unavailable';
+    } catch {
+      return 'unavailable';
+    }
+  }
+
   async applyGlobal(change: NvChange): Promise<NvidiaState> {
     if (!this.drs.status().ok) throw new AppError('VALIDATION', this.drs.status().reason ?? 'NVIDIA settings are not available.');
     if (Object.keys(change).length) await this.run({ nvidia: [{ target: { exes: null, label: 'Global' }, change }], cpu: [] });

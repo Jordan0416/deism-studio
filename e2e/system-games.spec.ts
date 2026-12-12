@@ -379,6 +379,9 @@ test('access key, System page, game profile auto-switching, rounded window', asy
   await page.locator('#pf-exes').fill('DeismFakeGame.exe');
   await page.locator('#pf-eq').selectOption('builtin:voice');
   await page.locator('#dialog-ok').click();
+  // A new game asks about recommended settings; this test keeps the profile as typed.
+  await expect(page.locator('#dialog-title')).toHaveText('Use recommended settings for Fake Game?');
+  await page.locator('#rec-no').click();
   await expect(page.locator('.profile h3', { hasText: 'Fake Game' })).toBeVisible();
   await shot('22-games');
   // Profile card shows a picture box (letter tile in test mode: no online lookups).

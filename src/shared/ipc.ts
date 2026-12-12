@@ -147,6 +147,14 @@ export const IPC = {
   alertsReport: 'ds:alerts-report',
   alertsChanged: 'ds:alerts-changed',
   alertsOpen: 'ds:alerts-open',
+  // game setups, share codes, Boost status
+  gameLibrary: 'ds:game-library',
+  gameApplySetup: 'ds:game-apply-setup',
+  gameShare: 'ds:game-share',
+  gameCodePreview: 'ds:game-code-preview',
+  gameCodeApply: 'ds:game-code-apply',
+  boostStatus: 'ds:boost-status',
+  boostChanged: 'ds:boost-changed',
   // main -> renderer
   stateChanged: 'ds:state-changed',
 } as const;
@@ -174,6 +182,13 @@ export function vGameTuneApply(v: unknown): { id: string; nvidia: unknown; cpu: 
   const o = obj(v, 'request');
   onlyKeys(o, ['id', 'nvidia', 'cpu'], 'graphics');
   return { id: vProfileId(o.id), nvidia: o.nvidia ?? {}, cpu: 'cpu' in o ? o.cpu : undefined };
+}
+
+export function vApplySetup(v: unknown): { id: string; setup: string } {
+  const o = obj(v, 'request');
+  onlyKeys(o, ['id', 'setup'], 'setup');
+  if (typeof o.setup !== 'string' || !/^[a-z]{1,20}$/.test(o.setup)) throw new ValidationError('Unknown setup');
+  return { id: vProfileId(o.id), setup: o.setup };
 }
 
 function obj(v: unknown, what: string): Record<string, unknown> {

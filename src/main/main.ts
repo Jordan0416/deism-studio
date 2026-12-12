@@ -31,7 +31,10 @@ import { DryRunDrs, GraphicsService, NvapiDrs, runJobElevated, runJobFile } from
 import { AlertCenter } from './alerts';
 import { crashAlerts } from '../shared/crash';
 import type { AlertDraft } from '../shared/types';
-import { recommendations } from '../shared/system';
+import { KNOWN_GAMES, recommendations } from '../shared/system';
+import { GAME_LIBRARY } from '../shared/gamelib';
+import { GameLibrary, steamPath } from './games/library';
+import { BoostService, DryRunPriority, RealPriority } from './system/boost';
 
 const lhmPortEnv = Number(process.env.DEISM_STUDIO_LHM_PORT);
 const lhmPort = process.env.DEISM_STUDIO_APO_CONFIG_DIR && Number.isInteger(lhmPortEnv) && lhmPortEnv > 1024 && lhmPortEnv < 65536 ? lhmPortEnv : null;
@@ -426,6 +429,35 @@ if (isCleanup) {
     const graphics = new GraphicsService(testMode ? new DryRunDrs() : new NvapiDrs(), {
       elevate: (job) => runJobElevated(job, app.isPackaged ? { exe: process.execPath, args: [] } : { exe: process.execPath, args: [app.getAppPath()] }),
     });
+    // Game setups: the game's own settings files are only read. Test mode reads only a fixture folder (DEISM_STUDIO_GAMECFG_ROOT).
+    const gameCfgFixture = fixtureDir(process.env.DEISM_STUDIO_GAMECFG_ROOT);
+    const library = new GameLibrary(games, graphics, {
+      specs: () => (testMode ? Promise.resolve(null) : system.getSpecs()),
+      roots: async () => {
+        if (testMode) return gameCfgFixture ? { documents: path.join(gameCfgFixture, 'Documents'), localAppData: path.join(gameCfgFixture, 'LocalAppData'), steam: path.join(gameCfgFixture, 'Steam') } : null;
+        return { documents: app.getPath('documents'), localAppData: process.env.LOCALAPPDATA ?? path.join(app.getPath('home'), 'AppData', 'Local'), steam: await steamPath() };
+      },
+    });
+    // Gaming Boost's real work: game priority, background apps, NVIDIA power. Test mode: a made-up process list, priorities only in memory.
+    const fakeGame = testMode && process.env.DEISM_STUDIO_FAKE_GAME && /^[\w .()-]{1,80}\.exe$/i.test(process.env.DEISM_STUDIO_FAKE_GAME) ? process.env.DEISM_STUDIO_FAKE_GAME : null;
+    const boost = new BoostService(
+      testMode
+        ? new DryRunPriority(async () => [{ name: 'explorer.exe', pid: 1000 }, { name: 'chrome.exe', pid: 1001 }, { name: 'OneDrive.exe', pid: 1002 }, { name: 'Discord.exe', pid: 1003 }, ...(fakeGame ? [{ name: fakeGame, pid: 1100 }] : [])])
+        : new RealPriority(),
+      {
+        file: path.join(dataDir, 'boost-state.json'),
+        games: () => [
+          ...store.get().gameProfiles.filter((p) => p.enabled).flatMap((p) => p.exes),
+          ...GAME_LIBRARY.flatMap((g) => g.exes),
+          ...KNOWN_GAMES.flatMap((g) => g.exes),
+        ],
+        nvidia: { power: () => graphics.boostPower(), setPower: (v) => graphics.setBoostPower(v) },
+        onChange: (s) => send(IPC.boostChanged, s),
+        selfPid: process.pid,
+        intervalMs: testMode ? 800 : 4000,
+      },
+    );
+    await boost.load();
     // Notification center: everything that needs attention, in one list.
     let appUpdateCache: { at: number; drafts: AlertDraft[] } | null = null;
     const alerts = new AlertCenter(path.join(dataDir, 'alerts.json'), {
@@ -509,6 +541,7 @@ if (isCleanup) {
         void system.getSpecs();
         // Re-apply what the user turned on last time (Boost, screen colour, RGB).
         void system.startup(store.get().settings.gamingBoost).catch(() => undefined);
+        if (store.get().settings.gamingBoost && store.get().settings.allowSystemChanges) void boost.enable().catch(() => undefined);
         void fans.reapply().catch(() => undefined);
         // Keep the user's security choices (only re-applied when it needs no prompt).
         if (store.get().settings.keepSecurityChoices) void security.reapply().catch(() => undefined);
@@ -626,6 +659,8 @@ if (isCleanup) {
       crashes,
       graphics,
       alerts,
+      library,
+      boost,
     });
 
     createWindow(ctrl);
@@ -650,6 +685,7 @@ if (isCleanup) {
         .shutdown()
         .catch(() => undefined)
         .finally(() => {
+          boost.shutdown();
           system.shutdown();
           audio.close();
           media.close();

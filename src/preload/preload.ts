@@ -173,6 +173,15 @@ const api = {
     onChanged: (cb: (s: unknown) => void) => on(IPC.gamesChanged, cb),
     art: (q: unknown) => call(IPC.gamesArt, q),
     pickArt: (profileId: string) => call(IPC.gamesArtPick, profileId),
+    library: (profileId: string) => call(IPC.gameLibrary, profileId),
+    applySetup: (profileId: string, setup: string) => call(IPC.gameApplySetup, { id: profileId, setup }),
+    share: (profileId: string) => call(IPC.gameShare, profileId),
+    codePreview: (code: string) => call(IPC.gameCodePreview, code),
+    codeApply: (code: string) => call(IPC.gameCodeApply, code),
+  },
+  boost: {
+    status: () => call(IPC.boostStatus),
+    onChanged: (cb: (s: unknown) => void) => on(IPC.boostChanged, cb),
   },
   onShortcut: (cb: (name: string) => void) => {
     const listener = (_e: unknown, name: unknown) => {

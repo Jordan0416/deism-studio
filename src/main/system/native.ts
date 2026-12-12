@@ -272,3 +272,51 @@ export function setHueAngles(angles: number[]): boolean {
   if (!n || !n.setHue) return false;
   return n.handles.every((h, i) => (angles[i] === undefined ? true : n.setHue!(h, angles[i]!)));
 }
+// ----- process priority (kernel32) ----------------------------------------------------
+
+let kp: { open: any; close: any; get: any; set: any } | null | undefined;
+
+function kernel(): typeof kp {
+  if (kp !== undefined) return kp;
+  kp = null;
+  if (!win()) return kp;
+  try {
+    const kernel32 = k!.load('kernel32.dll');
+    kp = {
+      open: kernel32.func('void * __stdcall OpenProcess(uint32 access, bool inherit, uint32 pid)'),
+      close: kernel32.func('bool __stdcall CloseHandle(void *h)'),
+      get: kernel32.func('uint32 __stdcall GetPriorityClass(void *h)'),
+      set: kernel32.func('bool __stdcall SetPriorityClass(void *h, uint32 cls)'),
+    };
+  } catch {
+    kp = null;
+  }
+  return kp;
+}
+
+const PROCESS_SET_INFORMATION = 0x0200;
+const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+
+function withProcess<T>(pid: number, fn: (h: unknown) => T): T | null {
+  const a = kernel();
+  if (!a || !Number.isInteger(pid) || pid <= 4) return null;
+  const h = a.open(PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+  if (!h) return null; // another user's or a protected process
+  try {
+    return fn(h);
+  } finally {
+    a.close(h);
+  }
+}
+
+/** Windows priority class of a process (0x20 normal, 0x80 high, …), or null if it can't be opened. */
+export function getPriorityClass(pid: number): number | null {
+  const v = withProcess(pid, (h) => kernel()!.get(h) as number);
+  return v ? v : null;
+}
+
+/** Only the classes Deism Studio uses; never realtime. */
+export function setPriorityClass(pid: number, cls: number): boolean {
+  if (![0x20, 0x80, 0x4000, 0x8000].includes(cls)) return false;
+  return withProcess(pid, (h) => kernel()!.set(h, cls) as boolean) === true;
+}

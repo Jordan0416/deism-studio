@@ -81,9 +81,11 @@ import {
   type AlertsState,
   type AppAlert,
   type TweakState,
+  type BoostStatus,
 } from '../shared/types';
 import type { CrashReport, CrashKind } from '../shared/crash';
 import { NV_SETTINGS, type NvChange, type NvKey, type NvValue, type NvidiaState, type GameTuneView, type CpuPriority, nvValueLabel } from '../shared/nvidia';
+import type { GameLibraryView, ResolvedSetup, SharePreview } from '../shared/gamelib';
 
 type R<T> = Promise<IpcResult<T>>;
 interface Api {
@@ -188,7 +190,13 @@ interface Api {
     onChanged(cb: (s: GamesSnapshot) => void): () => void;
     art(q: { profileId: string | null; steamAppId: number | null; name: string }): R<string | null>;
     pickArt(profileId: string): R<string | null>;
+    library(profileId: string): R<GameLibraryView>;
+    applySetup(profileId: string, setup: string): R<{ profile: GameProfile; tune: GameTuneView }>;
+    share(profileId: string): R<string>;
+    codePreview(code: string): R<SharePreview>;
+    codeApply(code: string): R<{ profile: GameProfile; tune: GameTuneView; created: boolean }>;
   };
+  boost: { status(): R<BoostStatus>; onChanged(cb: (s: BoostStatus) => void): () => void };
   browser: {
     state(): R<BrowserState>;
     newTab(input?: string): R<BrowserState>;
@@ -2640,25 +2648,80 @@ function wireNvidia(): void {
 
 const CPU_OPTIONS: [string, string][] = [['', 'Normal (Windows default)'], ['above', 'Above normal'], ['high', 'High']];
 
-async function openGameGraphics(p: GameProfile): Promise<void> {
+const PLAN_OPTIONS: [GameProfile['powerPlan'], string][] = [['unchanged', 'Leave as it is'], ['high', 'High performance'], ['balanced', 'Balanced']];
+
+/** The game's own settings, read from its settings file, with advice for this PC. */
+function inGameSection(lib: GameLibraryView): HTMLElement | null {
+  const g = lib.inGame;
+  if (!g) {
+    if (!lib.connected || !lib.game) return null;
+    return el('section', { class: 'ingame', id: 'nvg-ingame' }, el('strong', { text: 'Your in-game settings' }), el('p', { class: 'muted small', text: `${lib.game.name}'s settings file wasn't found on this PC. Start the game once and change any setting, then open this again.` }));
+  }
+  const rows = g.items.map((it) =>
+    el(
+      'li',
+      { class: `ingame-item ${it.level}` },
+      el('span', { class: 'ingame-label', text: it.label }),
+      el('span', { class: 'ingame-value', text: it.value }),
+      it.advice ? el('span', { class: 'ingame-advice small', text: it.advice }) : null,
+    ),
+  );
+  const tips = g.items.filter((i) => i.level !== 'ok').length;
+  return el(
+    'section',
+    { class: 'ingame', id: 'nvg-ingame' },
+    el('div', { class: 'nv-label' }, el('strong', { text: 'Your in-game settings' }), el('span', { class: 'muted small', text: `Read from ${g.game}'s settings file${g.modifiedAt ? ` (last changed ${new Date(g.modifiedAt).toLocaleDateString()})` : ''}. Deism Studio only reads it; change these in the game. ${tips ? `${tips} suggestion${tips === 1 ? '' : 's'} for your PC.` : 'Everything looks right for your PC.'}` })),
+    el('ul', { class: 'ingame-list' }, ...rows),
+  );
+}
+
+function setupChips(lib: GameLibraryView, active: string | null, dlg: HTMLDialogElement): HTMLElement {
+  const chip = (s: ResolvedSetup, extra = '') => {
+    const b = el('button', { type: 'button', class: `setup-chip${active === s.id ? ' on' : ''}${extra}`, 'data-setup': s.id, title: s.summary }, el('strong', { text: s.name }));
+    b.addEventListener('click', () => dlg.close(`setup:${s.id}`));
+    return b;
+  };
+  return el(
+    'section',
+    { class: 'setups', id: 'nvg-setups' },
+    el('div', { class: 'nv-label' }, el('strong', { text: 'Setups' }), el('span', { class: 'muted small', text: `Ready-made settings${lib.game ? ` for ${lib.game.name}` : ''}. Pick one to fill in everything below, check it, then press Apply.` })),
+    el('div', { class: 'setup-chips' }, chip(lib.recommended, ' rec'), ...lib.setups.map((s) => chip(s))),
+  );
+}
+
+async function openGameGraphics(p: GameProfile, preset?: ResolvedSetup): Promise<void> {
   if (!p.exes.length) {
     toast('Add the game\'s program name (.exe) with "Edit…" first.', 'warning');
     return;
   }
-  const r = await api.graphics.game(p.id);
+  const [r, libR] = await Promise.all([api.graphics.game(p.id), api.games.library(p.id)]);
   if (!r.ok) {
     toast(r.error.message, 'error');
     return;
   }
   const v = r.data;
+  const lib = libR.ok ? libR.data : null;
   const allow = sysSnap?.allowChanges ?? snap?.settings.allowSystemChanges ?? false;
   const draft = new Map<NvKey, number | null>();
-  let cpu: CpuPriority = v.cpuPriority;
+  let cpu: CpuPriority = preset ? preset.cpu : v.cpuPriority;
+  let plan: GameProfile['powerPlan'] = preset ? preset.powerPlan : p.powerPlan;
+  const dlg = $<HTMLDialogElement>('dialog');
 
   const body: HTMLElement[] = [];
   body.push(el('p', { class: 'muted small', text: `Settings for ${p.exes.join(', ')}. They apply every time the game runs, even when Deism Studio is closed.` }));
   if (v.dryRun) body.push(el('p', { class: 'dry-note', text: 'Test mode: changes are simulated and not saved to the NVIDIA driver.' }));
   if (!allow) body.push(el('p', { class: 'nv-warn', text: 'Turn on "Allow Deism Studio to make changes to this PC" on the System page to change these.' }));
+  if (lib) body.push(setupChips(lib, preset?.id ?? null, dlg));
+  if (preset) {
+    body.push(
+      el(
+        'div',
+        { class: 'setup-note', id: 'nvg-preset' },
+        el('strong', { text: `${preset.name} is filled in below. Nothing changes until you press Apply.` }),
+        ...(preset.reasons.length ? [el('ul', { class: 'setup-reasons' }, ...preset.reasons.map((x) => el('li', { text: x })))] : [el('p', { class: 'muted small', text: preset.summary })]),
+      ),
+    );
+  }
 
   const n = v.nvidia;
   if (n.available) {
@@ -2666,8 +2729,11 @@ async function openGameGraphics(p: GameProfile): Promise<void> {
     const rows = NV_SETTINGS.map((def) => {
       const here = n.values.find((x) => x.key === def.key);
       const cur = here?.value ?? null;
+      // A setup's "use global" leaves values NVIDIA ships for the game alone; it only clears ones set here before.
+      const shown = preset && (preset.nvidia[def.key] !== null || !here?.nvidiaDefault) ? preset.nvidia[def.key] : cur;
+      if (shown !== cur) draft.set(def.key, shown);
       const g = valueOf(n.global, def.key);
-      const ctl = nvControl(def.key, cur, `Use global setting (${g === null ? 'driver default' : nvValueLabel(def.key, g)})`, 'nvg', (val) => {
+      const ctl = nvControl(def.key, shown, `Use global setting (${g === null ? 'driver default' : nvValueLabel(def.key, g)})`, 'nvg', (val) => {
         if (val === cur) draft.delete(def.key);
         else draft.set(def.key, val);
       }, !allow);
@@ -2684,9 +2750,11 @@ async function openGameGraphics(p: GameProfile): Promise<void> {
   }
 
   // Colour, like the NVIDIA Control Panel's "Adjust desktop color settings", but only while this game runs.
-  const color: DisplayColor = { brightness: p.display.brightness, contrast: p.display.contrast, gamma: p.display.gamma, temperature: p.display.temperature, vibrance: p.display.vibrance, hue: p.display.hue };
+  const color: DisplayColor = preset?.color
+    ? { ...preset.color }
+    : { brightness: p.display.brightness, contrast: p.display.contrast, gamma: p.display.gamma, temperature: p.display.temperature, vibrance: p.display.vibrance, hue: p.display.hue };
   const colorOn = el('input', { type: 'checkbox', role: 'switch', class: 'switch', id: 'nvg-color-on', 'aria-label': `Use these colours while ${p.name} runs` });
-  colorOn.checked = p.display.enabled;
+  colorOn.checked = preset ? preset.color !== null : p.display.enabled;
   colorOn.disabled = !allow;
   const nvColor = sysSnap?.vibranceSupported ?? n.available;
   body.push(
@@ -2712,18 +2780,44 @@ async function openGameGraphics(p: GameProfile): Promise<void> {
     ),
   );
 
-  const dlg = $<HTMLDialogElement>('dialog');
+  const planSel = el('select', { id: 'nvg-plan', 'aria-label': 'Power plan while playing' });
+  for (const [val, label] of PLAN_OPTIONS) planSel.append(el('option', { value: val, text: label }));
+  planSel.value = plan;
+  planSel.disabled = !allow;
+  planSel.addEventListener('change', () => (plan = planSel.value as GameProfile['powerPlan']));
+  body.push(
+    el(
+      'div',
+      { class: 'nv-row cpu' },
+      el('div', { class: 'nv-label' }, el('strong', { text: 'Power plan while playing' }), el('span', { class: 'muted small', text: 'Switched when the game starts and put back when it closes.' })),
+      el('div', { class: 'nv-ctl' }, planSel),
+    ),
+  );
+  const ig = lib ? inGameSection(lib) : null;
+  if (ig) body.push(ig);
+
   dlg.classList.add('nv-dialog');
   const choice = await openDialog(
     `${p.name} — graphics`,
     body,
     [
       { label: 'Apply', kind: 'primary', value: 'apply', id: 'dialog-ok' },
+      { label: 'Share…', value: 'share', id: 'nvg-share' },
       { label: 'Restore defaults', value: 'reset', id: 'nvg-reset' },
       { label: 'Cancel', value: 'cancel' },
     ],
   );
   dlg.classList.remove('nv-dialog');
+  if (choice.startsWith('setup:') && lib) {
+    const id = choice.slice(6);
+    const s = id === 'recommended' ? lib.recommended : lib.setups.find((x) => x.id === id);
+    if (s) void openGameGraphics(p, s);
+    return;
+  }
+  if (choice === 'share') {
+    void shareGame(p);
+    return;
+  }
   if (choice !== 'apply' && choice !== 'reset') return;
   if (!allow) {
     toast('Turn on "Allow changes" on the System page first.', 'warning');
@@ -2738,21 +2832,129 @@ async function openGameGraphics(p: GameProfile): Promise<void> {
     if (cpu !== v.cpuPriority) req.cpu = cpu;
   }
   const display: GameProfile['display'] = choice === 'reset' ? { enabled: false, ...NEUTRAL_COLOR } : { enabled: colorOn.checked, ...color };
+  const powerPlan: GameProfile['powerPlan'] = choice === 'reset' ? 'unchanged' : plan;
   const colorKeys = ['enabled', 'brightness', 'contrast', 'gamma', 'temperature', 'vibrance', 'hue'] as const;
-  const colorChanged = colorKeys.some((k) => display[k] !== p.display[k]);
+  const colorChanged = colorKeys.some((k) => display[k] !== p.display[k]) || powerPlan !== p.powerPlan;
   const nvChanged = Object.keys(req.nvidia).length > 0 || 'cpu' in req;
   if (!nvChanged && !colorChanged) {
     toast('Nothing to change.', 'info', 2500);
     return;
   }
-  // Colour lives in the game profile (applied at launch, undone at exit); the rest goes to the driver.
+  // Colour and power plan live in the game profile (applied at launch, undone at exit); the rest goes to the driver.
   if (colorChanged) {
-    const g = await run(api.games.save({ ...p, display }));
+    const g = await run(api.games.save({ ...p, display, powerPlan }));
     if (!g) return;
     applyGames(g);
   }
   if (nvChanged && !(await run(api.graphics.applyGame(req)))) return;
   toast(`${p.name}: graphics settings ${choice === 'reset' ? 'restored' : 'saved'}${v.dryRun ? ' (test mode: simulated)' : ''}`, 'success');
+}
+
+/** Show a game's share code with a Copy button. */
+async function shareGame(p: GameProfile): Promise<void> {
+  const code = await run(api.games.share(p.id));
+  if (!code) return;
+  const box = el('textarea', { id: 'share-code', class: 'share-code', readonly: true, rows: 3, 'aria-label': 'Share code', spellcheck: 'false' });
+  box.value = code;
+  const choice = await openDialog(
+    `Share ${p.name} settings`,
+    [
+      el('p', { class: 'muted small', text: 'Send this code to a friend. In Deism Studio they press "Use a code…" on the Games page and get the same NVIDIA settings, colours, CPU priority and power plan for this game.' }),
+      box,
+      el('p', { class: 'muted small', text: 'The code holds only these game settings: no account, name or anything else about your PC.' }),
+    ],
+    [
+      { label: 'Copy code', kind: 'primary', value: 'copy', id: 'share-copy' },
+      { label: 'Close', value: 'cancel' },
+    ],
+    box,
+  );
+  if (choice === 'copy') await run(api.copy(code), 'Share code copied');
+}
+
+/** Describe what a shared setup sets, in plain words. */
+function describeShared(s: SharePreview['setup']): string[] {
+  const out: string[] = [];
+  for (const def of NV_SETTINGS) {
+    const val = s.nvidia[def.key];
+    if (val !== undefined && val !== null) out.push(`${def.label}: ${nvValueLabel(def.key, val)}`);
+  }
+  if (s.color) out.push(`Colour while playing${s.color.vibrance !== null ? `: digital vibrance ${s.color.vibrance}%` : ''}${s.color.hue !== null ? `, hue ${s.color.hue}°` : ''}`);
+  if (s.cpu) out.push(`CPU priority: ${s.cpu === 'high' ? 'High' : 'Above normal'}`);
+  if (s.powerPlan !== 'unchanged') out.push(`Power plan while playing: ${s.powerPlan === 'high' ? 'High performance' : 'Balanced'}`);
+  if (s.eqPresetId) out.push('An EQ preset');
+  if (!out.length) out.push('Everything back to the driver defaults');
+  return out;
+}
+
+async function useShareCode(): Promise<void> {
+  const box = el('textarea', { id: 'code-input', class: 'share-code', rows: 3, 'aria-label': 'Share code', placeholder: 'DSG1-…', spellcheck: 'false' });
+  const c1 = await openDialog(
+    'Use a code',
+    [el('p', { class: 'muted small', text: 'Paste a game settings code someone shared with you. You see what it changes before anything is applied.' }), box],
+    [
+      { label: 'Check code', kind: 'primary', value: 'check', id: 'code-check' },
+      { label: 'Cancel', value: 'cancel' },
+    ],
+    box,
+  );
+  if (c1 !== 'check') return;
+  const code = box.value.trim();
+  const pv = await run(api.games.codePreview(code));
+  if (!pv) return;
+  const allow = sysSnap?.allowChanges ?? snap?.settings.allowSystemChanges ?? false;
+  const c2 = await openDialog(
+    `Settings for ${pv.setup.name}`,
+    [
+      el('p', { class: 'muted small', text: pv.matchName ? `Updates your "${pv.matchName}" profile.` : `Creates a new game profile for ${pv.setup.exes.join(', ')}.` }),
+      el('ul', { class: 'setup-reasons', id: 'code-summary' }, ...describeShared(pv.setup).map((x) => el('li', { text: x }))),
+      el('p', { class: 'muted small', text: `Settings the code doesn't mention go back to the driver default for this game.${allow ? '' : ' Applying turns on "Allow changes to this PC".'}` }),
+    ],
+    [
+      { label: 'Apply', kind: 'primary', value: 'apply', id: 'code-apply' },
+      { label: 'Cancel', value: 'cancel' },
+    ],
+  );
+  if (c2 !== 'apply') return;
+  // Pressing Apply here is the explicit consent to change this PC.
+  if (!allow && !(await act(api.updateSettings({ allowSystemChanges: true })))) return;
+  const r = await run(api.games.codeApply(code));
+  if (!r) return;
+  const g = await run(api.games.state());
+  if (g) applyGames(g);
+  toast(`${r.profile.name}: shared settings ${r.created ? 'added' : 'applied'}${r.tune.dryRun ? ' (test mode: simulated)' : ''}`, 'success');
+}
+
+/** After adding a game: offer the recommended setup for this PC. */
+async function askRecommended(p: GameProfile): Promise<void> {
+  if (!p.exes.length) return;
+  const lib = await run(api.games.library(p.id));
+  if (!lib) return;
+  const rec = lib.recommended;
+  const allow = sysSnap?.allowChanges ?? snap?.settings.allowSystemChanges ?? false;
+  const pcBits = [lib.pc.gpuName, lib.pc.refreshHz ? `${Math.round(lib.pc.refreshHz)} Hz screen` : null].filter(Boolean).join(', ');
+  const choice = await openDialog(
+    `Use recommended settings for ${p.name}?`,
+    [
+      el('p', { class: 'muted small', text: `Worked out for this PC${pcBits ? ` (${pcBits})` : ''}. They apply only while ${p.name} runs and you can change or undo them any time under Graphics.` }),
+      el('ul', { class: 'setup-reasons', id: 'rec-reasons' }, ...rec.reasons.map((x) => el('li', { text: x }))),
+      lib.inGame && lib.inGame.items.some((i) => i.level !== 'ok')
+        ? el('p', { class: 'muted small', text: `There ${lib.inGame.items.filter((i) => i.level !== 'ok').length === 1 ? 'is also a suggestion' : 'are also suggestions'} for ${p.name}'s own settings under Graphics → Your in-game settings.` })
+        : null,
+      allow ? null : el('p', { class: 'muted small', text: 'Using them turns on "Allow changes to this PC".' }),
+    ].filter((x): x is HTMLParagraphElement | HTMLUListElement => x !== null),
+    [
+      { label: 'Use recommended', kind: 'primary', value: 'yes', id: 'rec-yes' },
+      { label: 'Not now', value: 'cancel', id: 'rec-no' },
+    ],
+  );
+  if (choice !== 'yes') return;
+  if (!allow && !(await act(api.updateSettings({ allowSystemChanges: true })))) return;
+  const r = await run(api.games.applySetup(p.id, 'recommended'));
+  if (!r) return;
+  const g = await run(api.games.state());
+  if (g) applyGames(g);
+  toast(`${p.name}: recommended settings applied${r.tune.dryRun ? ' (test mode: simulated)' : ''}`, 'success');
 }
 
 // ------------------------------------------------------- notifications ---
@@ -3822,13 +4024,19 @@ async function editProfile(existing: GameProfile | null, detectedGame?: Detected
     powerPlan: power.value,
     steamAppId: p.steamAppId,
   };
+  const before = new Set(gamesSnap?.profiles.map((x) => x.id) ?? []);
   const s = await run(api.games.save(out), 'Profile saved');
-  if (s) applyGames(s);
+  if (!s) return;
+  applyGames(s);
+  // A new game: ask whether to use the settings recommended for this PC.
+  const added = existing ? null : s.profiles.find((x) => !before.has(x.id));
+  if (added) await askRecommended(added);
 }
 
 function wireGames(): void {
   $('games-auto').addEventListener('change', (e) => void act(api.updateSettings({ autoProfiles: (e.target as HTMLInputElement).checked })).then(async () => applyGames(await run(api.games.state()))));
   $('games-new').addEventListener('click', () => void editProfile(null));
+  $('games-code').addEventListener('click', () => void useShareCode());
   $('games-detect').addEventListener('click', async () => {
     const b = $<HTMLButtonElement>('games-detect');
     b.disabled = true;
@@ -4163,11 +4371,38 @@ function wireAudio(): void {
 
 // --------------------------------------------------------- gaming boost ---
 
+let boostSt: BoostStatus | null = null;
+
+/** What Boost is doing right now, in plain words. */
+function boostLines(b: BoostStatus | null): { text: string; ok: boolean }[] {
+  if (!b?.on) return [];
+  const out: { text: string; ok: boolean }[] = [];
+  const nv: Record<BoostStatus['nvidia'], string> = {
+    off: '',
+    set: 'NVIDIA graphics card kept at full speed (Prefer maximum performance)',
+    'needs-admin': 'NVIDIA full speed needs administrator rights: set "Power management mode" under NVIDIA settings once',
+    unavailable: 'No NVIDIA driver, so the graphics card power setting is skipped',
+  };
+  if (b.nvidia !== 'off') out.push({ text: nv[b.nvidia], ok: b.nvidia === 'set' });
+  if (b.game) {
+    out.push({ text: `${b.game} is running${b.gamePriority ? ' with High CPU priority' : ''}`, ok: b.gamePriority });
+    out.push({ text: b.lowered.length ? `Slowed down while you play: ${b.lowered.join(', ')}` : 'No background apps to slow down', ok: true });
+  } else out.push({ text: 'Waiting for a game: it gets High CPU priority and background apps are slowed down while it runs', ok: true });
+  if (b.dryRun) out.push({ text: 'Test mode: process priorities are simulated', ok: true });
+  return out;
+}
+
 function renderBoost(): void {
   const on = snap?.settings.gamingBoost === true;
   for (const id of ['boost-toggle', 'dash-boost']) $<HTMLInputElement>(id).checked = on;
   document.querySelectorAll('.boost-card').forEach((c) => c.classList.toggle('on', on));
-  $('dash-boost-text').textContent = on ? 'On: every recommended gaming setting is applied and kept on.' : 'Every recommended gaming setting, one switch.';
+  const b = on ? boostSt : null;
+  $('dash-boost-text').textContent = !on
+    ? 'Windows gaming settings, full GPU speed and game priority, one switch.'
+    : b?.game
+      ? `On: ${b.game} has priority${b.lowered.length ? `, ${b.lowered.length} background app${b.lowered.length === 1 ? '' : 's'} slowed` : ''}.`
+      : 'On: waiting for a game to start.';
+  $('boost-live').replaceChildren(...boostLines(b).map((l) => el('li', { class: l.ok ? 'ok' : 'warn' }, el('span', { class: 'dot', 'aria-hidden': 'true' }), l.text)));
   const tw = sysSnap?.tweaks ?? [];
   $('boost-list').replaceChildren(
     ...tw.map((t) => {
@@ -4187,6 +4422,8 @@ async function setBoost(on: boolean): Promise<void> {
     applySnapshot(r.state);
     renderSystem();
   }
+  const st = await api.boost.status();
+  if (st.ok) boostSt = st.data;
   renderBoost();
 }
 
@@ -4194,6 +4431,16 @@ function wireBoost(): void {
   for (const id of ['boost-toggle', 'dash-boost']) {
     $(id).addEventListener('change', (e) => void setBoost((e.target as HTMLInputElement).checked));
   }
+  api.boost.onChanged((s) => {
+    boostSt = s;
+    renderBoost();
+  });
+  void api.boost.status().then((r) => {
+    if (r.ok) {
+      boostSt = r.data;
+      renderBoost();
+    }
+  });
 }
 
 // --------------------------------------------------------------- helpers ---

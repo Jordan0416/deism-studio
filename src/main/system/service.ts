@@ -165,6 +165,7 @@ export const TWEAKS: readonly TweakDef[] = [
     applies: 'now',
     recommended: null,
     recommendNote: 'Optional. Off frees a little memory and CPU.',
+    boost: false,
   },
   {
     id: 'transparency',

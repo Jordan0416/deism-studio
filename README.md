@@ -149,7 +149,60 @@ Each profile has:
 - the NVIDIA profile in use: NVIDIA's own one when the driver knows the game (for example "Counter-strike 2"), otherwise one named "Deism Studio - <game>" is created on Apply with the profile's programs.
 - **CPU priority** (Normal, Above normal, High): written as Windows' per-program `PerfOptions\CpuPriorityClass` (Image File Execution Options), so Windows applies it each time the game starts. It's under HKLM, so it asks for administrator permission.
 - **Colour**, like the NVIDIA Control Panel's "Adjust desktop color settings": brightness, contrast, gamma, warm/cool, and on NVIDIA GPUs digital vibrance and hue. It's stored in the game profile and applied to every screen when the game starts; when the game closes, the colour from the System page (or Windows' normal colour) and the original vibrance and hue are put back. Moving a slider turns it on. Needs "Allow changes", like the other screen-colour settings.
-- **Restore defaults** removes every value set for the game, the CPU priority and the game's colour.
+- **Power plan while playing** (the same setting as in Edit…).
+- **Restore defaults** removes every value set for the game, the CPU priority, the game's colour and its power plan.
+- **Share…** shows a share code for the game (see below).
+
+### Setups and recommended settings
+
+The Graphics panel starts with **Setups**: ready-made settings for the game. Picking one fills in the whole panel; nothing changes until you press Apply.
+- **Recommended for your PC**: worked out from the graphics card (rough class from its name), the screen's refresh rate and the game, with the reasons listed. For example, a fast card in a competitive game gets no frame cap; a mid-range card on a 144 Hz+ screen gets a cap a few fps under the refresh rate. Games with NVIDIA Reflex leave the driver's low latency mode alone (Reflex replaces it), and the reasons say to turn Reflex on in the game.
+- **Competitive**: no V-Sync, graphics card at full speed, faster texture filtering, High CPU priority, High performance plan, and the digital vibrance common in that game (for example 80% in CS2, 70% in VALORANT and Rainbow Six Siege). The colour only applies while the game runs.
+- **Smooth**: frames capped just under the refresh rate (keeps G-SYNC/FreeSync working), Above normal CPU priority.
+- **Best looks**: sharpest textures, the game decides V-Sync, no CPU priority change.
+
+Known games: Counter-Strike 2, VALORANT, Rainbow Six Siege, Fortnite, Apex Legends, Overwatch 2, Marvel Rivals, PUBG, Call of Duty, Rocket League, League of Legends and Dota 2. Other games get the same setups without game-specific values. The setups describe common practice for each game, not statistics of what players use.
+
+When you add a new game profile, the app asks **"Use recommended settings for <game>?"** with the reasons. **Use recommended** applies them (and turns on "Allow changes" if it was off, since that answer is the consent); **Not now** leaves the profile as typed.
+
+### Your in-game settings
+
+For Rainbow Six Siege, Fortnite, VALORANT and Counter-Strike 2, the Graphics panel reads the game's own settings file and compares it with this PC:
+- display mode
+- resolution against the screen's
+- refresh rate against the screen's maximum
+- frame rate limit against the refresh rate
+- V-Sync
+- NVIDIA Reflex
+- motion blur and dynamic resolution (Unreal games)
+
+Each item is marked fine, a tip, or a warning with advice. The files are only read, never written; you change these in the game. Files read:
+- Rainbow Six Siege: `Documents\My Games\Rainbow Six - Siege\<account>\GameSettings.ini`
+- Fortnite: `%LOCALAPPDATA%\FortniteGame\Saved\Config\WindowsClient\GameUserSettings.ini`
+- VALORANT: `%LOCALAPPDATA%\VALORANT\Saved\Config\<account>\Windows\GameUserSettings.ini`
+- Counter-Strike 2: `<Steam>\userdata\<account>\730\local\cfg\cs2_video.txt` (Steam's folder from the registry)
+
+### Share codes
+
+**Share…** in the Graphics panel makes a code like `DSG1-…-1a2b3c` from the game's settings:
+- the NVIDIA values set for the game (not NVIDIA's own defaults)
+- colour while playing
+- CPU priority
+- power plan
+- a built-in EQ preset, if the profile uses one
+
+It holds nothing else: no account, name or PC details.
+
+There's no server: the code *is* the data, compressed, with a checksum so a mistyped or cut-off code is caught.
+
+**Use a code…** on the Games page takes a pasted code and shows what it will change before anything happens. Apply updates the matching profile (same program, otherwise same name) or creates one. Settings the code doesn't mention go back to the driver default for that game, so the result matches the sender's.
+
+Codes come from other people, so every field is checked:
+- size limits, before and after decompression
+- program names must be plain `.exe` names
+- NVIDIA values must be from the allowed list
+- colour within range
+- CPU priority Normal, Above normal or High only
 
 NVIDIA changes are made in the app's own process. If the driver answers "needs administrator rights", or for CPU priority, the app starts a second copy of itself through the Windows permission prompt (`--nvidia-apply <job.json>`). That copy accepts only a validated job file from a `deism-nv-*` temp folder, makes the changes, and exits.
 
@@ -294,13 +347,33 @@ It checks 30 seconds after unlock and then every 30 minutes, or on **Check now**
 
 ## Gaming Boost
 
-One switch (Dashboard and System page) that turns on every recommended gaming switch:
+One switch (Dashboard and System page).
+
+Windows settings:
 - Game Mode on
 - background recording off
 - mouse acceleration off
+- Sticky Keys and Filter Keys shortcuts off
+- Store apps not running in the background
 - High performance power plan
 
-Turning it on also turns on "Allow changes". The original values are saved first, and switching Boost off puts each one back. Boost is re-checked on every start, so if a Windows update resets something it's re-applied.
+NVIDIA: the global **Power management mode** is set to Prefer maximum performance, so the card doesn't clock down between frames. The previous value is remembered (`boost-state.json`) and put back when Boost turns off. This is done without a permission prompt. If the driver needs administrator rights for it, the Boost card says so, and you can set it once under NVIDIA settings.
+
+While a game runs (any enabled game profile or known game):
+- **The game gets High CPU priority.**
+- **Background apps drop to Below normal:**
+  - browsers: Chrome, Edge, Firefox, Brave, Opera
+  - sync clients: OneDrive, Dropbox, Google Drive, Creative Cloud
+  - launcher web helpers: Steam, Epic, EA, Battle.net, GOG
+  - updaters, Teams, Slack, Windows Search and Phone Link
+- Discord, Spotify and audio apps are left alone, so voice and music don't stutter.
+- Only processes at Normal are lowered. Never realtime, never other users' or protected processes.
+- When the game closes, or Boost turns off or the app quits, each process gets its old priority back, unless something else changed it meanwhile.
+- The Boost card shows live what it is doing: the game, which apps were slowed, and the NVIDIA state.
+
+Turning Boost on also turns on "Allow changes". The original values are saved first, and switching Boost off puts each one back. Boost is re-checked on every start, so if a Windows update resets something it's re-applied.
+
+These priority changes are for the running processes only. They are separate from the per-game **CPU priority** in the Graphics panel, which Windows applies itself each time the game starts.
 
 ## Settings that stay
 
@@ -515,6 +588,8 @@ If nothing changes audibly while the badge says *Connected*:
 | `DEISM_STUDIO_LHM_PORT` | Test mode only: reads and writes fans through a fake LibreHardwareMonitor server on this port. In test mode without this variable, fan speed changes are never sent. |
 | `DEISM_STUDIO_HUNT_ROOT` | Test mode only: the threat hunt searches this fixture folder (sub-folders `Temp`, `Roaming`, `Local`, `ProgramData`, `Public`, `Downloads`, `Startup`) and skips scheduled tasks. In test mode without it, the hunt searches nothing. |
 | `DEISM_STUDIO_FILES_ROOT` | Test mode only: Big files looks only in this folder, and Remove deletes the fixture file instead of using the real Recycle Bin. App updates are always simulated in test mode (winget is never run). |
+| `DEISM_STUDIO_GAMECFG_ROOT` | Test mode only: game settings files are read from this folder (sub-folders `Documents`, `LocalAppData`, `Steam`). In test mode without it, none are read. |
+| `DEISM_STUDIO_FAKE_GAME` | Test mode only: a program name (for example `RainbowSix.exe`) added to Gaming Boost's made-up process list. In test mode, Boost never reads or changes real process priorities. |
 
 Automated tests always set both, so they never touch the real Equalizer APO config or your real profile.
 
@@ -525,7 +600,11 @@ What was run on the development PC (Windows 10 Pro 19045, Node 24.15, Electron 4
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | passes |
-| `npm test`: 311 Vitest tests in 22 files | all pass |
+| `npm test`: 341 Vitest tests in 23 files | all pass |
+| Game settings files, read-only on the development PC | Rainbow Six Siege: 1920×1080, 165 Hz, borderless (tip), unlimited fps, V-Sync off, Reflex On + Boost. Fortnite: borderless (tip), 120 fps cap below the 165 Hz screen (warning), Reflex On (tip), dynamic resolution on (tip). VALORANT and CS2 files aren't on this PC (CS2 checked against a fixture in Valve's format). Nothing was written |
+| Process priority, read-only on the development PC | 293 processes listed; this process and Explorer read as Normal through `GetPriorityClass`. Nothing was set |
+| Setups / share codes / Boost (unit) | recommendations for an RTX 4080 and RTX 3060 at 165 Hz; codes round-trip and survive chat line breaks; tampered, foreign, oversized, newer-version, bad-program, bad-value and compression-bomb codes refused; Boost raised the game, lowered only Normal background apps (not Discord, not itself), restored them on exit, left alone a process the user changed, and set and put back the NVIDIA power mode across a restart |
+| Setups e2e (test mode) | adding a game asked about recommended settings and applied them; the Graphics panel listed 4 setups and the fixture R6 file (Reflex off flagged); picking Best looks filled the panel and applied only on Apply; a share code made from one profile recreated it after deleting it; a mistyped code was refused; Boost showed the fake game at High priority with OneDrive and Chrome slowed and Discord untouched, and turning it off put the NVIDIA power mode back |
 | NVIDIA hue, read-only on the development PC | `NvAPI_GetHUEInfo` answered for both displays (hue 0°, default 0°); `NvAPI_SetHUEAngle` is present. Nothing was set |
 | Per-game colour (unit, dry-run backend) | vibrance and hue applied when the game started and the originals put back when it closed; profiles saved before hue existed leave the hue unchanged |
 | Crash analyzer, read-only on the development PC | 1.1 s: 19 sudden restarts and 0 blue screens in 90 days against 41 normal shutdowns. Ranked causes: CPU instability (Intel 13th/14th Gen), then the power supply |
@@ -554,7 +633,7 @@ What was run on the development PC (Windows 10 Pro 19045, Node 24.15, Electron 4
 | Home / Optimize / Security e2e (test mode) | name shown in the welcome; widgets hidden and added; cleanup deleted the fixture junk while keeping a fresh temp file and the browser's Login Data; firewall switch and its Fix were simulated, and the real firewall state was identical before and after |
 | Fans against a fake LibreHardwareMonitor server (unit + e2e) | readings parsed (comma and dot locales, older trees without `Type`), fans paired with their controls, slider/preset/Auto sent the right requests, non-control IDs refused without a request |
 | Audio page e2e (test mode: real device list, simulated changes) | mute flips on screen within 250 ms of the click; mic filter; a turned-off device can be turned on (simulated) |
-| `npm run test:e2e`: 18 Playwright tests (including the layout audit) driving the real Electron app against a temp fixture and a local HTTP test server (no internet) | all pass (dev build) |
+| `npm run test:e2e`: 22 Playwright tests (including the layout audit) driving the real Electron app against a temp fixture and a local HTTP test server (no internet) | all pass (dev build) |
 | Game auto-switch e2e: a renamed copy of `node.exe` started as `DeismFakeGame.exe` | profile applied (EQ → Voice) within seconds; restored to Flat after the process exited |
 | System page in test mode | real read-only scan; toggling a switch was simulated and the real registry value was unchanged |
 | Native bindings, read-only | displays and max refresh, gamma ramp, mouse setting and NVIDIA vibrance all read correctly |
@@ -637,6 +716,9 @@ The main e2e tests cover:
 - **OpenRGB** is verified against a fake SDK server built from the protocol (version 0), not a real OpenRGB install. Effects other than a static colour aren't supported.
 - **Gamma ramps:** Windows rejects extreme ramps (the app reports which monitor refused), and some games in exclusive fullscreen reset them.
 - **Hue** was never set on the real screens during development (only read); setting it was tested with the dry-run backend.
+- **Gaming Boost not run live:** process priorities and the NVIDIA power setting were only changed in memory (unit tests and test mode). Reading priorities was verified on the real PC. Windows lets a normal user lower their own processes and raise them to High, but some games' anti-cheat (for example Vanguard or BattlEye) can refuse the priority change. Boost then just leaves that game alone.
+- **Game setups are common practice, not statistics:** the app has no server and doesn't collect what players use. Graphics card tiers are worked out from the card's name, so new or unusual names count as "unknown" and get the general advice.
+- **In-game settings:** the setting names and value meanings come from how players document each game's files. Rainbow Six Siege and Fortnite were checked against real files on the development PC. VALORANT and CS2 were checked only against fixtures written in their formats. A game update can rename settings, and those settings then just don't show.
 - **Vibrance and hue:** use NVAPI functions that NVIDIA doesn't document publicly (the same ones community tools use). A future driver could change them.
 - **Auto-update** checks the GitHub releases of `Jordan0416/deism-studio` (set in `electron-builder.yml`). v0.1.0 is published by the release workflow; the update download and install from one release to the next hasn't been watched end to end yet.
 - **Browser limits:** it is a lightweight Chromium shell, not a full browser. There are no extensions, password manager, bookmarks sync or download manager (downloads use Windows' save dialog), and no favicons, because the app's own CSP blocks remote images. Some sites may still detect a non-standard browser.

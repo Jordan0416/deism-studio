@@ -1505,3 +1505,26 @@ dialog.nv-dialog { width: min(760px, 94vw); }
 .nv-color-head { display: flex; align-items: center; gap: 18px; }
 .nv-color-head .nv-label { flex: 1; }
 .nv-color .color-controls { padding-left: 2px; }
+/* Game setups, in-game settings, share codes */
+.setups { display: flex; flex-direction: column; gap: 10px; }
+.setup-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.setup-chip { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.03); color: var(--text); font: 500 13px var(--sans, inherit); padding: 7px 14px; border-radius: 999px; cursor: pointer; }
+.setup-chip:hover { border-color: rgb(var(--accent-rgb) / .5); }
+.setup-chip.rec { border-color: rgb(var(--accent-rgb) / .45); }
+.setup-chip.on { background: var(--accent); border-color: var(--accent); color: #0b0d12; }
+.setup-note { padding: 10px 14px; border-radius: 14px; border: 1px solid rgb(var(--accent-rgb) / .35); background: rgb(var(--accent-rgb) / .06); display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.setup-reasons { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--text); }
+.ingame { display: flex; flex-direction: column; gap: 10px; padding-top: 12px; border-top: 1px solid var(--line); }
+.ingame-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.ingame-item { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(100px, auto); gap: 2px 12px; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--line); font-size: 13px; }
+.ingame-item .ingame-value { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+.ingame-item .ingame-advice { grid-column: 1 / -1; color: var(--muted); }
+.ingame-item.tip { border-color: rgb(var(--accent-rgb) / .35); }
+.ingame-item.warn { border-color: color-mix(in srgb, var(--warn) 55%, transparent); }
+.ingame-item.warn .ingame-advice { color: var(--warn); }
+.share-code { width: 100%; box-sizing: border-box; resize: none; font: 500 13px ui-monospace, Consolas, monospace; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: rgba(0, 0, 0, .25); color: var(--text); word-break: break-all; }
+.boost-live { list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.boost-live:empty { display: none; }
+.boost-live li { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.boost-live li .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none; }
+.boost-live li.warn .dot { background: var(--warn); }

@@ -39,6 +39,7 @@ import {
   vAlertIds,
   vAlertReport,
   vGameTuneApply,
+  vApplySetup,
   type SECURITY_PAGES,
   vEndpoint,
   vHexColor,
@@ -78,6 +79,8 @@ import type { SecurityView } from '../shared/types';
 import type { CrashService } from './system/crashes';
 import type { GraphicsService } from './system/nvidia';
 import type { AlertCenter } from './alerts';
+import type { GameLibrary } from './games/library';
+import type { BoostService } from './system/boost';
 import { vCpuPriority, vNvChange } from '../shared/nvidia';
 
 // An update found at launch can show (and be skipped) before the access key is entered.
@@ -130,6 +133,8 @@ export interface IpcHooks {
   crashes: CrashService;
   graphics: GraphicsService;
   alerts: AlertCenter;
+  library: GameLibrary;
+  boost: BoostService;
 }
 
 export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | null, rendererUrlPrefix: string, hooks: IpcHooks): void {
@@ -207,8 +212,10 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
       // Turning Boost on is the explicit consent to change Windows settings.
       await ctrl.updateSettings({ allowSystemChanges: true, gamingBoost: true });
       await sys.setBoost(true);
+      await hooks.boost.enable();
     } else {
       await ctrl.updateSettings({ gamingBoost: false });
+      await hooks.boost.disable();
       if (ctrl.settings.allowSystemChanges) await sys.setBoost(false);
     }
     return { system: await sys.snapshot(), state: await ctrl.getState() };
@@ -303,6 +310,21 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
     requireAllow('change graphics settings');
     return hooks.graphics.applyGame(profileById(r.id), change, cpu);
   });
+  // ----- game setups and share codes --------------------------------------------------------
+  handle(IPC.gameLibrary, (a) => hooks.library.view(vProfileId(a)), true);
+  handle(IPC.gameApplySetup, async (a) => {
+    const r = vApplySetup(a);
+    requireAllow('apply game settings');
+    return hooks.library.applySetup(r.id, r.setup);
+  });
+  handle(IPC.gameShare, (a) => hooks.library.share(vProfileId(a)), true);
+  // The code is the only thing sent; it is decoded and validated in the main process.
+  handle(IPC.gameCodePreview, (a) => hooks.library.preview(a), true);
+  handle(IPC.gameCodeApply, async (a) => {
+    requireAllow('apply shared settings');
+    return hooks.library.applyCode(a);
+  });
+  handle(IPC.boostStatus, (a) => (vNone(a), hooks.boost.status()), true);
   // ----- notification center ----------------------------------------------------------------
   handle(IPC.alertsState, (a) => (vNone(a), hooks.alerts.state()), true);
   handle(IPC.alertsRefresh, (a) => (vNone(a), hooks.alerts.refresh()), true);

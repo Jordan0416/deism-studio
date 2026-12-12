@@ -220,7 +220,7 @@
 
             <article class="card boost-card mini widget" data-widget="boost">
               <div class="boost-main">
-                <div><h2 class="boost-title">Gaming Boost</h2><p class="muted small" id="dash-boost-text">Every recommended gaming setting, one switch.</p></div>
+                <div><h2 class="boost-title">Gaming Boost</h2><p class="muted small" id="dash-boost-text">Windows gaming settings, full GPU speed and game priority, one switch.</p></div>
                 <label class="big-switch"><input type="checkbox" role="switch" id="dash-boost" aria-label="Gaming Boost" /><span class="track"><span class="knob"></span></span></label>
               </div>
             </article>
@@ -585,6 +585,7 @@
             <div class="toolbar">
               <label class="switch-row boxed"><span>Auto-switch</span><input type="checkbox" role="switch" class="switch" id="games-auto" /></label>
               <button type="button" class="btn" id="games-detect">Find my games</button>
+              <button type="button" class="btn" id="games-code">Use a code…</button>
               <button type="button" class="btn primary" id="games-new">New profile</button>
             </div>
           </header>
@@ -613,10 +614,11 @@
               <div>
                 <p class="eyebrow">One switch</p>
                 <h2 id="sys-boost" class="boost-title">Gaming Boost</h2>
-                <p class="muted">Turns on every recommended Windows gaming setting at once, keeps them on every time Deism Studio starts, and turns them back exactly how they were when you switch it off.</p>
+                <p class="muted">Turns on the recommended Windows gaming settings and sets your NVIDIA card to full speed. While a game runs it gets High CPU priority and background apps (browsers, sync and launcher helpers) are slowed down. Everything goes back exactly how it was when you switch it off.</p>
               </div>
               <label class="big-switch"><input type="checkbox" role="switch" id="boost-toggle" aria-label="Gaming Boost" /><span class="track"><span class="knob"></span></span></label>
             </div>
+            <ul class="boost-live" id="boost-live" aria-live="polite"></ul>
             <ul class="boost-list" id="boost-list"></ul>
           </article>          <article class="card allow-card">
             <label class="setting big">
