@@ -307,7 +307,7 @@ $files = @(foreach ($e in @($in.files)) {
   $sig = ''; $signer = ''
   if ($e.s -or $h -or $s) {
     $g = Get-AuthenticodeSignature -LiteralPath $e.p
-    $sig = [string]$g.Status
+    $sig = if ($g) { [string]$g.Status } else { 'UnknownError' }
     if ($g.SignerCertificate) { $signer = $g.SignerCertificate.GetNameInfo('SimpleName', $false) }
   }
   [ordered]@{ p = [string]$e.p; hidden = $h; system = $s; sig = $sig; signer = [string]$signer }
@@ -319,13 +319,24 @@ if ($in.tasks) {
     $exists = [bool](Test-Path -LiteralPath $exe)
     $sig = ''; $signer = ''
     if ($exists -and $exe -match '\\(AppData|Temp|ProgramData|Users\\Public)\\') {
-      $g = Get-AuthenticodeSignature -LiteralPath $exe; $sig = [string]$g.Status
+      $g = Get-AuthenticodeSignature -LiteralPath $exe; $sig = if ($g) { [string]$g.Status } else { 'UnknownError' }
       if ($g.SignerCertificate) { $signer = $g.SignerCertificate.GetNameInfo('SimpleName', $false) }
     }
     [ordered]@{ name = [string]$t.TaskName; folder = [string]$t.TaskPath; exe = $exe; args = [string]$a.Arguments; sig = $sig; signer = [string]$signer; exists = $exists } } } })
 }
 'DSJSON ' + ([ordered]@{ files = $files; tasks = $tasks } | ConvertTo-Json -Depth 4 -Compress)
 `;
+
+/**
+ * Environment for powershell.exe (Windows PowerShell 5.1) without an inherited
+ * PSModulePath: PowerShell 7 shells set it to their own modules, and 5.1 then
+ * fails to load cmdlets such as Get-AuthenticodeSignature and Get-WinEvent.
+ */
+export function windowsPowerShellEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (k.toLowerCase() === 'psmodulepath') delete env[k];
+  return env;
+}
 
 const arr = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : v == null ? [] : [v as T]);
 
@@ -337,7 +348,7 @@ export const powershellInspector: Inspector = async (files, tasks) => {
   try {
     await fs.writeFile(listFile, JSON.stringify({ files, tasks }), 'utf8');
     const out = await new Promise<string>((resolve, reject) => {
-      execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', INSPECT_SCRIPT(listFile)], { windowsHide: true, timeout: 300_000, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8' }, (err, stdout) => {
+      execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', INSPECT_SCRIPT(listFile)], { windowsHide: true, timeout: 300_000, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8', env: windowsPowerShellEnv() }, (err, stdout) => {
         const line = String(stdout ?? '').split(/\r?\n/).find((l) => l.startsWith('DSJSON '));
         if (line) resolve(line.slice(7));
         else reject(err ?? new Error('Windows did not return file information'));

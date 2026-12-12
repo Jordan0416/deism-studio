@@ -4,6 +4,7 @@
  * the real event log.
  */
 import { execFile } from 'node:child_process';
+import { windowsPowerShellEnv } from '../security/hunt';
 import { type CrashContext, type CrashReport, type RawCrashData, type RawCrashEvent, analyzeCrashes } from '../../shared/crash';
 
 /** Fixed, read-only script: event log queries and two registry reads. */
@@ -51,7 +52,7 @@ export function readCrashData(): Promise<RawCrashData> {
     execFile(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', CRASH_SCRIPT],
-      { windowsHide: true, timeout: 90_000, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' },
+      { windowsHide: true, timeout: 90_000, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8', env: windowsPowerShellEnv() },
       (err, stdout) => {
         const line = String(stdout ?? '').split(/\r?\n/).find((l) => l.startsWith('DSJSON '));
         if (!line) return reject(err ?? new Error('Windows did not return its crash records'));
