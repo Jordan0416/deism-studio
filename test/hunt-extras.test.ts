@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { AppUpdates, DryRunUpdater, findBigFiles, parseWingetUpgrade } from '../src/main/optimize/extras';
-import { HuntService, type Inspector, type RawTask, candidateFor, defaultHuntRoots, nameTricks, powershellInspector, scoreFile, scoreTask } from '../src/main/security/hunt';
+import { HuntService, type Inspector, type RawTask, candidateFor, cleanHost, deismOwnItems, deismTrust, defaultHuntRoots, nameTricks, powershellInspector, scoreAccess, scoreFile, scoreIfeo, scoreRun, scoreTask } from '../src/main/security/hunt';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'deism-hx-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -189,4 +189,101 @@ describe('big files', () => {
     expect(r.files[0]).toMatchObject({ folder: 'Test', sizeBytes: 9000 });
     expect(r.files[0]!.id).toMatch(/^[0-9a-f]{16}$/);
   });
+});
+
+describe('startup entries, image hijacks and sign-in screen tools', () => {
+  const run = (cmd: string, exe: string, sig = 'NotSigned', key = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run') => ({ key, name: 'Updater', cmd, exe, sig, signer: '', exists: true });
+  it('scores registry startup entries', () => {
+    expect(scoreRun(run('powershell.exe -w hidden -enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoA', 'powershell.exe'))).toMatchObject({ kind: 'startup', severity: 'high' });
+    expect(scoreRun(run('C:\\Users\\x\\AppData\\Local\\Temp\\a.exe', 'C:\\Users\\x\\AppData\\Local\\Temp\\a.exe'))!.severity).toBe('medium');
+    expect(scoreRun(run('C:\\Users\\x\\AppData\\Roaming\\upd.exe', 'C:\\Users\\x\\AppData\\Roaming\\upd.exe'))!.reasons[0]).toMatch(/directly inside AppData/);
+    expect(scoreRun(run('"C:\\Users\\x\\AppData\\Local\\Tool\\tool.exe" --min', 'C:\\Users\\x\\AppData\\Local\\Tool\\tool.exe'))!.severity).toBe('low');
+    expect(scoreRun(run('wscript.exe "C:\\x\\a.vbs"', 'wscript.exe'))!.reasons).toContain('Runs a script every time you sign in');
+    // Signed apps, and programs in Program Files, are normal.
+    expect(scoreRun(run('C:\\Users\\x\\AppData\\Local\\Discord\\Update.exe', 'C:\\Users\\x\\AppData\\Local\\Discord\\Update.exe', 'Valid'))).toBeNull();
+    expect(scoreRun(run('"C:\\Program Files\\Steam\\steam.exe" -silent', 'C:\\Program Files\\Steam\\steam.exe'))).toBeNull();
+    expect(scoreRun(run('x', 'C:\\x.exe', 'NotSigned', 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'))).toBeNull();
+  });
+  it('flags image hijacks, worst for the sign-in screen tools', () => {
+    expect(scoreIfeo({ image: 'sethc.exe', debugger: 'C:\\Windows\\System32\\cmd.exe' })).toMatchObject({ kind: 'hijack', severity: 'high' });
+    expect(scoreIfeo({ image: 'MsMpEng.exe', debugger: 'C:\\x\\stop.exe' })).toMatchObject({ severity: 'medium' });
+    expect(scoreIfeo({ image: 'notepad.exe', debugger: 'cmd.exe /c evil' })!.severity).toBe('high');
+    expect(scoreIfeo({ image: 'taskmgr.exe', debugger: '"C:\\Tools\\procexp64.exe"' })).toBeNull();
+    expect(scoreIfeo({ image: 'x.exe', debugger: '"C:\\VS\\vsjitdebugger.exe"' })).toBeNull();
+  });
+  it('accessibility tools must be signed by Microsoft', () => {
+    expect(scoreAccess({ name: 'sethc.exe', path: 'C:\\Windows\\System32\\sethc.exe', sig: 'Valid', signer: 'Microsoft Windows' })).toBeNull();
+    expect(scoreAccess({ name: 'sethc.exe', path: 'C:\\Windows\\System32\\sethc.exe', sig: 'NotSigned', signer: '' })).toMatchObject({ severity: 'high' });
+    expect(scoreAccess({ name: 'utilman.exe', path: 'C:\\Windows\\System32\\utilman.exe', sig: 'Valid', signer: 'Evil Ltd' })!.reasons[0]).toMatch(/signed by Evil Ltd, not by Microsoft/);
+    expect(scoreAccess({ name: 'osk.exe', path: 'C:\\Windows\\System32\\osk.exe', sig: 'UnknownError', signer: '' })).toBeNull();
+  });
+  it('keeps only the host a file was downloaded from', () => {
+    expect(cleanHost('cdn.discordapp.com')).toBe('cdn.discordapp.com');
+    expect(cleanHost('https://x.com/a?token=1')).toBeNull();
+    expect(cleanHost('localhost')).toBeNull();
+    expect(cleanHost(5)).toBeNull();
+  });
+});
+
+describe('Deism Studio shows up as safe', () => {
+  const own = { appExe: 'C:\\Users\\x\\AppData\\Local\\Programs\\deism-studio\\Deism Studio.exe', helperDir: 'C:\\Program Files\\Deism Studio Fan Helper', helperTask: 'Deism Studio - LibreHardwareMonitor', presentMon: 'C:\\Users\\x\\AppData\\Roaming\\Deism Studio\\tools\\PresentMon-2.6.1-x64.exe' };
+  const trust = deismTrust(own);
+  const task = (args: string) => scoreTask({ name: own.helperTask, folder: '\\', exe: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', args, sig: '', signer: '', exists: true });
+  it('recognises the fan helper task only when its script is in the admin-only folder', () => {
+    const real = task('-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\\Program Files\\Deism Studio Fan Helper\\launch.ps1"');
+    expect(real).not.toBeNull(); // the plain hunt would report it...
+    expect(trust(real!)).toMatch(/fan helper/); // ...but it is recognised
+    const fake = task('-ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\\Users\\x\\AppData\\Roaming\\launch.ps1"');
+    expect(trust(fake!)).toBeNull();
+    const lookalike = task('-WindowStyle Hidden -File "C:\\Program Files\\Deism Studio Fan Helper Evil\\launch.ps1"');
+    expect(trust(lookalike!)).toBeNull();
+  });
+  it('recognises the app, its uninstaller and PresentMon, nothing else in their folders', () => {
+    const file = (p: string, signature: 'valid' | 'unsigned' = 'unsigned') => ({ id: 'x', kind: 'file' as const, name: path.win32.basename(p), path: p, where: '', severity: 'medium' as const, reasons: [], signature, signer: null, sizeBytes: 1, modified: null, command: null });
+    expect(trust(file(own.appExe))).toMatch(/the app you're running/);
+    expect(trust(file('C:\\Users\\x\\AppData\\Local\\Programs\\deism-studio\\Uninstall Deism Studio.exe'))).toMatch(/uninstaller/);
+    expect(trust(file('C:\\Users\\x\\AppData\\Local\\Programs\\deism-studio\\dropper.exe'))).toBeNull();
+    expect(trust(file(own.presentMon, 'valid'))).toMatch(/PresentMon/);
+    expect(trust(file(own.presentMon, 'unsigned'))).toBeNull(); // a swapped file isn't trusted
+  });
+  it('lists the parts that are installed', async () => {
+    const helper = path.join(dir, 'helper');
+    put(path.join('helper', 'LibreHardwareMonitor.exe'));
+    const items = await deismOwnItems({ ...own, appExe: process.execPath, helperDir: helper, presentMon: path.join(dir, 'missing.exe') });
+    expect(items.map((i) => i.name)).toEqual(['Deism Studio', 'LibreHardwareMonitor (fan helper)']);
+    expect(items[0]!.why).toMatch(/unknown publisher/);
+  });
+  it('the service moves trusted findings to the safe list and counts what it covered', async () => {
+    const root = path.join(dir, 'svc2');
+    const appExe = put(path.join('svc2', 'Roaming', 'deism.exe'));
+    put(path.join('svc2', 'Roaming', 'other.exe'));
+    const inspector: Inspector = async (list, system) => ({
+      files: list.map(({ p }) => ({ p, hidden: false, system: false, sig: 'NotSigned', signer: '', from: 'example.com' })),
+      tasks: [],
+      run: system ? [{ key: 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', name: 'Deism', cmd: `"${appExe}"`, exe: appExe, sig: 'NotSigned', signer: '', exists: true }] : [],
+      ifeo: system ? [{ image: 'utilman.exe', debugger: 'cmd.exe' }] : [],
+      access: system ? [{ name: 'sethc.exe', path: 'C:\\Windows\\System32\\sethc.exe', sig: 'Valid', signer: 'Microsoft Windows' }] : [],
+    });
+    const parts = { appExe, helperDir: path.join(dir, 'nohelper'), helperTask: 'x', presentMon: null };
+    const svc = new HuntService({ roots: defaultHuntRoots({}, root), inspector, tasks: true, quarantineDir: path.join(dir, 'q2'), dryRun: true, skip: [], trust: deismTrust(parts), own: () => deismOwnItems(parts) });
+    const s = await svc.start();
+    expect(s.findings.map((f) => f.name).sort()).toEqual(['other.exe', 'utilman.exe']);
+    expect(s.findings.find((f) => f.name === 'other.exe')!.source).toBe('example.com');
+    expect(s.trusted.map((t) => t.why)).toEqual(['Deism Studio, the app you\'re running.', 'Deism Studio starting with Windows.']);
+    expect(s.areas.map((a) => a.label)).toEqual(['Files looked at', 'Programs inspected', 'Scheduled tasks', 'Startup entries', 'Image hijacks', 'Sign-in screen tools']);
+    expect(s.areas.find((a) => a.label === 'Startup entries')!.count).toBe(1);
+  });
+});
+
+describe('real system read (read-only, this PC)', () => {
+  it('reads startup entries, image hijacks and the sign-in screen tools', async () => {
+    if (process.platform !== 'win32') return;
+    const r = await powershellInspector([], true);
+    expect(Array.isArray(r.run)).toBe(true);
+    expect(Array.isArray(r.ifeo)).toBe(true);
+    expect(r.access!.length).toBeGreaterThanOrEqual(5);
+    // On a normal PC, Windows' own tools are signed by Microsoft.
+    for (const a of r.access!) expect(scoreAccess(a)).toBeNull();
+    expect(r.tasks.length).toBeGreaterThan(10);
+  }, 180_000);
 });

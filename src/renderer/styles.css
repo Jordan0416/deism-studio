@@ -1983,3 +1983,17 @@ dialog.perf-dialog { width: min(820px, 94vw); }
 .widget-tray .field-inline select { max-width: 240px; }
 .w-games.empty { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
 .w-games.empty p { margin: 0; }
+
+/* ---- Threat hunt: what was covered, and Deism Studio's own parts shown as safe ---- */
+.hunt-areas { list-style: none; margin: 10px 0 4px; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.hunt-areas[hidden] { display: none; }
+.hunt-areas li { display: flex; align-items: baseline; gap: 6px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--line); background: rgba(255,255,255,.02); font-size: 12px; color: var(--muted); }
+.hunt-areas b { color: var(--text); font-variant-numeric: tabular-nums; font-size: 13px; }
+.hunt-safe { margin-top: 12px; border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
+.hunt-safe[hidden] { display: none; }
+.hunt-safe summary { cursor: pointer; display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px; }
+.safe-list { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.safe-list li { display: grid; grid-template-columns: 18px 1fr; gap: 8px; align-items: start; }
+.safe-list li > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.safe-list .mono { overflow-wrap: anywhere; }
+.ok-mark { color: var(--ok, #2fbf71); font-weight: 700; }

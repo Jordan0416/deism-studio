@@ -270,6 +270,7 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
   const huntFile = (a: unknown) => {
     const f = hunt.finding(vHexId(a));
     if (!f) throw new ValidationError('That item is no longer in the list. Run the hunt again.');
+    if (!/^[a-z]:\\/i.test(f.path)) throw new ValidationError('This item has no file of its own to show or scan.');
     return f;
   };
   handle(IPC.huntState, (a) => (vNone(a), hunt.state()), true);

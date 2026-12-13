@@ -6607,7 +6607,7 @@ async function loadHunt(): Promise<void> {
 }
 
 function huntRow(f: HuntFinding): HTMLElement {
-  const meta = [f.where, f.signer ? `signed by ${f.signer}` : null, f.sizeBytes !== null ? fmtBytes(f.sizeBytes) : null, f.modified ? `changed ${fmtTime(f.modified)}` : null].filter(Boolean).join(' · ');
+  const meta = [f.where, f.source ? `downloaded from ${f.source}` : null, f.signer ? `signed by ${f.signer}` : null, f.sizeBytes !== null ? fmtBytes(f.sizeBytes) : null, f.modified ? `changed ${fmtTime(f.modified)}` : null].filter(Boolean).join(' · ');
   const scan = button('Scan with Defender', 'small', async () => {
     const r = await run(api.hunt.scan(f.id), 'Microsoft Defender is scanning it');
     if (r) {
@@ -6616,7 +6616,7 @@ function huntRow(f: HuntFinding): HTMLElement {
       watchScan();
     }
   });
-  const acts: HTMLElement[] = [scan, button('Show', 'small', () => void run(api.hunt.reveal(f.id)))];
+  const acts: HTMLElement[] = /^[a-z]:\\/i.test(f.path) ? [scan, button('Show', 'small', () => void run(api.hunt.reveal(f.id)))] : [];
   if (f.kind === 'file') {
     acts.push(button('Quarantine', 'small danger', async () => {
       const ok = await openDialog(`Quarantine ${f.name}?`, [
@@ -6631,8 +6631,10 @@ function huntRow(f: HuntFinding): HTMLElement {
         renderHunt();
       }
     }));
-  } else {
+  } else if (f.kind === 'task') {
     acts.push(button('Open Task Scheduler', 'small', () => void run(api.system.open('taskschd'))));
+  } else if (f.kind === 'startup') {
+    acts.push(button('Startup apps', 'small', () => goToSection('optimize', 'opt-startup')));
   }
   acts.push(button("It's fine", 'small ghost', async () => {
     const r = await run(api.hunt.dismiss(f.id));
@@ -6649,7 +6651,7 @@ function huntRow(f: HuntFinding): HTMLElement {
       'div',
       { class: 'body' },
       el('strong', { text: f.name }),
-      el('span', { class: 'muted small mono', text: f.kind === 'task' ? (f.command ?? f.path) : f.path }),
+      el('span', { class: 'muted small mono', text: f.kind === 'file' ? f.path : (f.command ?? f.path) }),
       el('ul', { class: 'reasons' }, ...f.reasons.map((r) => el('li', { text: r }))),
       el('span', { class: 'muted small', text: meta }),
       el('div', { class: 'row-actions' }, ...acts),
@@ -6689,6 +6691,17 @@ function renderHunt(): void {
     status.hidden = true;
   }
   list.replaceChildren(...s.findings.map(huntRow));
+  // What was covered, and Deism Studio's own parts shown as safe.
+  const areas = $('hunt-areas');
+  areas.hidden = s.running || !s.finishedAt || !(s.areas ?? []).length;
+  areas.replaceChildren(...(s.areas ?? []).map((a) => el('li', {}, el('b', { text: a.count.toLocaleString() }), el('span', { text: a.label }))));
+  const trusted = s.trusted ?? [];
+  const safe = $<HTMLDetailsElement>('hunt-safe');
+  safe.hidden = s.running || !s.finishedAt || !trusted.length;
+  $('hunt-safe-title').textContent = `Recognised as safe (${trusted.length})`;
+  $('hunt-safe-list').replaceChildren(
+    ...trusted.map((t) => el('li', {}, el('span', { class: 'ok-mark', 'aria-hidden': 'true', text: '✓' }), el('div', {}, el('strong', { text: t.name }), el('span', { class: 'muted small', text: t.why }), el('span', { class: 'muted small mono', text: t.path })))),
+  );
   // Quarantine
   $('quarantine-card').hidden = quarantine.length === 0;
   $('quarantine-badge').textContent = `${quarantine.length} file${quarantine.length === 1 ? '' : 's'}`;

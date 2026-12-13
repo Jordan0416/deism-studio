@@ -89,6 +89,15 @@ test('threat hunt finds the hidden and disguised files; quarantine and put back'
   await expect(hidden.locator('.reasons')).toContainText('Hidden');
   await expect(rows.filter({ hasText: 'helper.vbs' })).toHaveClass(/medium/);
   await expect(rows.filter({ hasText: 'app.exe' })).toHaveCount(0);
+  // What it covered, and Deism Studio itself listed as safe (not as a finding).
+  await expect(page.locator('#hunt-areas')).toContainText('Files looked at');
+  await expect(page.locator('#hunt-areas')).not.toContainText('Scheduled tasks'); // test mode: folders only
+  const safe = page.locator('#hunt-safe');
+  await expect(safe).toBeVisible();
+  await expect(safe.locator('summary')).toContainText('Recognised as safe (1)');
+  await safe.locator('summary').click();
+  await expect(safe.locator('.safe-list li').first()).toContainText('Deism Studio');
+  await expect(safe.locator('.safe-list li').first()).toContainText('unknown publisher');
   await page.locator('#sec-hunt').scrollIntoViewIfNeeded();
   await page.locator('article[aria-labelledby="sec-hunt"]').screenshot({ path: path.join(ART, '50-threat-hunt.png') });
 

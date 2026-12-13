@@ -23,7 +23,7 @@ import { OpenRgbClient } from './rgb/openrgb';
 import { DryRunBackend, RealBackend } from './system/backend';
 import { FanController } from './system/fans';
 import { DryRunFirmware, FirmwareService, RealFirmware } from './system/firmware';
-import { HuntService, defaultHuntRoots, powershellInspector } from './security/hunt';
+import { HuntService, deismOwnItems, deismTrust, defaultHuntRoots, powershellInspector } from './security/hunt';
 import { AppUpdates, DryRunUpdater, WingetUpdater, defaultBigFileRoots } from './optimize/extras';
 import * as fsp from 'node:fs/promises';
 import { CrashService, readCrashData, sampleCrashData } from './system/crashes';
@@ -34,7 +34,7 @@ import type { AlertDraft } from '../shared/types';
 import { KNOWN_GAMES, recommendations } from '../shared/system';
 import { GAME_LIBRARY, pcInfoFrom } from '../shared/gamelib';
 import { nvDef, nvValueLabel } from '../shared/nvidia';
-import { DryRunFps, PerfTracker, PresentMonFps, dryRunGpu, nvidiaSmiGpu, setupFingerprint } from './system/perf';
+import { DryRunFps, PRESENTMON_PINNED, PerfTracker, PresentMonFps, dryRunGpu, nvidiaSmiGpu, setupFingerprint } from './system/perf';
 import { GameLibrary, steamPath } from './games/library';
 import { BoostService, DryRunPriority, RealPriority } from './system/boost';
 
@@ -81,7 +81,7 @@ import { collectSpecs } from './system/specs';
 import { Store } from './store';
 import { Updater } from './updater';
 import { DryRunSecurity, RealSecurity, SecurityService, runElevatedScript } from './security/security';
-import { DryRunLhm, LhmManager, RealLhm } from './system/lhm';
+import { DryRunLhm, LHM_TASK, LhmManager, RealLhm, lhmHelperDir } from './system/lhm';
 import { Optimizer, defaultCategories } from './optimize/optimizer';
 import { SPEED_BASE, SpeedHistory, SpeedService } from './system/speedtest';
 import { AiBridge } from './ai/bridge';
@@ -472,6 +472,8 @@ if (isCleanup) {
     // Threat hunt: test mode looks only inside a fixture folder (DEISM_STUDIO_HUNT_ROOT), never at the real PC, and skips scheduled tasks.
     const fixtureDir = (v: string | undefined) => (testMode && v && path.isAbsolute(v) ? v : null);
     const huntFixture = fixtureDir(process.env.DEISM_STUDIO_HUNT_ROOT);
+    // Deism Studio's own parts show up in the hunt as safe, with the reason.
+    const ownParts = { appExe: process.execPath, helperDir: lhmHelperDir(), helperTask: LHM_TASK, presentMon: testMode ? null : path.join(dataDir, 'tools', PRESENTMON_PINNED.file) };
     const hunt = new HuntService({
       roots: testMode && !huntFixture ? [] : defaultHuntRoots(process.env, huntFixture),
       inspector: powershellInspector,
@@ -479,6 +481,8 @@ if (isCleanup) {
       quarantineDir: path.join(dataDir, 'quarantine'),
       dryRun: testMode,
       skip: [process.execPath],
+      trust: deismTrust(ownParts),
+      own: () => deismOwnItems(ownParts),
       onChange: (s) => send(IPC.huntChanged, s),
     });
     // Big files: test mode only inside DEISM_STUDIO_FILES_ROOT. App updates: simulated in test mode.

@@ -437,9 +437,14 @@
               <span class="badge" id="hunt-badge">Not run</span>
               <button type="button" class="btn small primary push" id="hunt-go">Hunt for hidden threats</button>
             </div>
-            <p class="muted small">Looks where malware hides and new malware slips past virus definitions: hidden programs, fake file types like <em>invoice.pdf.exe</em>, unsigned programs dropped into AppData, Temp or ProgramData, scripts in Startup, and scheduled tasks that run hidden or downloaded commands. Nothing is changed by looking.</p>
+            <p class="muted small">Looks where malware hides and new malware slips past virus definitions: hidden programs, fake file types like <em>invoice.pdf.exe</em>, unsigned programs dropped into AppData, Temp or ProgramData, scripts in Startup, startup entries in the registry, scheduled tasks that run hidden or downloaded commands, "image hijacks" that start another program instead of the one you open, and replaced sign-in screen tools (the sticky-keys backdoor). Nothing is changed by looking.</p>
             <div class="hunt-status" id="hunt-status" hidden></div>
+            <ul class="hunt-areas" id="hunt-areas" aria-label="What the hunt checked"></ul>
             <ul class="finding-list" id="hunt-list"></ul>
+            <details class="hunt-safe" id="hunt-safe" hidden>
+              <summary><span class="badge ok">Safe</span> <span id="hunt-safe-title">Recognised as safe</span></summary>
+              <ul class="safe-list" id="hunt-safe-list"></ul>
+            </details>
           </article>
           <article class="card" aria-labelledby="sec-quarantine" id="quarantine-card" hidden>
             <div class="card-head"><h2 id="sec-quarantine">Quarantine</h2><span class="badge" id="quarantine-badge"></span></div>

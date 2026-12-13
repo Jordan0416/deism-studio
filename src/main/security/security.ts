@@ -370,6 +370,7 @@ export class RealSecurity implements SecurityBackend {
     // Don't report Deism Studio's own (unsigned) executable as a finding.
     const self = process.execPath.toLowerCase();
     raw.procs = arr<RawDeep['procs'][number]>(raw.procs).filter((p) => p.path.toLowerCase() !== self);
+    raw.startup = arr<RawDeep['startup'][number]>(raw.startup).filter((e) => (e.exe ?? '').toLowerCase() !== self);
     return raw;
   }
   async elevated(op: ElevatedOp): Promise<void> {

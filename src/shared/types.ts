@@ -643,9 +643,19 @@ export interface DeepFinding {
 export type FixId = 'firewall-on' | 'realtime-on' | 'rdp-off' | 'smb1-off' | 'uac-default' | 'smartscreen-on' | 'update-signatures' | 'proxy-off' | 'remove-threats' | 'offline-scan';
 
 /** Threat hunt: a file or scheduled task that looks like malware hiding. */
+/** Something the hunt looked at and knows is safe (Deism Studio's own parts), with why. */
+export interface HuntTrusted {
+  name: string;
+  path: string;
+  why: string;
+}
+
 export interface HuntFinding {
   id: string;
-  kind: 'file' | 'task';
+  /** file; scheduled task; registry startup entry; image hijack (debugger redirect or a replaced accessibility tool). */
+  kind: 'file' | 'task' | 'startup' | 'hijack';
+  /** Files: the website it was downloaded from (host name only, from Windows' "downloaded from the internet" mark). */
+  source?: string | null;
   name: string;
   path: string;
   /** Where it was found, e.g. "AppData (Roaming)" or "Scheduled task". */
@@ -668,6 +678,10 @@ export interface HuntState {
   filesChecked: number;
   tasksChecked: number;
   findings: HuntFinding[];
+  /** Deism Studio's own parts that were looked at and are known to be safe. */
+  trusted: HuntTrusted[];
+  /** What the last hunt covered, e.g. { label: 'Scheduled tasks', count: 212 }. */
+  areas: { label: string; count: number }[];
   error: string | null;
   dryRun: boolean;
 }

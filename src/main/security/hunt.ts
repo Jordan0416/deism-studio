@@ -20,7 +20,7 @@ import { execFile } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { HuntFinding, HuntState, QuarantineItem } from '../../shared/types';
+import type { HuntFinding, HuntState, HuntTrusted, QuarantineItem } from '../../shared/types';
 
 export type RootKind = 'temp' | 'appdata' | 'localappdata' | 'programdata' | 'public' | 'downloads' | 'startup';
 
@@ -123,6 +123,33 @@ export interface Inspected {
   /** PowerShell's signature status ('Valid', 'NotSigned', …), or '' when not checked. */
   sig: string;
   signer: string;
+  /** Host name it was downloaded from (Zone.Identifier HostUrl), or ''. */
+  from?: string;
+}
+
+/** A value under a Run / RunOnce registry key (starts at sign-in). */
+export interface RawRun {
+  key: string;
+  name: string;
+  cmd: string;
+  exe: string;
+  sig: string;
+  signer: string;
+  exists: boolean;
+}
+
+/** An "Image File Execution Options" Debugger value: Windows starts `debugger` instead of `image`. */
+export interface RawIfeo {
+  image: string;
+  debugger: string;
+}
+
+/** One of Windows' accessibility programs that the sign-in screen can start. */
+export interface RawAccess {
+  name: string;
+  path: string;
+  sig: string;
+  signer: string;
 }
 
 export interface RawTask {
@@ -190,6 +217,110 @@ export function scoreFile(c: Candidate, i: Inspected | undefined, now = Date.now
     sizeBytes: c.size,
     modified: new Date(c.mtimeMs).toISOString(),
     command: null,
+    source: cleanHost(i?.from),
+  };
+}
+
+/** A plain host name ("cdn.example.com"), never a full address: links can hold tokens. */
+export function cleanHost(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const h = v.trim().toLowerCase();
+  return /^[a-z0-9.-]{1,253}$/.test(h) && h.includes('.') ? h : null;
+}
+
+/** Programs the sign-in screen can start without anyone signed in. */
+const ACCESS_TOOLS = /^(sethc|utilman|osk|magnify|narrator|displayswitch|atbroker)\.exe$/i;
+const SCRIPT_RUN = /\.(vbs|vbe|js|jse|wsf|hta|ps1|bat|cmd)$/i;
+
+/** Registry startup entries (Run / RunOnce). */
+export function scoreRun(r: RawRun): HuntFinding | null {
+  const exe = r.exe || '';
+  const tool = path.win32.basename(exe) || exe;
+  const sig = signatureOf(r.sig);
+  const reasons: string[] = [];
+  let severity: HuntFinding['severity'] | null = null;
+  if (LOLBIN.test(exe) && (ENCODED.test(r.cmd) || DOWNLOAD.test(r.cmd) || HIDDEN_WINDOW.test(r.cmd))) {
+    if (ENCODED.test(r.cmd)) reasons.push(`Runs a scrambled (encoded) command through ${tool} every time you sign in`);
+    if (DOWNLOAD.test(r.cmd)) reasons.push(`Downloads or runs code from the internet through ${tool} every time you sign in`);
+    if (HIDDEN_WINDOW.test(r.cmd)) reasons.push(`Runs ${tool} with its window hidden`);
+    severity = ENCODED.test(r.cmd) || DOWNLOAD.test(r.cmd) ? 'high' : 'medium';
+  } else if (/\b(wscript|cscript|mshta)(\.exe)?\b/i.test(exe) || (SCRIPT_RUN.test(exe) && USER_DIR.test(exe))) {
+    reasons.push('Runs a script every time you sign in');
+    severity = 'medium';
+  } else if (USER_DIR.test(exe) && r.exists && sig !== 'valid') {
+    const temp = /\\temp\\/i.test(exe);
+    const rootLevel = /\\appdata\\(roaming|local)\\[^\\]+$/i.test(exe);
+    reasons.push(temp ? 'Starts at sign-in from the Temp folder, where installed apps never live' : rootLevel ? 'Starts at sign-in from directly inside AppData, where installed apps don\'t normally live' : 'Starts at sign-in from a user folder');
+    reasons.push(sig === 'invalid' ? 'Its digital signature is broken or not trusted' : 'Not digitally signed by any publisher');
+    severity = temp || rootLevel || sig === 'invalid' ? 'medium' : 'low';
+  }
+  if (!severity) return null;
+  const hive = /^HKLM/i.test(r.key) ? 'all users' : 'your account';
+  return {
+    id: idFor(`run:${r.key}:${r.name}`),
+    kind: 'startup',
+    name: r.name,
+    path: exe,
+    where: `Starts at sign-in (registry, ${hive})`,
+    severity,
+    reasons,
+    signature: sig,
+    signer: r.signer || null,
+    sizeBytes: null,
+    modified: null,
+    command: r.cmd.slice(0, 500),
+    source: null,
+  };
+}
+
+/** "Image File Execution Options" Debugger values: Windows runs another program instead. */
+export function scoreIfeo(i: RawIfeo): HuntFinding | null {
+  const image = i.image.trim();
+  const dbg = i.debugger.trim();
+  if (!image || !dbg) return null;
+  // Process Explorer / System Informer replacing Task Manager, and Visual Studio's debugger, are normal.
+  if (/^taskmgr\.exe$/i.test(image) && /(procexp(64)?|systeminformer|processhacker)\.exe/i.test(dbg)) return null;
+  if (/vsjitdebugger\.exe/i.test(dbg)) return null;
+  const access = ACCESS_TOOLS.test(image);
+  return {
+    id: idFor(`ifeo:${image}:${dbg}`),
+    kind: 'hijack',
+    name: image,
+    path: dbg.replace(/^"([^"]+)".*$/, '$1'),
+    where: 'Image File Execution Options (registry)',
+    severity: access || LOLBIN.test(dbg.replace(/^"|".*$/g, '').split(/\s+/)[0] ?? '') ? 'high' : 'medium',
+    reasons: access
+      ? [`At the sign-in screen, ${image} opens ${path.win32.basename(dbg)} instead: a known way to get a command prompt without a password`]
+      : [`Every time ${image} starts, Windows runs ${path.win32.basename(dbg) || dbg} instead (an "image hijack")`, 'Malware uses this to stop security tools or to start itself'],
+    signature: 'unknown',
+    signer: null,
+    sizeBytes: null,
+    modified: null,
+    command: `${image} → ${dbg}`.slice(0, 500),
+    source: null,
+  };
+}
+
+/** Windows' accessibility programs must be Microsoft's own: a replaced one is a sign-in screen backdoor. */
+export function scoreAccess(a: RawAccess): HuntFinding | null {
+  const sig = signatureOf(a.sig);
+  if (sig === 'valid' && /microsoft/i.test(a.signer)) return null;
+  // A file Windows couldn't check is left alone rather than raising a false alarm.
+  if (sig === 'unknown') return null;
+  return {
+    id: idFor(`access:${a.path}`),
+    kind: 'hijack',
+    name: a.name,
+    path: a.path,
+    where: 'Windows system folder',
+    severity: 'high',
+    reasons: [`Windows' own ${a.name} ${sig === 'unsigned' ? 'isn\'t signed' : sig === 'invalid' ? 'has a broken signature' : `is signed by ${a.signer || 'someone else'}`}, not by Microsoft: it may have been replaced so the sign-in screen opens something else`],
+    signature: sig,
+    signer: a.signer || null,
+    sizeBytes: null,
+    modified: null,
+    command: null,
+    source: null,
   };
 }
 
@@ -235,6 +366,7 @@ export function scoreTask(t: RawTask): HuntFinding | null {
     sizeBytes: null,
     modified: null,
     command: `${exe} ${t.args}`.trim().slice(0, 500),
+    source: null,
   };
 }
 
@@ -293,7 +425,15 @@ export async function collectCandidates(roots: HuntRoot[], skip: string[], shoul
 
 // ---------------------------------------------------------- inspection ---
 
-export type Inspector = (files: { p: string; s: boolean }[], tasks: boolean) => Promise<{ files: Inspected[]; tasks: RawTask[] }>;
+export interface Inspection {
+  files: Inspected[];
+  tasks: RawTask[];
+  run?: RawRun[];
+  ifeo?: RawIfeo[];
+  access?: RawAccess[];
+}
+/** `system` also reads scheduled tasks, registry startup entries, image hijacks and the accessibility programs. */
+export type Inspector = (files: { p: string; s: boolean }[], system: boolean) => Promise<Inspection>;
 
 const INSPECT_SCRIPT = (listFile: string) => String.raw`
 $ErrorActionPreference = 'SilentlyContinue'
@@ -304,14 +444,42 @@ $files = @(foreach ($e in @($in.files)) {
   if (-not $it) { continue }
   $a = $it.Attributes
   $h = [bool]($a -band [IO.FileAttributes]::Hidden); $s = [bool]($a -band [IO.FileAttributes]::System)
-  $sig = ''; $signer = ''
+  $sig = ''; $signer = ''; $from = ''
   if ($e.s -or $h -or $s) {
     $g = Get-AuthenticodeSignature -LiteralPath $e.p
     $sig = if ($g) { [string]$g.Status } else { 'UnknownError' }
     if ($g.SignerCertificate) { $signer = $g.SignerCertificate.GetNameInfo('SimpleName', $false) }
+    # Windows' "downloaded from the internet" mark: only the host name is kept.
+    foreach ($l in @(Get-Content -LiteralPath $e.p -Stream Zone.Identifier)) { if ($l -match '^HostUrl=(.+)$') { try { $from = ([Uri]$Matches[1].Trim()).Host } catch { } } }
   }
-  [ordered]@{ p = [string]$e.p; hidden = $h; system = $s; sig = $sig; signer = [string]$signer }
+  [ordered]@{ p = [string]$e.p; hidden = $h; system = $s; sig = $sig; signer = [string]$signer; from = [string]$from }
 })
+function Get-Sig($p) {
+  $g = Get-AuthenticodeSignature -LiteralPath $p
+  @{ sig = $(if ($g) { [string]$g.Status } else { 'UnknownError' }); signer = $(if ($g.SignerCertificate) { [string]$g.SignerCertificate.GetNameInfo('SimpleName', $false) } else { '' }) }
+}
+$run = @(); $ifeo = @(); $access = @()
+if ($in.tasks) {
+  $run = @(foreach ($k in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\RunOnce', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run') {
+    $it = Get-Item -LiteralPath $k
+    if (-not $it) { continue }
+    foreach ($n in $it.GetValueNames()) {
+      if (-not $n) { continue }
+      $cmd = [Environment]::ExpandEnvironmentVariables([string]$it.GetValue($n))
+      $exe = if ($cmd -match '^\s*"([^"]+)"') { $Matches[1] } elseif ($cmd -match '^\s*([a-zA-Z]:\\.+?\.(exe|com|scr|bat|cmd|vbs|vbe|js|jse|wsf|hta|ps1))(\s|$)') { $Matches[1] } else { ($cmd.Trim() -split '\s+')[0] }
+      $exists = [bool](Test-Path -LiteralPath $exe)
+      $sg = if ($exists) { Get-Sig $exe } else { @{ sig = ''; signer = '' } }
+      [ordered]@{ key = $k; name = [string]$n; cmd = $cmd; exe = $exe; sig = $sg.sig; signer = $sg.signer; exists = $exists }
+    }
+  })
+  $ifeo = @(foreach ($root in 'HKLM:\Software\Microsoft\Windows NT\CurrentVersion\Image File Execution Options', 'HKLM:\Software\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Image File Execution Options') {
+    Get-ChildItem -LiteralPath $root | ForEach-Object { $d = $_.GetValue('Debugger'); if ($d) { [ordered]@{ image = [string]$_.PSChildName; debugger = [string]$d } } }
+  })
+  $access = @(foreach ($n in 'sethc.exe', 'utilman.exe', 'osk.exe', 'Magnify.exe', 'Narrator.exe', 'DisplaySwitch.exe', 'AtBroker.exe') {
+    $p = Join-Path $env:windir "System32\$n"
+    if (Test-Path -LiteralPath $p) { $sg = Get-Sig $p; [ordered]@{ name = $n; path = $p; sig = $sg.sig; signer = $sg.signer } }
+  })
+}
 $tasks = @()
 if ($in.tasks) {
   $tasks = @(Get-ScheduledTask | ForEach-Object { $t = $_; foreach ($a in @($t.Actions)) { if ($a.Execute) {
@@ -324,7 +492,7 @@ if ($in.tasks) {
     }
     [ordered]@{ name = [string]$t.TaskName; folder = [string]$t.TaskPath; exe = $exe; args = [string]$a.Arguments; sig = $sig; signer = [string]$signer; exists = $exists } } } })
 }
-'DSJSON ' + ([ordered]@{ files = $files; tasks = $tasks } | ConvertTo-Json -Depth 4 -Compress)
+'DSJSON ' + ([ordered]@{ files = $files; tasks = $tasks; run = $run; ifeo = $ifeo; access = $access } | ConvertTo-Json -Depth 4 -Compress)
 `;
 
 /**
@@ -354,12 +522,57 @@ export const powershellInspector: Inspector = async (files, tasks) => {
         else reject(err ?? new Error('Windows did not return file information'));
       });
     });
-    const o = JSON.parse(out) as { files?: unknown; tasks?: unknown };
-    return { files: arr<Inspected>(o.files), tasks: arr<RawTask>(o.tasks) };
+    const o = JSON.parse(out) as Record<string, unknown>;
+    return { files: arr<Inspected>(o.files), tasks: arr<RawTask>(o.tasks), run: arr<RawRun>(o.run), ifeo: arr<RawIfeo>(o.ifeo), access: arr<RawAccess>(o.access) };
   } finally {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
 };
+
+// ------------------------------------------------------ Deism's own parts ---
+
+export interface OwnParts {
+  /** This app's .exe (process.execPath). */
+  appExe: string;
+  /** %ProgramFiles%\Deism Studio Fan Helper (only administrators can change it). */
+  helperDir: string;
+  /** The fan helper's scheduled task name. */
+  helperTask: string;
+  /** PresentMon's path, if FPS counting was set up. */
+  presentMon: string | null;
+}
+
+const lower = (p: string) => path.win32.normalize(p).toLowerCase();
+const inside = (p: string, dir: string) => lower(p).startsWith(`${lower(dir).replace(/\\+$/, '')}\\`);
+
+/**
+ * Recognises Deism Studio's own parts among findings. Only exact files and the
+ * fan helper task whose script sits in the admin-only helper folder count: a
+ * look-alike name somewhere else is still reported.
+ */
+export function deismTrust(o: OwnParts): (f: HuntFinding) => string | null {
+  const appDir = path.win32.dirname(o.appExe);
+  return (f) => {
+    const p = f.path || '';
+    if (p && lower(p) === lower(o.appExe)) return f.kind === 'startup' ? 'Deism Studio starting with Windows.' : 'Deism Studio, the app you\'re running.';
+    if (f.kind === 'file' && p && lower(path.win32.dirname(p)) === lower(appDir) && /^Uninstall .*\.exe$/i.test(path.win32.basename(p))) return 'Deism Studio\'s uninstaller.';
+    if (f.kind === 'task' && f.name === o.helperTask && p && inside(p, o.helperDir)) {
+      return 'Deism Studio\'s fan helper: starts LibreHardwareMonitor when you sign in. It runs a script from a folder only administrators can change.';
+    }
+    if (o.presentMon && p && lower(p) === lower(o.presentMon) && f.signature === 'valid') return 'Intel PresentMon, used by Deism Studio for FPS counting.';
+    return null;
+  };
+}
+
+/** Deism Studio's parts on this PC, listed as safe after every hunt. */
+export async function deismOwnItems(o: OwnParts): Promise<HuntTrusted[]> {
+  const exists = (p: string) => fs.stat(p).then((s) => s.isFile(), () => false);
+  const out: HuntTrusted[] = [{ name: 'Deism Studio', path: o.appExe, why: 'The app you\'re running. It has no paid code-signing certificate, so Windows may say "unknown publisher"; that is not a sign of malware.' }];
+  const lhm = path.win32.join(o.helperDir, 'LibreHardwareMonitor.exe');
+  if (await exists(lhm)) out.push({ name: 'LibreHardwareMonitor (fan helper)', path: lhm, why: 'Installed by Deism Studio\'s fan setup into a folder only administrators can change. Open source; reads fans and temperatures.' });
+  if (o.presentMon && (await exists(o.presentMon))) out.push({ name: 'Intel PresentMon (FPS counting)', path: o.presentMon, why: 'Signed by Intel. Its SHA-256 fingerprint was checked when Deism Studio downloaded it.' });
+  return out;
+}
 
 // -------------------------------------------------------------- service ---
 
@@ -374,6 +587,10 @@ export interface HuntOptions {
   dryRun: boolean;
   /** Files never reported (Deism Studio itself). */
   skip: string[];
+  /** Why a finding is one of Deism Studio's own parts and safe, or null. */
+  trust?: (f: HuntFinding) => string | null;
+  /** Deism Studio's own parts on this PC, always listed as safe. */
+  own?: () => Promise<HuntTrusted[]>;
   onChange?: (s: HuntState) => void;
 }
 
@@ -382,11 +599,11 @@ export class HuntService {
   private stop = false;
 
   constructor(private readonly o: HuntOptions) {
-    this.st = { running: false, startedAt: null, finishedAt: null, phase: '', filesChecked: 0, tasksChecked: 0, findings: [], error: null, dryRun: o.dryRun };
+    this.st = { running: false, startedAt: null, finishedAt: null, phase: '', filesChecked: 0, tasksChecked: 0, findings: [], trusted: [], areas: [], error: null, dryRun: o.dryRun };
   }
 
   state(): HuntState {
-    return { ...this.st, findings: this.st.findings.map((f) => ({ ...f, reasons: [...f.reasons] })) };
+    return { ...this.st, findings: this.st.findings.map((f) => ({ ...f, reasons: [...f.reasons] })), trusted: this.st.trusted.map((t) => ({ ...t })), areas: this.st.areas.map((a) => ({ ...a })) };
   }
 
   private set(p: Partial<HuntState>): void {
@@ -400,7 +617,7 @@ export class HuntService {
     this.stop = false;
     this.set({ running: true, startedAt: new Date().toISOString(), finishedAt: null, phase: 'Looking through folders', filesChecked: 0, tasksChecked: 0, error: null });
     return this.run()
-      .then((findings) => this.set({ running: false, finishedAt: new Date().toISOString(), phase: this.stop ? 'Stopped' : 'Done', findings }))
+      .then((r) => this.set({ running: false, finishedAt: new Date().toISOString(), phase: this.stop ? 'Stopped' : 'Done', ...r }))
       .catch((e: unknown) => this.set({ running: false, finishedAt: new Date().toISOString(), phase: 'Failed', error: e instanceof Error ? e.message : String(e) }))
       .then(() => this.state());
   }
@@ -410,10 +627,10 @@ export class HuntService {
     return this.state();
   }
 
-  private async run(): Promise<HuntFinding[]> {
+  private async run(): Promise<Pick<HuntState, 'findings' | 'trusted' | 'areas'>> {
     const { candidates, filesSeen } = await collectCandidates(this.o.roots, this.o.skip, () => this.stop);
-    this.set({ filesChecked: filesSeen, phase: `Checking ${candidates.length} program${candidates.length === 1 ? '' : 's'} and scheduled tasks` });
-    if (this.stop) return [];
+    this.set({ filesChecked: filesSeen, phase: this.o.tasks ? `Checking ${candidates.length} program${candidates.length === 1 ? '' : 's'}, scheduled tasks, startup entries and system hijacks` : `Checking ${candidates.length} program${candidates.length === 1 ? '' : 's'}` });
+    if (this.stop) return { findings: [], trusted: [], areas: [] };
     // Newest first, so the cap keeps what's most likely to matter.
     const sorted = [...candidates].sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, MAX_INSPECT);
     let sigs = 0;
@@ -425,12 +642,37 @@ export class HuntService {
       const f = scoreFile(c, byPath.get(c.path.toLowerCase()));
       if (f) findings.push(f);
     }
-    for (const t of res.tasks) {
-      const f = scoreTask(t);
+    const add = (f: HuntFinding | null) => {
       if (f && !findings.some((x) => x.id === f.id)) findings.push(f);
-    }
+    };
+    for (const t of res.tasks) add(scoreTask(t));
+    for (const r of res.run ?? []) add(scoreRun(r));
+    for (const i of res.ifeo ?? []) add(scoreIfeo(i));
+    for (const a of res.access ?? []) add(scoreAccess(a));
     this.set({ tasksChecked: res.tasks.length });
-    return findings.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || a.name.localeCompare(b.name));
+    // Deism Studio's own parts are listed as safe, with the reason, instead of as findings.
+    const trusted: HuntTrusted[] = [];
+    const kept = findings.filter((f) => {
+      const why = this.o.trust?.(f) ?? null;
+      if (why) trusted.push({ name: f.name, path: f.path, why });
+      return !why;
+    });
+    for (const t of (await this.o.own?.().catch(() => [])) ?? []) {
+      if (!trusted.some((x) => x.path.toLowerCase() === t.path.toLowerCase())) trusted.push(t);
+    }
+    const areas = [
+      { label: 'Files looked at', count: filesSeen },
+      { label: 'Programs inspected', count: sorted.length },
+      ...(this.o.tasks
+        ? [
+            { label: 'Scheduled tasks', count: res.tasks.length },
+            { label: 'Startup entries', count: res.run?.length ?? 0 },
+            { label: 'Image hijacks', count: res.ifeo?.length ?? 0 },
+            { label: 'Sign-in screen tools', count: res.access?.length ?? 0 },
+          ]
+        : []),
+    ];
+    return { findings: kept.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || a.name.localeCompare(b.name)), trusted, areas };
   }
 
   finding(id: string): HuntFinding | null {
