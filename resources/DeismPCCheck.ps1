@@ -13,6 +13,12 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+# Started from PowerShell 7, Windows PowerShell inherits 7's module folders
+# and then can't load its own Get-AuthenticodeSignature. Use its own folders
+# (this process only).
+if ($PSVersionTable.PSVersion.Major -lt 6) {
+  $env:PSModulePath = (@("$env:ProgramFiles\WindowsPowerShell\Modules", "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules") -join ';')
+}
 if ($Code.StartsWith('__')) { $Code = "$env:DSPC_CODE" }
 if ($Relay.StartsWith('__')) { $Relay = "$env:DSPC_RELAY" }
 if (-not $Root -and $env:DSPC_ROOT) { $Root = $env:DSPC_ROOT }
@@ -48,10 +54,14 @@ if (-not $Yes) {
 $started = Get-Date
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $notes = New-Object System.Collections.Generic.List[object]
-$profileDir = if ($Root) { (Resolve-Path -LiteralPath $Root).Path.TrimEnd('\') } else { $env:USERPROFILE.TrimEnd('\') }
+$givenDir = if ($Root) { (Resolve-Path -LiteralPath $Root).Path.TrimEnd('\') } else { $env:USERPROFILE.TrimEnd('\') }
+# .NET expands 8.3 short names (C:\Users\LONGNA~1) when it lists files, so
+# use the long form, and take both forms out of the report.
+$profileDir = [IO.Path]::GetFullPath($givenDir).TrimEnd('\')
 
 # ---- privacy ---------------------------------------------------------------
-$profileRe = [regex]::Escape($profileDir)
+$profileRe = (@($profileDir, $givenDir) | Select-Object -Unique | ForEach-Object { [regex]::Escape($_) }) -join '|'
+$profileRe = "(?:$profileRe)"
 $userName = "$env:USERNAME"
 $pcName = "$env:COMPUTERNAME"
 function Protect-Text([string]$s) {

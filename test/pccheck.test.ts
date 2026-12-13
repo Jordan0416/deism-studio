@@ -272,7 +272,14 @@ describe.runIf(win)('the PowerShell checker', () => {
     const k = makeOwnerKeys();
     const id = makeCheckId('s');
     const out = path.join(root, 'r.dspc');
-    const p = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, '../resources/DeismPCCheck.ps1'), '-Code', `${id}.${k.pub}`, '-Root', root, '-Out', out, '-Yes'], { encoding: 'utf8', timeout: 60_000 });
+    // As on GitHub's runners: the folder given as an 8.3 short path, and PowerShell 7's
+    // module folders first in PSModulePath (a fake 7-only Security module here).
+    const short = spawnSync('cmd.exe', ['/d', '/c', `for %I in ("${root}") do @echo %~sI`], { encoding: 'utf8', windowsVerbatimArguments: true }).stdout.trim() || root;
+    const mods = path.join(root, 'ps7mods', 'Microsoft.PowerShell.Security', '7.0.0');
+    mkdirSync(mods, { recursive: true });
+    writeFileSync(path.join(mods, 'Microsoft.PowerShell.Security.psd1'), "@{ ModuleVersion = '7.0.0'; GUID = 'a94c8c7e-9810-47c0-b8af-65089c13a35a'; PowerShellVersion = '7.0'; CompatiblePSEditions = @('Core'); NestedModules = 'Microsoft.PowerShell.Security.dll'; CmdletsToExport = @('Get-AuthenticodeSignature') }");
+    const env = { ...process.env, PSModulePath: `${path.join(root, 'ps7mods')};${process.env.PSModulePath ?? ''}` };
+    const p = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, '../resources/DeismPCCheck.ps1'), '-Code', `${id}.${k.pub}`, '-Root', short, '-Out', out, '-Yes'], { encoding: 'utf8', timeout: 60_000, env });
     expect(p.status, p.stderr).toBe(0);
     const json = openReport(readFileSync(out), k);
     expect(json).not.toContain(root.replace(/\\/g, '\\\\'));
