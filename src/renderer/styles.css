@@ -2196,3 +2196,10 @@ body.reduced .ping-bars .pb { animation: none; }
   .pc-report { grid-template-columns: 1fr auto; }
   .pc-report .pc-verdict { grid-column: 1 / -1; }
 }
+
+/* ---- In-game overlay card ---- */
+.overlay-card { display: flex; flex-direction: column; gap: 12px; }
+.overlay-card .card-head { margin-bottom: 0; }
+.overlay-card > p { margin: 0; }
+.overlay-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px; }
+.overlay-items { display: flex; flex-wrap: wrap; gap: 8px 16px; }

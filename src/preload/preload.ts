@@ -177,6 +177,7 @@ const api = {
     enableFps: () => call(IPC.perfEnableFps),
     remove: (q: unknown) => call(IPC.perfRemove, q),
     onChanged: (cb: (s: unknown) => void) => on(IPC.perfChanged, cb),
+    overlayPreview: () => call(IPC.overlayPreview),
   },
   alerts: {
     state: () => call(IPC.alertsState),

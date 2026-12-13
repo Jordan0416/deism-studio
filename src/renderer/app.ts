@@ -93,6 +93,7 @@ import type { PcCheckState, PcFinding, PcReport, PcReportSummary, PcReportView }
 import { GUIDES, GUIDE_CATEGORIES, type Guide, type GuideCategory, guideText, searchGuides } from '../shared/guides';
 import { NV_SETTINGS, type NvChange, type NvKey, type NvValue, type NvidiaState, type GameTuneView, type CpuPriority, nvDef, nvValueLabel } from '../shared/nvidia';
 import type { GameLibraryView, ResolvedSetup, SharePreview } from '../shared/gamelib';
+import { OVERLAY_ITEMS, OVERLAY_ITEM_LABELS, type OverlayItem, isOverlayCorner } from '../shared/overlay';
 import { type Bottleneck, type PerfSample, type PerfSession, type PerfState, compareSetups, perfTips } from '../shared/perf';
 import { CURVE_LIMITS, CURVE_PRESETS, type CurvePoint, type CurvePreset, type FanCurve, curvePercent } from '../shared/fancurve';
 import { EFFECT_INFO, LIGHT_EFFECTS, type LightDevice, type LightTarget, type LightingConfig, TEMP_RANGE, frameFor } from '../shared/lighting';
@@ -250,6 +251,7 @@ interface Api {
     remove(q: { id: string; profileId?: string }): R<PerfState>;
     /** sessions is null when only the live numbers changed. */
     onChanged(cb: (s: Omit<PerfState, 'sessions'> & { sessions: PerfSession[] | null }) => void): () => void;
+    overlayPreview(): R<void>;
   };
   alerts: {
     state(): R<AlertsState>;
@@ -1373,6 +1375,14 @@ function renderSettings(): void {
   for (const k of BOOL_SETTINGS) {
     $<HTMLInputElement>(`set-${k}`).checked = s[k];
   }
+  $<HTMLSelectElement>('overlay-corner').value = s.overlayCorner;
+  $<HTMLSelectElement>('overlay-corner').disabled = !s.overlay;
+  document.querySelectorAll<HTMLInputElement>('#overlay-items input[data-item]').forEach((x) => {
+    x.checked = s.overlayItems.includes(x.dataset.item as OverlayItem);
+    x.disabled = !s.overlay;
+  });
+  $('overlay-badge').textContent = s.overlay ? 'On' : 'Off';
+  $('overlay-badge').className = s.overlay ? 'badge accent' : 'badge';
   $<HTMLSelectElement>('set-searchEngine').value = s.searchEngine;
   const nameBox = $<HTMLInputElement>('set-userName');
   if (document.activeElement !== nameBox) nameBox.value = s.userName;
@@ -1604,7 +1614,7 @@ function wirePresets(): void {
   $('pr-export-all').addEventListener('click', () => void doExport(snap!.presets.filter((p) => !p.builtIn).map((p) => p.id)));
 }
 
-const BOOL_SETTINGS = ['autoHeadroom', 'liveApply', 'curveIncludesPreamp', 'globalHotkeys', 'closeToTray', 'allowSystemChanges', 'introAnimation', 'titleScreen', 'updateOnLaunch', 'desktopAlerts'] as const;
+const BOOL_SETTINGS = ['autoHeadroom', 'liveApply', 'curveIncludesPreamp', 'globalHotkeys', 'closeToTray', 'allowSystemChanges', 'introAnimation', 'titleScreen', 'updateOnLaunch', 'desktopAlerts', 'overlay'] as const;
 const BG_NAMES: Record<BackgroundStyle, string> = { topo: 'Topographic', dots: 'Dot matrix', ridges: 'Ridgelines', grain: 'Grain', static: 'Still' };
 const ACCENT_NAMES: Record<Accent, string> = { cyan: 'Blue', violet: 'Violet', mint: 'Mint', amber: 'Amber' };
 
@@ -1621,6 +1631,23 @@ function wireSettings(): void {
       void act(api.updateSettings({ [k]: (e.target as HTMLInputElement).checked })),
     );
   }
+  // In-game overlay card (Games page): corner and what it shows.
+  $<HTMLSelectElement>('overlay-corner').addEventListener('change', (e) => {
+    const v = (e.target as HTMLSelectElement).value;
+    if (isOverlayCorner(v)) void act(api.updateSettings({ overlayCorner: v }));
+  });
+  const itemBox = $('overlay-items');
+  for (const it of OVERLAY_ITEMS) {
+    const cb = el('input', { type: 'checkbox', 'data-item': it });
+    cb.addEventListener('change', () => {
+      const on = [...itemBox.querySelectorAll<HTMLInputElement>('input[data-item]')].filter((x) => x.checked).map((x) => x.dataset.item as OverlayItem);
+      void act(api.updateSettings({ overlayItems: on }));
+    });
+    itemBox.append(el('label', { class: 'check-row' }, cb, el('span', { text: OVERLAY_ITEM_LABELS[it] })));
+  }
+  $('overlay-preview').addEventListener('click', () => {
+    void run(api.perf.overlayPreview()).then(() => toast('The overlay shows for a few seconds in the corner you picked.', 'info', 3500));
+  });
   const bgPicker = $('set-background');
   for (const b of BACKGROUNDS) {
     const opt = el('button', { type: 'button', class: 'bg-opt', role: 'radio', 'aria-label': `${BG_NAMES[b]} background`, 'data-bg': b, text: BG_NAMES[b] });

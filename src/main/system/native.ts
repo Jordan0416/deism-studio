@@ -51,7 +51,11 @@ function win(): Record<string, any> | null {
       dmDisplayFrequency: 'uint32',
       tail: k.array('uint32', 8),
     });
+    const RECT = k.struct('DS_RECT', { left: 'int32', top: 'int32', right: 'int32', bottom: 'int32' });
     w = {
+      RECT,
+      GetForegroundWindow: user32.func('void * __stdcall GetForegroundWindow()'),
+      GetWindowRect: user32.func('bool __stdcall GetWindowRect(void *hwnd, _Out_ DS_RECT *rect)'),
       DISPLAY_DEVICEW,
       DEVMODEW,
       EnumDisplayDevicesW: user32.func('bool __stdcall EnumDisplayDevicesW(str16 lpDevice, uint32 iDevNum, _Inout_ DS_DISPLAY_DEVICEW *dd, uint32 flags)'),
@@ -69,6 +73,23 @@ function win(): Record<string, any> | null {
 }
 
 const ENUM_CURRENT = 0xffffffff;
+
+/** The window in front (the game, while playing): its place on screen in physical pixels. Read-only. */
+export function foregroundRect(): { x: number; y: number; width: number; height: number } | null {
+  const f = win();
+  if (!f) return null;
+  try {
+    const h = f.GetForegroundWindow();
+    if (!h) return null;
+    const r: { left?: number; top?: number; right?: number; bottom?: number } = {};
+    if (!f.GetWindowRect(h, r) || r.left === undefined || r.top === undefined || r.right === undefined || r.bottom === undefined) return null;
+    const width = r.right - r.left;
+    const height = r.bottom - r.top;
+    return width > 0 && height > 0 ? { x: r.left, y: r.top, width, height } : null;
+  } catch {
+    return null;
+  }
+}
 
 export function listDisplays(): DisplayInfo[] {
   const a = win();

@@ -1,0 +1,83 @@
+/* In-game overlay: small, flat, readable over any game. */
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  cursor: default;
+}
+body {
+  display: flex;
+  font: 13px/1.25 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  color: #f2f4f8;
+  --accent: rgb(46 140 255);
+}
+body.top-left { align-items: flex-start; justify-content: flex-start; }
+body.top-right { align-items: flex-start; justify-content: flex-end; }
+body.bottom-left { align-items: flex-end; justify-content: flex-start; }
+body.bottom-right { align-items: flex-end; justify-content: flex-end; }
+body.top-right .ov,
+body.bottom-right .ov { text-align: right; }
+
+.ov {
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 8px 11px 9px;
+  border-radius: 8px;
+  background: rgb(10 12 16 / 0.72);
+  border: 1px solid rgb(255 255 255 / 0.08);
+  border-left: 3px solid var(--accent);
+}
+body.top-right .ov,
+body.bottom-right .ov {
+  border-left: 1px solid rgb(255 255 255 / 0.08);
+  border-right: 3px solid var(--accent);
+}
+.ov[hidden] { display: none; }
+
+.ov-game {
+  font-size: 11px;
+  color: rgb(242 244 248 / 0.6);
+  margin-bottom: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 300px;
+}
+.ov-game:empty { display: none; }
+
+.ov-rows {
+  display: grid;
+  grid-template-columns: auto auto;
+  column-gap: 10px;
+  row-gap: 1px;
+  align-items: baseline;
+  justify-content: start;
+}
+body.top-right .ov-rows,
+body.bottom-right .ov-rows { justify-content: end; }
+.ov-rows:empty { display: none; }
+.ov-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  letter-spacing: 0.02em;
+}
+.ov-val { font-weight: 600; white-space: nowrap; }
+.ov-val small { font-weight: 400; color: rgb(242 244 248 / 0.65); margin-left: 6px; font-size: 12px; }
+.ov-val.ov-row-fps { font-size: 20px; line-height: 1.1; }
+.ov-val.ov-row-music { font-weight: 400; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.warn { color: #ffc861; }
+.hot { color: #ff6b6b; }
+
+.ov-note {
+  margin-top: 5px;
+  max-width: 240px;
+  font-size: 11.5px;
+  color: rgb(242 244 248 / 0.75);
+}
+.ov-rows:empty + .ov-note,
+.ov-game:empty + .ov-rows:empty + .ov-note { margin-top: 0; }

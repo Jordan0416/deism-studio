@@ -46,6 +46,7 @@ After that the app is its own loader. Each time it opens it checks GitHub, and i
 - **Undo/redo** (`Ctrl+Z` / `Ctrl+Shift+Z`) for every curve change, including preset switches.
 - **System tray** menu with Bypass, preset switching and Quit, plus optional **close to tray**.
 - **Optional global hotkeys:** `Ctrl+Alt+B` toggles bypass and `Ctrl+Alt+P` goes to the next preset, even in a game. Off by default.
+- **In-game overlay:** live FPS, CPU/GPU load and temperatures in a corner of the game, with `Ctrl+Alt+O` to hide it. It's a see-through window over the game, not hooked into it (see Game profiles → In-game overlay).
 - **Accent themes:** Blue (default), Violet, Mint, Amber.
 - **Measured overlay.** The latest Processing-check result is drawn over the curve.
 - **Restrained futuristic look:**
@@ -275,6 +276,17 @@ Each time a game with a profile runs, Deism Studio records a session and shows i
 - A chart per session (fps, GPU % and CPU % over time, with the refresh rate drawn in). Sessions under 20 seconds are dropped; the last 200 are kept in `perf-sessions.json`. Each can be deleted.
 
 **FPS counting** uses Intel's [PresentMon](https://github.com/GameTechDev/PresentMon) 2.6.1 (MIT, signed by Intel). **Turn on FPS counting** downloads it from the official GitHub release, checks its SHA-256 (`809c3396…2845a`), and, after one Windows permission prompt, adds your account to Windows' built-in **Performance Log Users** group, which lets PresentMon read frame times through Windows' event tracing without running as administrator. It takes effect after signing out and in once. PresentMon runs only while a profiled game runs, watches only that game's process, and doesn't log input. Without it, sessions still record GPU/CPU load and temperatures.
+
+### In-game overlay
+
+While a game with a profile runs, a small panel in a corner of the game shows the live **FPS**, **CPU** and **GPU load** and **temperatures** (the same numbers Performance tracking records, updated every second). Temperatures turn yellow, then red, when they get high. It's set up in the **In-game overlay** card on the Games page:
+- On by default; the switch turns it off.
+- **Corner:** top left (default), top right, bottom left or bottom right of the screen the game is on.
+- **What it shows:** FPS, CPU load, GPU load, temperatures, a clock, and the song playing (from Windows' media controls).
+- **Show preview** shows it for 8 seconds with sample numbers, without a game.
+- <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>O</kbd> hides it for the rest of that game, and shows it again. The next game starts with it shown. The hotkey is registered only while the overlay is on (and not in test mode).
+
+How it works: the overlay is a separate see-through window that stays on top of the game. Clicks pass through it, it never takes focus away from the game, and it has no taskbar button. Nothing is injected into the game and the game's memory isn't read, so anti-cheat (Vanguard, BattlEye, Easy Anti-Cheat) has nothing to flag. The trade-off: it shows over games in **borderless** or **windowed** mode, but a game in **exclusive fullscreen** draws over it. The overlay is hidden while Deism Studio's own window is in front, and it goes on the screen of the window in front when the game starts.
 ## Audio & mixer
 
 The Audio page uses Windows Core Audio, so it works on any PC and with any device Windows sees (USB headsets, audio interfaces, mixers, Bluetooth, HDMI/DisplayPort monitors):
@@ -707,6 +719,7 @@ If nothing changes audibly while the badge says *Connected*:
 | `DEISM_STUDIO_FILES_ROOT` | Test mode only: Big files looks only in this folder, and Remove deletes the fixture file instead of using the real Recycle Bin. App updates are always simulated in test mode (winget is never run). |
 | `DEISM_STUDIO_GAMECFG_ROOT` | Test mode only: game settings files are read from this folder (sub-folders `Documents`, `LocalAppData`, `Steam`). In test mode without it, none are read. |
 | `DEISM_STUDIO_FAKE_GAME` | Test mode only: a program name (for example `RainbowSix.exe`) added to Gaming Boost's made-up process list. In test mode, Boost never reads or changes real process priorities. Performance tracking uses simulated frame times and GPU readings in test mode (PresentMon and `nvidia-smi` are never run), and keeps sessions of 5 seconds or more. |
+| `DEISM_STUDIO_E2E_OVERLAY` | Test mode only: `1` lets the in-game overlay window be made, for `e2e/overlay.spec.ts`. Off by default, so other tests see only the main window. |
 | `DEISM_STUDIO_REAL_ART` | Test mode only: `1` lets game pictures and site icons download as in normal use (read-only), for the picture check in `e2e/pictures.spec.ts` (run with `DEISM_E2E_REAL_ART=1`). Off by default, so tests never touch the internet. |
 
 Automated tests always set both, so they never touch the real Equalizer APO config or your real profile.
@@ -718,10 +731,13 @@ What was run on the development PC (Windows 10 Pro 19045, Node 24.15, Electron 4
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | passes |
-| `npm test`: 462 Vitest tests in 30 files | all pass |
+| `npm test`: 476 Vitest tests in 31 files | all pass |
+| In-game overlay (unit, fake window) | numbers rounded, temperatures warn/hot, only the chosen items, a missing GPU or FPS counting off handled, clock 12/24 h, song text kept to one plain line; each corner and a screen to the left; settings default, validated and cleaned on load; the window is made only for a game, hidden over Deism Studio itself, when switched off or locked; the hotkey hides it for one game with a note, the next game shows it; the preview ends by itself; only changes are sent; it re-claims the top every 3 s; music is read only when shown |
+| In-game overlay e2e (simulated game) | card defaults; Show preview opened a visible, always-on-top window that can't take focus, with sample numbers, then it closed by itself; with the game running it showed the game's live FPS and load; another corner moved the window; ticking Clock and unticking CPU load changed the rows; switching it off hid it; closing the game hid it |
+| Foreground window lookup (read-only, development PC) | `GetForegroundWindow` + `GetWindowRect` returned the front window (1920 × 1080 at 0,0) |
 | Bug-fix pass (unit) | PC check: several first requests at once make one owner key and keep every check; a key file that can't be opened is set aside, never written over. Performance: an fps held at the screen's refresh rate with the GPU under 80% reads as capped, not CPU-limited. Fans: one curve update at a time, and Auto chosen during an update wins. Lighting: devices OpenRGB finds late are picked up, edits keep custom mode, colours go back to the right device after a reorder, two connects at once make one client. Threat hunt: a Microsoft-signed `cmd.exe` renamed to `sethc.exe` is caught by its version-info name (the real tools' names, such as Narrator's `SR.exe`, are not flagged); the Process Explorer / VS debugger exceptions no longer match a mere mention; a DLL or script run from AppData through `rundll32` or PowerShell is reported; the fan helper task is trusted only with its exact command. Connection check: ping times read in French, Russian (also as streamed bytes) and Spanish; failed DNS lookups warn; it can't run during a speed test |
 | Real sign-in screen tools (read-only, development PC) | version-info names: `sethc.exe`, `utilman2.exe`, `osk.exe`, `ScreenMagnifier.exe`, `SR.exe`, `DisplaySwitch`, `ATBroker.exe`; none flagged |
-| `npm run test:e2e` (test mode, fixtures) | 28 passed, 1 skipped (the opt-in picture check); layout audit: no problems |
+| `npm run test:e2e` (test mode, fixtures) | 30 passed, 1 skipped (the opt-in picture check); layout audit (including the new overlay card): no problems |
 | Performance tracking (unit) | 1% low is the average of the slowest 1% of frames; bottleneck rules; tips (frame cap 3 fps under the refresh rate, stutter, heat); "did my change help" weighted by play time and only with 60 s+ sessions on both sides; `nvidia-smi` and PresentMon 1.x/2.x output parsed; a tracker with fake frames recorded a 250 fps, GPU-limited session and kept it on disk |
 | Performance tracking e2e (simulated frames and GPU) | the Games page showed the live game with its fps; after the game closed, a session tile opened a dialog with stats, a chart and tips; the game's FPS & stats tab showed the last session; Home showed "Playing Rainbow Six Siege · N fps", the game tile marked Playing now and the live Performance widget |
 | Home e2e | empty Your games state, Temperatures from the fake fan helper (CPU 48 °C, Cool), a widget made full width and back (saved in settings), the picture picker |
@@ -833,6 +849,8 @@ The main e2e tests cover:
 
 ### Not verified / known limits
 
+- **In-game overlay over a real game:** tested over a simulated game in test mode, not yet over a real game on this PC. It can't show over exclusive-fullscreen games (see In-game overlay); some games also take the topmost spot for themselves, which the overlay re-claims every 3 seconds.
+
 - **Appearance vs. Deism:** web searches found no public screenshots, docs or listings for a Deism audio app, so it can't be compared. The UI is original. Send screenshots to refine it.
 - **Audible effect:**
   - What's verified: Benchmark proves Equalizer APO's engine loads and applies the configuration it would load for real playback.
@@ -881,8 +899,8 @@ The main e2e tests cover:
 ```
 src/shared/    pure logic (eq, config-block, presets, ipc validators, types)
 src/main/      Electron main: main.ts, ipc.ts, controller.ts, store.ts, errors.ts, apo/*
-src/preload/   contextBridge API
-src/renderer/  UI
+src/preload/   contextBridge API (overlay-preload.ts: the overlay can only receive updates)
+src/renderer/  UI (overlay.html/.ts/.css: the in-game overlay page)
 src/relay/     PC check relay (Cloudflare Worker; built to dist/relay-worker.js)
 resources/     elevated-helper.ps1 (shipped as an extra resource), DeismPCCheck.ps1 (the PC checker, built into the relay and the app)
 build/         icon.png / icon.ico (generated), installer.nsh (uninstall hook)

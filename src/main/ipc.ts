@@ -154,6 +154,8 @@ export interface IpcHooks {
   icons: IconService;
   lhm: LhmManager;
   perf: PerfTracker;
+  /** In-game overlay: show a preview for a few seconds. */
+  overlayPreview: () => void;
   pc: PcCheckService;
   /** Save dialog for a check file (test mode: a file in the data folder). */
   saveCheckFile: (name: string, text: string) => Promise<string | null>;
@@ -376,6 +378,7 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
   // ----- notification center ----------------------------------------------------------------
   handle(IPC.perfState, async (a) => (vNone(a), hooks.perf.refreshFps()), true);
   handle(IPC.perfEnableFps, (a) => (vNone(a), hooks.perf.enableFps()));
+  handle(IPC.overlayPreview, (a) => (vNone(a), hooks.overlayPreview()));
   handle(IPC.perfRemove, (a) => {
     const r = vPerfRemove(a);
     return hooks.perf.remove(r.id, r.profileId);

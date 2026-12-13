@@ -6,6 +6,7 @@ import { type FanCurve, cleanCurve } from './fancurve';
 import { type LightingConfig, cleanLighting } from './lighting';
 import { ValidationError, parseCurve, type EqCurve } from './eq';
 import { isPresetId, isUserPresetId, sanitizePresetName } from './presets';
+import { cleanOverlayItems, isOverlayCorner } from './overlay';
 import { MAX_URL_INPUT, SEARCH_ENGINES, type SearchEngine } from './browser-url';
 import { ACCENTS, type Accent, BACKGROUNDS, type BackgroundStyle, BOOLEAN_SETTINGS, type FixId, type FolderKind, type ProtectionId, type Settings, type TweakId, TWEAK_IDS, WIDGETS, type WidgetId, isHomeBackdrop } from './types';
 
@@ -183,6 +184,9 @@ export const IPC = {
   perfEnableFps: 'ds:perf-enable-fps',
   perfRemove: 'ds:perf-remove',
   perfChanged: 'ds:perf-changed',
+  // in-game overlay
+  overlayPreview: 'ds:overlay-preview',
+  overlayUpdate: 'ds:overlay-update',
   // real pictures (site icons, program icons)
   icon: 'ds:icon',
   // main -> renderer
@@ -298,7 +302,7 @@ export function cleanWidgets(v: unknown[]): WidgetId[] {
 
 export function vSettingsPatch(v: unknown): Partial<Settings> {
   const o = obj(v, 'settings');
-  onlyKeys(o, [...BOOLEAN_SETTINGS, 'accent', 'searchEngine', 'background', 'motion', 'preferredOutput', 'preferredInput', 'userName', 'dashWidgets', 'wideWidgets', 'homeBackdrop', 'notes'], 'settings');
+  onlyKeys(o, [...BOOLEAN_SETTINGS, 'accent', 'searchEngine', 'background', 'motion', 'preferredOutput', 'preferredInput', 'userName', 'dashWidgets', 'wideWidgets', 'homeBackdrop', 'notes', 'overlayCorner', 'overlayItems'], 'settings');
   const out: Partial<Settings> = {};
   if ('userName' in o) {
     if (typeof o.userName !== 'string' || o.userName.length > 200) throw new ValidationError('Name must be text');
@@ -315,6 +319,14 @@ export function vSettingsPatch(v: unknown): Partial<Settings> {
   if ('wideWidgets' in o) {
     if (!Array.isArray(o.wideWidgets) || o.wideWidgets.length > 40) throw new ValidationError('Unknown widgets');
     out.wideWidgets = cleanWidgets(o.wideWidgets);
+  }
+  if ('overlayCorner' in o) {
+    if (!isOverlayCorner(o.overlayCorner)) throw new ValidationError('Unknown corner');
+    out.overlayCorner = o.overlayCorner;
+  }
+  if ('overlayItems' in o) {
+    if (!Array.isArray(o.overlayItems) || o.overlayItems.length > 20) throw new ValidationError('Unknown overlay items');
+    out.overlayItems = cleanOverlayItems(o.overlayItems);
   }
   if ('homeBackdrop' in o) {
     if (!isHomeBackdrop(o.homeBackdrop)) throw new ValidationError('Unknown backdrop');

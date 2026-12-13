@@ -1,4 +1,4 @@
-import { BrowserWindow, Menu, Notification, Tray, app, clipboard, dialog, globalShortcut, nativeImage, safeStorage, session, shell } from 'electron';
+import { BrowserWindow, Menu, Notification, Tray, app, clipboard, dialog, globalShortcut, nativeImage, safeStorage, screen, session, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
 import * as path from 'node:path';
@@ -92,6 +92,9 @@ import { epicArtFromLauncher, exeIconIco, fileReader, findGameIconFile, realLoca
 import { IconService } from './icons';
 import { WATCH_SERVICES } from '../shared/watch';
 import { DryRunMedia, WindowsMedia } from './audio/media';
+import { OverlayManager, type OverlayWindow } from './overlay';
+import { OVERLAY_HOTKEY, OVERLAY_HOTKEY_LABEL, type OverlayView, type Rect } from '../shared/overlay';
+import { foregroundRect } from './system/native';
 
 const CLEANUP_FLAG = '--uninstall-cleanup';
 const isCleanup = process.argv.includes(CLEANUP_FLAG);
@@ -171,12 +174,70 @@ let mainWindow: BrowserWindow | null = null;
 let browser: BrowserManager | null = null;
 let tray: Tray | null = null;
 let quitting = false;
+let overlay: OverlayManager | null = null;
 
 const rendererFile = path.join(__dirname, '..', 'renderer', 'index.html');
 const rendererUrl = pathToFileURL(rendererFile).toString();
 const send = (channel: string, payload: unknown) => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
 };
+
+const overlayFile = path.join(__dirname, '..', 'renderer', 'overlay.html');
+
+/** The overlay's window: never takes focus, clicks go through to the game, no taskbar button. */
+function makeOverlayWindow(b: Rect): OverlayWindow {
+  const w = new BrowserWindow({
+    ...b,
+    show: false,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    focusable: false,
+    skipTaskbar: true,
+    hasShadow: false,
+    alwaysOnTop: true,
+    title: 'Deism Studio overlay',
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload', 'overlay-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      spellcheck: false,
+      devTools: false,
+      backgroundThrottling: false,
+    },
+  });
+  w.setIgnoreMouseEvents(true);
+  w.setAlwaysOnTop(true, 'screen-saver');
+  let loaded = false;
+  let pending: OverlayView | null = null;
+  w.webContents.once('did-finish-load', () => {
+    loaded = true;
+    if (pending && !w.isDestroyed()) w.webContents.send(IPC.overlayUpdate, pending);
+  });
+  void w.loadFile(overlayFile);
+  return {
+    isDestroyed: () => w.isDestroyed(),
+    isVisible: () => w.isVisible(),
+    showInactive: () => w.showInactive(),
+    hide: () => w.hide(),
+    destroy: () => w.destroy(),
+    getBounds: () => w.getBounds(),
+    setBounds: (r) => w.setBounds(r),
+    setAlwaysOnTop: (on, level) => w.setAlwaysOnTop(on, level),
+    moveTop: () => w.moveTop(),
+    send: (v) => {
+      pending = v;
+      if (loaded && !w.isDestroyed()) w.webContents.send(IPC.overlayUpdate, v);
+    },
+  };
+}
 
 function showWindow(): void {
   if (!mainWindow) return;
@@ -228,13 +289,17 @@ function createTray(ctrl: Controller): void {
 
 function applyHotkeys(ctrl: Controller, access: AccessManager): void {
   globalShortcut.unregisterAll();
-  if (!ctrl.settings.globalHotkeys || !access.isUnlocked) return;
+  if (!access.isUnlocked) return;
   const failed: string[] = [];
-  const reg = (accel: string, fn: () => void) => {
-    if (!globalShortcut.register(accel, fn)) failed.push(accel);
+  const reg = (accel: string, fn: () => void, label = accel) => {
+    if (!globalShortcut.register(accel, fn)) failed.push(label);
   };
-  reg('CommandOrControl+Alt+B', () => void pushState(ctrl, ctrl.setBypass(!ctrl.bypassed)));
-  reg('CommandOrControl+Alt+P', () => void pushState(ctrl, ctrl.cyclePreset()));
+  if (ctrl.settings.globalHotkeys) {
+    reg('CommandOrControl+Alt+B', () => void pushState(ctrl, ctrl.setBypass(!ctrl.bypassed)));
+    reg('CommandOrControl+Alt+P', () => void pushState(ctrl, ctrl.cyclePreset()));
+  }
+  // The overlay's own hotkey, whenever the overlay is on (not in test mode: tests must not take keys from the user's PC).
+  if (ctrl.settings.overlay && overlay && !testMode) reg(OVERLAY_HOTKEY, () => overlay?.toggle(), OVERLAY_HOTKEY_LABEL);
   if (failed.length) ctrl.addNotices([{ level: 'warning', message: `These hotkeys are already used by another program: ${failed.join(', ')}` }]);
 }
 
@@ -276,6 +341,8 @@ function createWindow(ctrl: Controller): void {
     }
   });
   mainWindow.on('closed', () => {
+    // The overlay window must not keep the app running once the main window is gone.
+    overlay?.close();
     browser?.destroy();
     browser = null;
     mainWindow = null;
@@ -600,6 +667,7 @@ if (isCleanup) {
         const full = perf.rev !== perfRevSent;
         perfRevSent = perf.rev;
         send(IPC.perfChanged, full ? st : { ...st, sessions: null });
+        overlay?.refresh();
       },
       tickMs: testMode ? 1000 : undefined,
       minSeconds: testMode ? 5 : undefined,
@@ -615,6 +683,29 @@ if (isCleanup) {
       }, () => undefined);
     }, 10_000).unref();
     app.on('before-quit', () => void perf.flush());
+    // In-game overlay: a see-through, click-through window on top of the game (nothing is injected into it).
+    // Test mode: only for the overlay's own e2e test, so other tests see just the main window.
+    const overlayOk = !testMode || process.env.DEISM_STUDIO_E2E_OVERLAY === '1';
+    let screenAt = 0;
+    let screenRect: Rect | null = null;
+    overlay = new OverlayManager({
+      settings: () => store.get().settings,
+      live: () => perf.state().live,
+      media: () => media.state(false),
+      allowed: () => overlayOk && access.isUnlocked,
+      // (Test mode: whether the test window has focus depends on the PC running the tests; the rule is unit-tested.)
+      appFocused: () => !testMode && Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()),
+      // The screen the game is on (the window in front), looked up at most every 5 seconds.
+      screenFor: () => {
+        if (screenRect && Date.now() - screenAt < 5000) return screenRect;
+        const r = testMode ? null : foregroundRect();
+        const own = r && mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused();
+        screenRect = (r && !own ? screen.getDisplayMatching(screen.screenToDipRect(null, r)) : screen.getPrimaryDisplay()).bounds;
+        screenAt = Date.now();
+        return screenRect;
+      },
+      create: (b) => makeOverlayWindow(b),
+    });
     // Notification center: everything that needs attention, in one list.
     let appUpdateCache: { at: number; drafts: AlertDraft[] } | null = null;
     const alerts = new AlertCenter(path.join(dataDir, 'alerts.json'), {
@@ -721,6 +812,7 @@ if (isCleanup) {
     registerIpc(ctrl, () => mainWindow, rendererUrl, {
       lhm,
       perf,
+      overlayPreview: () => overlay?.preview(),
       pc,
       saveCheckFile: async (name, text) => {
         if (testMode) {
@@ -807,6 +899,7 @@ if (isCleanup) {
       afterChange: () => refreshTray(ctrl),
       onSettings: () => {
         applyHotkeys(ctrl, access);
+        overlay?.refresh();
         void games.poll();
         syncAi();
       },
@@ -890,6 +983,7 @@ if (isCleanup) {
           audio.close();
           media.close();
           void ai.stop();
+          overlay?.close();
           clearTimeout(fallback);
           // Re-quit on a later tick; app.quit() inside will-quit processing is ignored.
           setTimeout(() => app.quit(), 0);

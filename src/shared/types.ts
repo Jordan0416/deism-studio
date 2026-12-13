@@ -1,6 +1,7 @@
 import type { SearchEngine } from './browser-url';
 import type { DiffLine } from './config-block';
 import type { EqCurve } from './eq';
+import { DEFAULT_OVERLAY_ITEMS, type OverlayCorner, type OverlayItem } from './overlay';
 import type { Preset } from './presets';
 
 export type Accent = 'cyan' | 'violet' | 'mint' | 'amber';
@@ -61,6 +62,11 @@ export interface Settings {
   updateOnLaunch: boolean;
   /** Show a Windows notification for crashes, threats and other urgent alerts while the app is in the background. */
   desktopAlerts: boolean;
+  /** In-game overlay (FPS, load, temperatures) over the game being played. */
+  overlay: boolean;
+  overlayCorner: OverlayCorner;
+  /** What the overlay shows, in display order. */
+  overlayItems: OverlayItem[];
 }
 
 export const WIDGETS = ['health', 'music', 'usage', 'boost', 'sound', 'apo', 'storage', 'links', 'notes', 'security', 'fans', 'network', 'game', 'check', 'info', 'games', 'perf', 'temps'] as const;
@@ -74,7 +80,7 @@ export const isHomeBackdrop = (v: unknown): v is HomeBackdrop => v === 'none' ||
 export type BackgroundStyle = 'topo' | 'dots' | 'ridges' | 'grain' | 'static';
 export const BACKGROUNDS: readonly BackgroundStyle[] = ['topo', 'dots', 'ridges', 'grain', 'static'];
 
-export const BOOLEAN_SETTINGS = ['autoHeadroom', 'liveApply', 'curveIncludesPreamp', 'globalHotkeys', 'closeToTray', 'allowSystemChanges', 'autoProfiles', 'introAnimation', 'onboarded', 'gamingBoost', 'clock24', 'skipSecurityConfirm', 'keepSecurityChoices', 'aiBridge', 'titleScreen', 'updateOnLaunch', 'desktopAlerts'] as const;
+export const BOOLEAN_SETTINGS = ['autoHeadroom', 'liveApply', 'curveIncludesPreamp', 'globalHotkeys', 'closeToTray', 'allowSystemChanges', 'autoProfiles', 'introAnimation', 'onboarded', 'gamingBoost', 'clock24', 'skipSecurityConfirm', 'keepSecurityChoices', 'aiBridge', 'titleScreen', 'updateOnLaunch', 'desktopAlerts', 'overlay'] as const;
 
 export const DEFAULT_SETTINGS: Settings = Object.freeze({
   autoHeadroom: true,
@@ -105,6 +111,9 @@ export const DEFAULT_SETTINGS: Settings = Object.freeze({
   titleScreen: true,
   updateOnLaunch: true,
   desktopAlerts: true,
+  overlay: true,
+  overlayCorner: 'top-left',
+  overlayItems: [...DEFAULT_OVERLAY_ITEMS],
 });
 
 export interface UpdateStatus {

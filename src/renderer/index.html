@@ -628,6 +628,29 @@
           <article class="card" id="games-detected" hidden></article>
           <div class="profile-list" id="games-list"></div>
           <article class="card perf-card" id="games-perf" aria-labelledby="games-perf-h"></article>
+          <article class="card overlay-card" aria-labelledby="games-overlay-h">
+            <div class="card-head"><h2 id="games-overlay-h">In-game overlay</h2><span class="badge" id="overlay-badge"></span><button type="button" class="btn small push" id="overlay-preview">Show preview</button></div>
+            <label class="setting">
+              <input type="checkbox" role="switch" class="switch" id="set-overlay" />
+              <span>
+                <strong>Show it while you play</strong>
+                <span class="muted">FPS, CPU and GPU load and temperatures in a corner of the game. <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>O</kbd> hides or shows it.</span>
+              </span>
+            </label>
+            <div class="overlay-opts">
+              <label class="field-inline">
+                <span>Corner</span>
+                <select id="overlay-corner" aria-label="Overlay corner">
+                  <option value="top-left">Top left</option>
+                  <option value="top-right">Top right</option>
+                  <option value="bottom-left">Bottom left</option>
+                  <option value="bottom-right">Bottom right</option>
+                </select>
+              </label>
+              <div class="overlay-items" id="overlay-items" role="group" aria-label="What the overlay shows"></div>
+            </div>
+            <p class="muted small">It's a see-through window on top of the game, not hooked into it, so anti-cheat (Vanguard, BattlEye, Easy Anti-Cheat) has nothing to flag. It shows over games in <strong>borderless</strong> or <strong>windowed</strong> mode; in exclusive fullscreen the game draws over it. FPS needs FPS counting turned on above.</p>
+          </article>
           <article class="card" aria-labelledby="games-logi">
             <div class="card-head"><h2 id="games-logi">Logitech G HUB scripts</h2><button type="button" class="btn small" id="logi-open" hidden>Open G HUB</button></div>
             <ol class="logi-steps muted small"><li>In G HUB, select the game's profile (or Desktop).</li><li>Open the profile menu and choose <strong>Scripting</strong>, then <strong>Create a new Lua script</strong>.</li><li>Paste the script, then <strong>Script &gt; Save and run</strong> (Ctrl+S). It runs while that profile is active.</li></ol>

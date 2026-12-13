@@ -11,6 +11,7 @@ import { SEARCH_ENGINES, type SearchEngine } from '../shared/browser-url';
 import { parseGameProfile } from '../shared/system';
 import { ACCENTS, type Accent, BACKGROUNDS, type BackgroundStyle, BOOLEAN_SETTINGS, DEFAULT_SETTINGS, type GameProfile, isHomeBackdrop, type Notice, type Settings } from '../shared/types';
 import { cleanName, cleanNotes, cleanWidgets } from '../shared/ipc';
+import { cleanOverlayItems, isOverlayCorner } from '../shared/overlay';
 import { type FsLike, atomicWrite, nodeFs, readOptional } from './apo/fsops';
 
 export interface PersistedData {
@@ -30,7 +31,7 @@ export function defaultData(): PersistedData {
     bypass: false,
     activePresetId: 'builtin:flat',
     userPresets: [],
-    settings: { ...DEFAULT_SETTINGS, dashWidgets: [...DEFAULT_SETTINGS.dashWidgets], wideWidgets: [...DEFAULT_SETTINGS.wideWidgets] },
+    settings: { ...DEFAULT_SETTINGS, dashWidgets: [...DEFAULT_SETTINGS.dashWidgets], wideWidgets: [...DEFAULT_SETTINGS.wideWidgets], overlayItems: [...DEFAULT_SETTINGS.overlayItems] },
     gameProfiles: [],
   };
 }
@@ -85,6 +86,8 @@ export function sanitizeData(raw: unknown, notices: Notice[]): PersistedData {
     if (Array.isArray(s.dashWidgets)) d.settings.dashWidgets = cleanWidgets(s.dashWidgets);
     if (Array.isArray(s.wideWidgets)) d.settings.wideWidgets = cleanWidgets(s.wideWidgets);
     if (isHomeBackdrop(s.homeBackdrop)) d.settings.homeBackdrop = s.homeBackdrop;
+    if (isOverlayCorner(s.overlayCorner)) d.settings.overlayCorner = s.overlayCorner;
+    if (Array.isArray(s.overlayItems)) d.settings.overlayItems = cleanOverlayItems(s.overlayItems);
   }
   if (Array.isArray(o.gameProfiles)) {
     for (const g of o.gameProfiles.slice(0, 100)) {
@@ -147,7 +150,7 @@ export class Store {
       ...this.data,
       curve: cloneCurve(this.data.curve),
       userPresets: this.data.userPresets.map((p) => ({ ...p, curve: cloneCurve(p.curve) })),
-      settings: { ...this.data.settings, dashWidgets: [...this.data.settings.dashWidgets], wideWidgets: [...this.data.settings.wideWidgets] },
+      settings: { ...this.data.settings, dashWidgets: [...this.data.settings.dashWidgets], wideWidgets: [...this.data.settings.wideWidgets], overlayItems: [...this.data.settings.overlayItems] },
       gameProfiles: this.data.gameProfiles.map((g) => ({ ...g, exes: [...g.exes], rgb: { ...g.rgb }, display: { ...g.display } })),
     };
   }

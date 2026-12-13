@@ -48,6 +48,21 @@ await Promise.all([
   }),
   build({
     ...common,
+    entryPoints: [join(root, 'src/preload/overlay-preload.ts')],
+    outfile: join(dist, 'preload/overlay-preload.js'),
+    platform: 'node',
+    format: 'cjs',
+    external: ['electron'],
+  }),
+  build({
+    ...common,
+    entryPoints: [join(root, 'src/renderer/overlay.ts')],
+    outfile: join(dist, 'renderer/overlay.js'),
+    platform: 'browser',
+    format: 'iife',
+  }),
+  build({
+    ...common,
     entryPoints: [join(root, 'src/renderer/app.ts')],
     outfile: join(dist, 'renderer/app.js'),
     platform: 'browser',
@@ -55,7 +70,7 @@ await Promise.all([
   }),
 ]);
 
-for (const f of ['index.html', 'styles.css']) {
+for (const f of ['index.html', 'styles.css', 'overlay.html', 'overlay.css']) {
   cpSync(join(root, 'src/renderer', f), join(dist, 'renderer', f));
 }
 console.log('build complete -> dist/');
