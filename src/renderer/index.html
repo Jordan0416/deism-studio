@@ -124,7 +124,10 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5.5c0 4.6 3 8 7 9.5 4-1.5 7-4.9 7-9.5V6z" /><path d="m9 12 2.2 2.2L15.5 10" /></svg>
             <span>Security</span>
           </button>
-          <button class="nav-item" data-nav="system" type="button">
+          <button class="nav-item" data-nav="pccheck" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /><circle cx="11" cy="10" r="2.6" /><path d="m13 12 2.2 2.2" /></svg>
+            <span>PC check</span>
+          </button>          <button class="nav-item" data-nav="system" type="button">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" /><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4" /></svg>
             <span>System</span>
           </button>
@@ -740,6 +743,41 @@
           </article>
         </section>
 
+        <!-- PC check -->
+        <section class="page" data-page="pccheck" aria-labelledby="h-pccheck">
+          <header class="page-head row">
+            <div>
+              <p class="eyebrow">PC</p>
+              <h1 id="h-pccheck">PC check</h1>
+              <p class="lede">Check someone's PC for cheats, loaders and spoofers. Send them a link; with their OK it lists downloads, deleted files, recently opened files, running programs and drivers. The report is encrypted to this PC, and their IP address, user name and PC name are never sent.</p>
+            </div>
+            <div class="toolbar">
+              <button class="btn" type="button" id="pc-import">Open report file</button>
+              <button class="btn primary" type="button" id="pc-sync">Get new reports</button>
+            </div>
+          </header>
+          <article class="card">
+            <div class="card-head"><h2 id="pc-checks-h">Checks</h2><span class="badge" id="pc-checks-count"></span></div>
+            <form class="pc-new" id="pc-new">
+              <label class="sr-only" for="pc-label">Who is it for?</label>
+              <input id="pc-label" type="text" spellcheck="false" maxlength="60" placeholder="Who is it for? (e.g. a scrim opponent)" autocomplete="off" />
+              <button class="btn primary" type="submit" id="pc-create">New check link</button>
+            </form>
+            <div id="pc-checks"></div>
+          </article>
+          <article class="card">
+            <div class="card-head"><h2 id="pc-reports-h">Reports</h2><span class="badge" id="pc-sync-badge"></span></div>
+            <div id="pc-reports"></div>
+          </article>
+          <article class="card pc-view-card" id="pc-view-card" hidden>
+            <div class="card-head"><h2 id="pc-view-h">Report</h2><button class="btn small" type="button" id="pc-view-close">Close</button></div>
+            <div id="pc-view"></div>
+          </article>
+          <article class="card">
+            <div class="card-head"><h2 id="pc-relay-h">Relay</h2><span class="badge" id="pc-relay-badge"></span></div>
+            <div id="pc-relay"></div>
+          </article>
+        </section>
         <!-- Lighting -->
         <section class="page" data-page="lighting" aria-labelledby="h-lighting">
           <header class="page-head row">

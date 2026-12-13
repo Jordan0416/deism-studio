@@ -50,6 +50,12 @@ import {
   vLatency,
   vMeasure,
   vNone,
+  PC_LINKS,
+  vPcCheckId,
+  vPcCopy,
+  vPcLink,
+  vPcReportId,
+  vPcText,
   vOpenTarget,
   vSetTweak,
   vWindowAction,
@@ -88,6 +94,7 @@ import type { GameLibrary } from './games/library';
 import type { BoostService } from './system/boost';
 import { type IconService, exeFromCommand } from './icons';
 import type { LhmManager } from './system/lhm';
+import type { PcCheckService } from './pccheck/service';
 import { WATCH_SERVICES } from '../shared/watch';
 import { QUICK_LINKS } from '../shared/browser-url';
 import { vCpuPriority, vNvChange } from '../shared/nvidia';
@@ -147,6 +154,12 @@ export interface IpcHooks {
   icons: IconService;
   lhm: LhmManager;
   perf: PerfTracker;
+  pc: PcCheckService;
+  /** Save dialog for a check file (test mode: a file in the data folder). */
+  saveCheckFile: (name: string, text: string) => Promise<string | null>;
+  /** Open dialog for a report file the person sent back. */
+  pickReportFile: () => Promise<string | null>;
+  openExternal: (url: string) => Promise<void>;
 }
 
 export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | null, rendererUrlPrefix: string, hooks: IpcHooks): void {
@@ -466,6 +479,37 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
 
   handle(IPC.copyText, (a) => (hooks.copyText(vCopyText(a)), true), true);
 
+  // ----- PC check -------------------------------------------------------------------
+  const pc = hooks.pc;
+  handle(IPC.pcState, (a) => (vNone(a), pc.state()), true);
+  handle(IPC.pcSetRelay, (a) => pc.setRelay(vPcText(a, 200, 'Relay address')));
+  handle(IPC.pcTestRelay, (a) => (vNone(a), pc.testRelay()));
+  handle(IPC.pcCreate, (a) => pc.createCheck(vPcText(a, 60, 'Name')));
+  handle(IPC.pcDeleteCheck, (a) => pc.deleteCheck(vPcCheckId(a)));
+  handle(IPC.pcCopy, async (a) => {
+    const c = vPcCopy(a);
+    if (c.what === 'secret') hooks.copyText(await pc.secret());
+    else if (c.what === 'relay') hooks.copyText(pc.relayCode());
+    else {
+      const link = (await pc.state()).checks.find((x) => x.id === c.id)?.link;
+      if (!link) throw new ValidationError('Set up the relay first, or save the check as a file.');
+      hooks.copyText(link);
+    }
+    return true;
+  }, true);
+  handle(IPC.pcSaveFile, async (a) => {
+    const f = await pc.checkFile(vPcCheckId(a));
+    return hooks.saveCheckFile(f.name, f.text);
+  });
+  handle(IPC.pcImport, async (a) => {
+    vNone(a);
+    const file = await hooks.pickReportFile();
+    return file ? pc.importFile(file) : null;
+  });
+  handle(IPC.pcSync, (a) => (vNone(a), pc.sync()));
+  handle(IPC.pcReport, (a) => pc.report(vPcReportId(a)), true);
+  handle(IPC.pcDeleteReport, (a) => pc.deleteReport(vPcReportId(a)));
+  handle(IPC.pcOpen, async (a) => (await hooks.openExternal(PC_LINKS[vPcLink(a)]), true), true);
   // ----- game pictures --------------------------------------------------------------
   handle(IPC.gamesArt, (a) => hooks.art.get(vArtQuery(a)), true);
   // Real pictures: URLs and program paths come from the app's own lists and detection.

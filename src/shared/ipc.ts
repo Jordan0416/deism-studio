@@ -120,6 +120,18 @@ export const IPC = {
   speedProgress: 'ds:speed-progress',
   linkProgress: 'ds:link-progress',
   linkDiag: 'ds:link-diag',
+  pcState: 'ds:pc-state',
+  pcSetRelay: 'ds:pc-set-relay',
+  pcTestRelay: 'ds:pc-test-relay',
+  pcCreate: 'ds:pc-create',
+  pcDeleteCheck: 'ds:pc-delete-check',
+  pcCopy: 'ds:pc-copy',
+  pcSaveFile: 'ds:pc-save-file',
+  pcImport: 'ds:pc-import',
+  pcSync: 'ds:pc-sync',
+  pcReport: 'ds:pc-report',
+  pcDeleteReport: 'ds:pc-delete-report',
+  pcOpen: 'ds:pc-open',
   copyText: 'ds:copy-text',
   updateSkip: 'ds:update-skip',
   mediaState: 'ds:media-state',
@@ -618,4 +630,36 @@ export function vSearchText(v: unknown): string {
 export function vAudioVolumeOnly(v: unknown): number {
   if (typeof v !== 'number' || !Number.isFinite(v)) throw new ValidationError('Volume must be a number');
   return Math.round(Math.min(100, Math.max(0, v)));
+}
+
+// ----- PC check -----------------------------------------------------------
+export const PC_LINKS = {
+  cloudflare: 'https://dash.cloudflare.com/sign-up/workers-and-pages',
+  githubRepo: 'https://github.com/new',
+  githubToken: 'https://github.com/settings/personal-access-tokens/new',
+} as const;
+export type PcLink = keyof typeof PC_LINKS;
+export function vPcLink(v: unknown): PcLink {
+  if (typeof v === 'string' && Object.hasOwn(PC_LINKS, v)) return v as PcLink;
+  throw new ValidationError('Unknown link');
+}
+export function vPcCheckId(v: unknown): string {
+  if (typeof v !== 'string' || !/^[0-9a-f]{32}$/.test(v)) throw new ValidationError('Unknown check');
+  return v;
+}
+export function vPcReportId(v: unknown): string {
+  if (typeof v !== 'string' || !/^[0-9a-z-]{1,40}$/.test(v)) throw new ValidationError('Unknown report');
+  return v;
+}
+export function vPcText(v: unknown, max: number, what: string): string {
+  if (typeof v !== 'string' || v.length > max) throw new ValidationError(`${what} is too long`);
+  return v;
+}
+export type PcCopy = { what: 'secret' } | { what: 'relay' } | { what: 'link'; id: string };
+export function vPcCopy(v: unknown): PcCopy {
+  if (!v || typeof v !== 'object') throw new ValidationError('Nothing to copy');
+  const o = v as Record<string, unknown>;
+  if (o.what === 'secret' || o.what === 'relay') { onlyKeys(o, ['what'], 'copy'); return { what: o.what }; }
+  if (o.what === 'link') { onlyKeys(o, ['what', 'id'], 'copy'); return { what: 'link', id: vPcCheckId(o.id) }; }
+  throw new ValidationError('Nothing to copy');
 }

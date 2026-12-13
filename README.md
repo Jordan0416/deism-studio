@@ -158,6 +158,29 @@ Every RGB device in the PC on one page (sidebar: **Lighting**), through [OpenRGB
 - **Needs** "Allow Deism Studio to make changes to this PC" (the page has a button for it). Lighting is saved in `system-state.json`; an older saved single colour becomes a Static lighting.
 - **Other RGB apps** (L-Connect, iCUE, Armoury Crate lighting, Mystic Light) should be closed while OpenRGB runs: two programs talking to the same hardware fight over it.
 
+## PC check
+
+Check someone else's PC for cheats, loaders, injectors and spoofers (sidebar: **PC check**). You make a link for them; they open it, read what the check does, download it and agree before it runs. The report comes back to your Deism Studio, encrypted so only this PC can read it.
+
+- **What it lists** (it reads only and installs nothing): files in Downloads with the website each came from (site name only, from Windows' "downloaded from the internet" mark); programs and archives on the Desktop and in Documents, Temp, AppData and ProgramData; the Recycle Bin; recently opened files, and whether they've since been deleted; running programs and drivers, with their digital signatures; and, if they run it as administrator, the lists Windows keeps of programs that ran (Prefetch and BAM). Signatures are checked only for files up to 40 MB: big installers would take minutes, and cheats are small.
+- **What it doesn't send:** file contents, passwords, browser history or messages. Before anything leaves their PC, their user name, PC name, IP addresses and email addresses are replaced (`%USERPROFILE%`, `[user]`, `[pc]`, `[ip]`, `[email]`), and download sources that are IP addresses are dropped. Deism Studio strips IP addresses again when it opens a report.
+- **Report:** a verdict (**Suspicious**, **Needs a look** or **Nothing found**), the flagged items with where they were seen (file, Recycle Bin, recently opened, running, driver, Prefetch/BAM), then every list in full. Flagged: names of cheat features and known cheat clients, loaders, injectors, kernel driver mappers, spoofers and anti-cheat bypasses (high); Cheat Engine, debuggers, injector tools and AutoHotkey (to review); Cheat Engine's driver (high) and vulnerable drivers cheats load (`iqvw64e`, `capcom`, `gdrv`, `RTCore64`, `mhyprot` and others); unsigned drivers (to review); unsigned programs in Temp/AppData and a restart shortly before the check (worth knowing). On the development PC the check took about 13 seconds and came out **Needs a look** (one AutoHotkey script), with nothing marked suspicious.
+- **Encryption:** each report is encrypted on their PC with P-256 ECDH to your public key (which is in the link), then AES-256-CBC with an HMAC-SHA256 tag. Your private key and owner secret are kept in `pccheck-keys.bin`, protected by Windows (DPAPI). The relay and GitHub only ever hold encrypted reports.
+
+### The relay (set up once)
+
+Links go through a small relay you own: a free Cloudflare Worker that hands out the check and saves reports to a private GitHub repository. The GitHub token is a secret in Cloudflare; it is never in Deism Studio or in the download. The **Relay** card walks through it:
+
+1. Make a private GitHub repository (with a README, so it isn't empty).
+2. Make a fine-grained GitHub token for only that repository, with **Contents: Read and write**.
+3. Create a Cloudflare Worker, **Edit code**, paste **Copy relay code** and deploy.
+4. Add three secrets to the Worker: `GITHUB_TOKEN`, `REPO` (`you/repository`) and `OWNER_SECRET` (**Copy owner secret**).
+5. Paste the Worker's address (`https://….workers.dev`) and **Save and test**: it checks the relay answers, has its secrets, and has this PC's owner secret.
+
+The relay only accepts check ids made with your owner secret (an HMAC tag in each id), takes at most 5 reports per check, and only answers `/reports` to your owner secret. It doesn't record IP addresses; Cloudflare itself sees connections the way any website host does. **Get new reports** downloads and decrypts new reports (the page also does this when you open it). Deleting a report removes it from the repository too.
+
+**Without a relay:** **Save as file** on a check makes a `.cmd` to send yourself; it saves the encrypted report to their Desktop, they send it back, and **Open report file** opens it.
+
 ## Game profiles
 
 **Find my games** reads launcher data on disk:
@@ -489,7 +512,7 @@ These priority changes are for the running processes only. They are separate fro
 
 ## Sidebar
 
-Pages are grouped under small labels: **Home**; **Sound** (Equalizer, Presets, Audio); **PC** (Optimize, Security, System, Lighting, Network); **Play** (Games, Watch, Browser); then **Settings**. The arrow next to a page opens a list of its sections. A group stays open only if you pin it, so the sidebar stays short.
+Pages are grouped under small labels: **Home**; **Sound** (Equalizer, Presets, Audio); **PC** (Optimize, Security, PC check, System, Lighting, Network); **Play** (Games, Watch, Browser); then **Settings**. The arrow next to a page opens a list of its sections. A group stays open only if you pin it, so the sidebar stays short.
 
 ## Window
 
@@ -678,6 +701,7 @@ If nothing changes audibly while the badge says *Connected*:
 | `DEISM_STUDIO_FORCE_TITLE` | Test mode only: show the "press any key" start screen (normally skipped in test mode). |
 | `DEISM_STUDIO_LHM_PORT` | Test mode only: reads and writes fans through a fake LibreHardwareMonitor server on this port. In test mode without this variable, fan speed changes are never sent. **Set up fans** is always simulated in test mode (no winget, downloads, scheduled task or permission prompt). |
 | `DEISM_STUDIO_OPENRGB_PORT` | Test mode only: connects to a fake OpenRGB SDK server on this port. In test mode without it, nothing answers, so tests never change the PC's real lights. Installing and starting OpenRGB are always simulated in test mode. |
+| `DEISM_STUDIO_PC_REPORT` | Test mode only: the file **Open report file** opens (no dialog). In test mode the PC check only talks to a relay on `127.0.0.1`, **Save as file** writes to `exports` in the data folder, and links to GitHub/Cloudflare aren't opened. |
 | `DEISM_STUDIO_LHM_AUTOSETUP` | Test mode only: `1` turns on automatic fan setup (simulated). Off by default in test mode so tests can check the first-time card; always on in normal use. |
 | `DEISM_STUDIO_HUNT_ROOT` | Test mode only: the threat hunt searches this fixture folder (sub-folders `Temp`, `Roaming`, `Local`, `ProgramData`, `Public`, `Downloads`, `Startup`) and skips scheduled tasks. In test mode without it, the hunt searches nothing. |
 | `DEISM_STUDIO_FILES_ROOT` | Test mode only: Big files looks only in this folder, and Remove deletes the fixture file instead of using the real Recycle Bin. App updates are always simulated in test mode (winget is never run). |
@@ -694,8 +718,8 @@ What was run on the development PC (Windows 10 Pro 19045, Node 24.15, Electron 4
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | passes |
-| `npm test`: 439 Vitest tests in 29 files | all pass |
-| `npm run test:e2e` (test mode, fixtures) | 27 passed, 1 skipped (the opt-in picture check); layout audit: no problems |
+| `npm test`: 452 Vitest tests in 30 files | all pass |
+| `npm run test:e2e` (test mode, fixtures) | 28 passed, 1 skipped (the opt-in picture check); layout audit: no problems |
 | Performance tracking (unit) | 1% low is the average of the slowest 1% of frames; bottleneck rules; tips (frame cap 3 fps under the refresh rate, stutter, heat); "did my change help" weighted by play time and only with 60 s+ sessions on both sides; `nvidia-smi` and PresentMon 1.x/2.x output parsed; a tracker with fake frames recorded a 250 fps, GPU-limited session and kept it on disk |
 | Performance tracking e2e (simulated frames and GPU) | the Games page showed the live game with its fps; after the game closed, a session tile opened a dialog with stats, a chart and tips; the game's FPS & stats tab showed the last session; Home showed "Playing Rainbow Six Siege · N fps", the game tile marked Playing now and the live Performance widget |
 | Home e2e | empty Your games state, Temperatures from the fake fan helper (CPU 48 °C, Cool), a widget made full width and back (saved in settings), the picture picker |
@@ -747,6 +771,9 @@ What was run on the development PC (Windows 10 Pro 19045, Node 24.15, Electron 4
 | Lighting (unit, in-memory OpenRGB) | Static/device/zone colours and brightness, a device switched off left alone, breathing levels, colour cycle and wave hues, Temperature at 30/62.5/95 °C; settings checked (bad effect, colours, keys and speeds fixed or dropped); zones, serial and location read from a controller blob (with a zone matrix skipped); engine: static written once, custom mode once per device, unchanged devices skipped, stops when OpenRGB goes; service: nothing sent on connect alone, lighting shown and kept after a restart, a switched-off device gets its colours back, Restore, game colour replaces the lighting and the lighting comes back after, nothing without "Allow changes", an old single colour becomes Static, simulated install + start + connect |
 | Lighting page (e2e, fake OpenRGB SDK server with a 3-zone fan hub and RAM) | install and start simulated, connected with 2 devices / 34 LEDs, nothing sent on connect; Static sent (94, 225, 255) to all 34 LEDs, 50% brightness (47, 113, 128), RAM own colour, second fan zone green on LEDs 8–15 only, the device preview matched; Rainbow wave sent more than 10 frames a second with different colours along the hub (about 20–23 measured); RAM switched off got (10, 20, 30) back and got no more frames while the hub did; custom mode under 40 times in total; Restore put (10, 20, 30) back and stopped the frames; System page summary and its button |
 | Fan curves (unit + e2e, fake LibreHardwareMonitor) | curve checks (rising temperatures, 2–8 points, temperature sensors only), interpolation and flat ends, 3 °C hysteresis; the controller sets 39% at 48 °C on Balanced and 80% at 75 °C, keeps the curve after a restart, and a fixed speed or Auto replaces it; in the app: Curve mode sent 39%, the Performance button 59%, five arrow-key presses on the 50 °C point 63%, Auto handed the fan back |
+| PC check (unit) | a report encrypted by Node opens only with the right key, a changed byte is refused; check ids only valid with the owner secret; reports checked (bad ones dropped, IP addresses stripped); cheat file, Cheat Engine, deleted spoofer, recently opened aimbot config, Cheat Engine driver, unsigned driver and kdmapper in Prefetch flagged, a normal PC clean; relay (real code on a local HTTP server with a fake GitHub): consent page and `.cmd` only for real check links, reports saved, the 6th refused, owner-only listing/reading, bad paths refused; owner service: wrong owner secret reported, link → report → sync → view → delete (also from the repository); **the real PowerShell checker** on a sample folder: Node opens its report, user folder/email/IP taken out, the download site read, the loader and injector flagged; **the downloaded `.cmd`** run with "Y" typed sent its report through the relay; without "Y" nothing was checked or written |
+| PC check page (e2e, real relay code + fake GitHub on this PC) | a check saved as a file without a relay; relay code copied; wrong owner secret shown as "Not working", then "Connected" after the secret was copied over; the link copied and its consent page served; a report sent to it showed up after **Get new reports** as Suspicious with the loader (and its download site), deleted spoofer, Cheat Engine in Prefetch and a vulnerable driver; a report file opened as "Nothing found"; deleting removed it from the fake repository |
+| PC check on the development PC (read-only, report kept in a temporary folder, then deleted) | took about 13 s (80 s before signatures were limited to files up to 40 MB); the report had no user name, PC name, IP or email address in it; 461 files, 102 programs, 165 drivers (all signed), Prefetch/BAM noted as needing administrator; verdict Needs a look (one AutoHotkey script) |
 | Fans against a fake LibreHardwareMonitor server (unit + e2e) | readings parsed (comma and dot locales, older trees without `Type`), fans paired with their controls, slider/preset/Auto sent the right requests, non-control IDs refused without a request |
 | Audio page e2e (test mode: real device list, simulated changes) | mute flips on screen within 250 ms of the click; mic filter; a turned-off device can be turned on (simulated) |
 | `npm run test:e2e`: 25 Playwright tests (including the layout audit, now with the Guides page and a no-glow check on every page) driving the real Electron app against a temp fixture and a local HTTP test server (no internet) | all pass (dev build, 0.1.14 look) |
@@ -832,6 +859,7 @@ The main e2e tests cover:
 - **Restart into BIOS** was only simulated (test mode), because a real run restarts the PC. The menu paths are written from each brand's current BIOS layout and can differ slightly between BIOS versions.
 - **Turning audio devices on/off** uses Windows' undocumented `IPolicyConfig` interface (the same one Sound settings and common tools use). It was exercised in test mode only, never on the real devices.
 - **OpenRGB and the Lighting page** are verified against a fake SDK server built from the protocol (version 0) and an in-memory fake, not a real OpenRGB install or real RGB hardware: none is on the development PC, and OpenRGB wasn't installed there (installing and starting it are simulated in tests). Which devices OpenRGB finds, and whether they accept direct mode, depends on OpenRGB's support for them. Effects use OpenRGB's direct mode; OpenRGB's own hardware effects (and plugins) aren't used.
+- **PC check relay** was tested with the real relay code on a local server and a fake GitHub API, not deployed to Cloudflare or against real GitHub during development (that needs your Cloudflare and GitHub accounts). The checker is a `.cmd` running PowerShell, so Windows SmartScreen or an antivirus may warn before it runs. Name-based flags can miss renamed cheats and can flag harmless files with matching names; the report lists everything so you can judge. Prefetch and BAM need the check to be run as administrator.
 - **Gamma ramps:** Windows rejects extreme ramps (the app reports which monitor refused), and some games in exclusive fullscreen reset them.
 - **Hue** was never set on the real screens during development (only read); setting it was tested with the dry-run backend.
 - **Gaming Boost not run live:** process priorities and the NVIDIA power setting were only changed in memory (unit tests and test mode). Reading priorities was verified on the real PC. Windows lets a normal user lower their own processes and raise them to High, but some games' anti-cheat (for example Vanguard or BattlEye) can refuse the priority change. Boost then just leaves that game alone.
@@ -853,7 +881,8 @@ src/shared/    pure logic (eq, config-block, presets, ipc validators, types)
 src/main/      Electron main: main.ts, ipc.ts, controller.ts, store.ts, errors.ts, apo/*
 src/preload/   contextBridge API
 src/renderer/  UI
-resources/     elevated-helper.ps1 (shipped as an extra resource)
+src/relay/     PC check relay (Cloudflare Worker; built to dist/relay-worker.js)
+resources/     elevated-helper.ps1 (shipped as an extra resource), DeismPCCheck.ps1 (the PC checker, built into the relay and the app)
 build/         icon.png / icon.ico (generated), installer.nsh (uninstall hook)
 scripts/       build.mjs (esbuild), make-icons.mjs, run-electron.mjs
 test/          Vitest unit/integration tests (temp dirs, in-code fixtures)

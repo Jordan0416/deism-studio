@@ -22,6 +22,7 @@ import { registerIpc } from './ipc';
 import { OpenRgbClient } from './rgb/openrgb';
 import { DryRunOpenRgbApp, RealOpenRgbApp } from './rgb/openrgb-app';
 import { DryRunBackend, RealBackend } from './system/backend';
+import { PcCheckService } from './pccheck/service';
 import { FanController } from './system/fans';
 import { DryRunFirmware, FirmwareService, RealFirmware } from './system/firmware';
 import { HuntService, deismOwnItems, deismTrust, defaultHuntRoots, powershellInspector } from './security/hunt';
@@ -108,6 +109,9 @@ if (userDataOverride && path.isAbsolute(userDataOverride)) {
   app.setPath('userData', userDataOverride);
 }
 
+// Set by scripts/build.mjs: the PC checker and the relay Worker's code.
+declare const __CHECKER_PS1__: string | undefined;
+declare const __RELAY_WORKER__: string | undefined;
 const dataDir = app.getPath('userData');
 const backupDir = path.join(dataDir, 'backups');
 const testOverrideDir = process.env[OVERRIDE_ENV] ? path.resolve(process.env[OVERRIDE_ENV]!) : null;
@@ -442,7 +446,17 @@ if (isCleanup) {
       port: testMode ? (Number.isInteger(aiPortEnv) && aiPortEnv > 1024 && aiPortEnv < 65536 ? aiPortEnv : 47822) : undefined,
       version: app.getVersion(),
     });
-    const media = testMode ? new DryRunMedia() : new WindowsMedia();
+    // PC check (owner side). Test mode talks only to a relay on this PC.
+    const pcVault = { available: () => safeStorage.isEncryptionAvailable(), encrypt: (s: string) => safeStorage.encryptString(s), decrypt: (b: Buffer) => safeStorage.decryptString(b) };
+    const pc = new PcCheckService({
+      dataDir,
+      vault: pcVault,
+      checker: typeof __CHECKER_PS1__ === 'string' ? __CHECKER_PS1__ : '',
+      relayWorker: typeof __RELAY_WORKER__ === 'string' ? __RELAY_WORKER__ : '',
+      fetch: testMode
+        ? (url, init) => (/^http:\/\/127\.0\.0\.1:\d+\//.test(url) ? fetch(url, init) : Promise.reject(new Error('Test mode only talks to a relay on this PC.')))
+        : undefined,
+    });    const media = testMode ? new DryRunMedia() : new WindowsMedia();
     const syncAi = () => void (access.isUnlocked && store.get().settings.aiBridge ? ai.start() : ai.stop()).catch(() => undefined);
     const optimizer = new Optimizer(defaultCategories(process.env, cleanRoot), { dryRun: testMode && !cleanRoot, fixture: cleanRoot !== null });
     // Fan speeds the user picks are saved and put back after LibreHardwareMonitor or the PC restarts.
@@ -700,6 +714,30 @@ if (isCleanup) {
     registerIpc(ctrl, () => mainWindow, rendererUrl, {
       lhm,
       perf,
+      pc,
+      saveCheckFile: async (name, text) => {
+        if (testMode) {
+          const out = path.join(dataDir, 'exports', name);
+          await fsp.mkdir(path.dirname(out), { recursive: true });
+          await fsp.writeFile(out, text);
+          return out;
+        }
+        if (!mainWindow) return null;
+        const r = await dialog.showSaveDialog(mainWindow, { title: 'Save the PC check', defaultPath: path.join(app.getPath('downloads'), name), filters: [{ name: 'PC check', extensions: ['cmd'] }] });
+        if (r.canceled || !r.filePath) return null;
+        await fsp.writeFile(r.filePath, text);
+        shell.showItemInFolder(r.filePath);
+        return r.filePath;
+      },
+      pickReportFile: async () => {
+        if (testMode) return process.env.DEISM_STUDIO_PC_REPORT || null;
+        if (!mainWindow) return null;
+        const r = await dialog.showOpenDialog(mainWindow, { title: 'Open a PC check report', properties: ['openFile', 'dontAddToRecent'], filters: [{ name: 'PC check report', extensions: ['dspc'] }] });
+        return r.canceled || !r.filePaths[0] ? null : r.filePaths[0];
+      },
+      openExternal: async (url) => {
+        if (!testMode) await shell.openExternal(url);
+      },
       access,
       audio,
       fans,

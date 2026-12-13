@@ -1,0 +1,242 @@
+/**
+ * PC check: a person you send a link to runs the checker (with their
+ * consent). It lists recent downloads, executables in the usual hiding
+ * places, the Recycle Bin, recently opened files, running programs and
+ * drivers, and (as administrator) Prefetch and BAM records of what ran.
+ * Paths have the user name taken out; no IP address, PC name or user name
+ * is sent. The report is encrypted to the owner's key, so only the owner's
+ * Deism Studio can read it. This file: the report format, its checks
+ * (reports come from other people's PCs: untrusted), and the analysis.
+ */
+
+export const CHECK_ID = /^[0-9a-f]{32}$/;
+/** Link code: check id + the owner's public key (P-256, uncompressed, base64url). */
+export const CHECK_CODE = /^([0-9a-f]{32})\.([A-Za-z0-9_-]{87})$/;
+
+export interface PcFile {
+  area: 'downloads' | 'desktop' | 'documents' | 'temp' | 'appdata' | 'localappdata' | 'programdata';
+  path: string;
+  name: string;
+  size: number;
+  modified: string | null;
+  created: string | null;
+  /** Site it was downloaded from (host only), from the file's Zone.Identifier. */
+  from: string | null;
+  signed: 'valid' | 'unsigned' | 'invalid' | null;
+  publisher: string | null;
+}
+
+export interface PcReport {
+  v: 1;
+  checkId: string;
+  createdAt: string;
+  durationMs: number;
+  /** The checker ran as administrator (Prefetch and BAM can be read). */
+  admin: boolean;
+  system: { os: string; build: string; bootTime: string | null; installDate: string | null };
+  notes: string[];
+  files: PcFile[];
+  recycle: { name: string; from: string; deleted: string | null; size: number }[];
+  recent: { name: string; target: string; opened: string | null; exists: boolean }[];
+  processes: { name: string; path: string; signed: PcFile['signed']; publisher: string | null }[];
+  drivers: { name: string; path: string; signed: PcFile['signed']; publisher: string | null }[];
+  /** Programs Windows recorded as run (Prefetch); null when it couldn't be read. */
+  prefetch: { name: string; lastRun: string | null }[] | null;
+  /** Background Activity Moderator: programs run recently, with times; null when unreadable. */
+  bam: { path: string; lastRun: string | null }[] | null;
+}
+
+// ------------------------------------------------------------ checking ---
+
+const str = (v: unknown, max = 400): string => (typeof v === 'string' ? v.slice(0, max) : '');
+const strOrNull = (v: unknown, max = 400): string | null => (typeof v === 'string' && v ? v.slice(0, max) : null);
+const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v) : 0);
+const date = (v: unknown): string | null => (typeof v === 'string' && !Number.isNaN(Date.parse(v)) ? new Date(v).toISOString() : null);
+const sig = (v: unknown): PcFile['signed'] => (v === 'valid' || v === 'unsigned' || v === 'invalid' ? v : null);
+const list = <T>(v: unknown, max: number, f: (o: Record<string, unknown>) => T): T[] =>
+  Array.isArray(v) ? v.slice(0, max).filter((x): x is Record<string, unknown> => !!x && typeof x === 'object').map(f) : [];
+const AREAS: PcFile['area'][] = ['downloads', 'desktop', 'documents', 'temp', 'appdata', 'localappdata', 'programdata'];
+/** No IP addresses get through, even inside names or paths. */
+const noIp = (s: string) => s.replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '[ip]');
+
+/** Check a decrypted report; anything malformed is dropped or emptied. */
+export function cleanReport(v: unknown): PcReport | null {
+  if (!v || typeof v !== 'object') return null;
+  const o = v as Record<string, unknown>;
+  if (o.v !== 1 || typeof o.checkId !== 'string' || !CHECK_ID.test(o.checkId)) return null;
+  const sys = (o.system && typeof o.system === 'object' ? o.system : {}) as Record<string, unknown>;
+  const p = (x: unknown) => noIp(str(x, 500));
+  return {
+    v: 1,
+    checkId: o.checkId,
+    createdAt: date(o.createdAt) ?? new Date(0).toISOString(),
+    durationMs: num(o.durationMs),
+    admin: o.admin === true,
+    system: { os: str(sys.os, 120), build: str(sys.build, 40), bootTime: date(sys.bootTime), installDate: date(sys.installDate) },
+    notes: Array.isArray(o.notes) ? o.notes.slice(0, 20).filter((x): x is string => typeof x === 'string').map((x) => noIp(x.slice(0, 300))) : [],
+    files: list(o.files, 1500, (f) => ({
+      area: AREAS.includes(f.area as PcFile['area']) ? (f.area as PcFile['area']) : 'appdata',
+      path: p(f.path),
+      name: noIp(str(f.name, 260)),
+      size: num(f.size),
+      modified: date(f.modified),
+      created: date(f.created),
+      from: strOrNull(f.from, 120) && /^[a-z0-9.-]+$/i.test(str(f.from)) ? str(f.from, 120).toLowerCase() : null,
+      signed: sig(f.signed),
+      publisher: strOrNull(f.publisher, 120),
+    })),
+    recycle: list(o.recycle, 600, (r) => ({ name: noIp(str(r.name, 260)), from: p(r.from), deleted: date(r.deleted), size: num(r.size) })),
+    recent: list(o.recent, 600, (r) => ({ name: noIp(str(r.name, 260)), target: p(r.target), opened: date(r.opened), exists: r.exists !== false })),
+    processes: list(o.processes, 600, (r) => ({ name: str(r.name, 120), path: p(r.path), signed: sig(r.signed), publisher: strOrNull(r.publisher, 120) })),
+    drivers: list(o.drivers, 800, (r) => ({ name: str(r.name, 120), path: p(r.path), signed: sig(r.signed), publisher: strOrNull(r.publisher, 120) })),
+    prefetch: Array.isArray(o.prefetch) ? list(o.prefetch, 1500, (r) => ({ name: str(r.name, 120), lastRun: date(r.lastRun) })) : null,
+    bam: Array.isArray(o.bam) ? list(o.bam, 800, (r) => ({ path: p(r.path), lastRun: date(r.lastRun) })) : null,
+  };
+}
+
+// ------------------------------------------------------------ analysis ---
+
+export type FindingLevel = 'high' | 'medium' | 'info';
+export interface PcFinding {
+  level: FindingLevel;
+  /** Where it was seen. */
+  where: 'file' | 'recycle' | 'recent' | 'process' | 'driver' | 'prefetch' | 'bam' | 'system';
+  title: string;
+  detail: string;
+}
+
+/** Names of cheats, loaders, injectors and spoofers (word-ish matches on the file name). */
+export const CHEAT_WORDS: [RegExp, string][] = [
+  [/aim ?bot|trigger ?bot|silent ?aim|wall ?hack|no ?recoil|rapid ?fire|spinbot|bhop ?script/i, 'cheat feature in the name'],
+  [/(^|[^a-z])(cheat|cheats|hack|hacks|hacked|esp)([^a-z0-9]|$)/i, 'cheat or hack in the name'],
+  // Not "inject" alone: .NET apps ship DependencyInjection.dll.
+  [/injector|dll ?inject|manual ?map|^inject(ion)?\.(exe|dll)$/i, 'injector'],
+  [/(^|[^a-z])loader([^a-z]|$)/i, 'loader'],
+  [/spoof(er)?|hwid|serial ?changer|unban/i, 'ban evasion (spoofer)'],
+  [/kdmapper|kd ?mapper|drvmap|mapper\.exe/i, 'kernel driver mapper'],
+  [/bypass|anti ?cheat ?(killer|disabler)|eac ?bypass|be ?bypass|vanguard ?bypass/i, 'anti-cheat bypass'],
+  [/(^|[^a-z])(vape|doomsday|entropy|whiteout|liquidbounce|wurst|meteor ?client|aristois|impact ?client|sigma ?client|rise ?client)([^a-z]|$)/i, 'known Minecraft cheat client'],
+  [/(^|[^a-z])(skript|interium|onetap|neverlose|gamesense|fatality|aimware|primordial|osiris|unknowncheats)([^a-z]|$)/i, 'known cheat brand'],
+];
+
+/** Tools that aren't cheats but are used to make or hide them. */
+export const TOOL_WORDS: [RegExp, string][] = [
+  [/cheat ?engine|cheatengine/i, 'Cheat Engine (memory editor)'],
+  [/extreme ?injector|xenos|gh ?injector|process ?hacker|system ?informer/i, 'process tool / injector'],
+  [/x64dbg|x32dbg|ollydbg|ida(64)?\.exe|reclass|dnspy|scylla/i, 'debugger / reverse-engineering tool'],
+  [/autohotkey|\.ahk$/i, 'AutoHotkey (macros)'],
+];
+
+/** Drivers that cheats load to reach the kernel (vulnerable or cheat-made). */
+export const BAD_DRIVERS: [RegExp, string, FindingLevel][] = [
+  [/^dbk(32|64)/i, 'Cheat Engine\'s kernel driver', 'high'],
+  [/^(iqvw64e|capcom|gdrv|rtcore(32|64)|mhyprot\d?|aswarpot|asio64|winio64|ene\.sys|amifldrv64)/i, 'vulnerable driver often used to load cheats', 'medium'],
+  [/^(kprocesshacker|procexp)/i, 'process tool driver', 'info'],
+];
+
+const EXEC = /\.(exe|dll|sys|jar|bat|cmd|ps1|vbs|ahk|scr|msi)$/i;
+const ARCHIVE = /\.(zip|rar|7z|tar|gz)$/i;
+const base = (p: string) => p.split(/[\\/]/).pop() ?? p;
+const when = (iso: string) => new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+
+function nameHit(name: string): { reason: string; tool: boolean } | null {
+  const n = name.replace(/\.(lnk|pf)$/i, '');
+  for (const [re, why] of CHEAT_WORDS) if (re.test(n)) return { reason: why, tool: false };
+  for (const [re, why] of TOOL_WORDS) if (re.test(n)) return { reason: why, tool: true };
+  return null;
+}
+
+/** Turn a report into findings, most serious first, and a verdict. */
+export function analyzePcReport(r: PcReport): { verdict: 'suspicious' | 'review' | 'clean'; findings: PcFinding[] } {
+  const out: PcFinding[] = [];
+  const add = (level: FindingLevel, where: PcFinding['where'], title: string, detail: string) => out.push({ level, where, title, detail });
+  for (const f of r.files) {
+    const hit = nameHit(f.name);
+    if (hit && (EXEC.test(f.name) || ARCHIVE.test(f.name))) add(hit.tool ? 'medium' : 'high', 'file', f.name, `${hit.reason} · ${f.path}${f.from ? ` · downloaded from ${f.from}` : ''}`);
+    else if (/\.(exe|dll|sys)$/i.test(f.name) && f.signed !== 'valid' && (f.area === 'temp' || f.area === 'appdata' || f.area === 'localappdata')) add('info', 'file', f.name, `unsigned program in ${f.area === 'temp' ? 'Temp' : 'AppData'} · ${f.path}`);
+  }
+  for (const d of r.recycle) {
+    const hit = nameHit(d.name);
+    if (hit) add(hit.tool ? 'medium' : 'high', 'recycle', d.name, `deleted${d.deleted ? ` ${when(d.deleted)}` : ''} · ${hit.reason} · was in ${d.from}`);
+  }
+  for (const x of r.recent) {
+    const hit = nameHit(x.name) ?? nameHit(base(x.target));
+    if (hit) add(hit.tool ? 'medium' : 'high', 'recent', x.name, `recently opened${x.exists ? '' : ' and since deleted'} · ${hit.reason} · ${x.target}`);
+  }
+  for (const p of [...(r.prefetch ?? [])]) {
+    const hit = nameHit(p.name);
+    if (hit) add(hit.tool ? 'medium' : 'high', 'prefetch', p.name.replace(/-[0-9A-F]{8}\.pf$/i, ''), `ran on this PC (Prefetch)${p.lastRun ? `, last ${when(p.lastRun)}` : ''} · ${hit.reason}`);
+  }
+  for (const b of r.bam ?? []) {
+    const hit = nameHit(base(b.path));
+    if (hit) add(hit.tool ? 'medium' : 'high', 'bam', base(b.path), `ran recently (BAM)${b.lastRun ? `, ${when(b.lastRun)}` : ''} · ${hit.reason} · ${b.path}`);
+  }
+  for (const p of r.processes) {
+    const hit = nameHit(p.name);
+    if (hit) add(hit.tool ? 'medium' : 'high', 'process', p.name, `running during the check · ${hit.reason} · ${p.path}`);
+    else if (p.signed === 'unsigned' || p.signed === 'invalid') add('info', 'process', p.name, `running, ${p.signed === 'invalid' ? 'broken signature' : 'not signed'} · ${p.path}`);
+  }
+  for (const d of r.drivers) {
+    const bad = BAD_DRIVERS.find(([re]) => re.test(base(d.path)) || re.test(d.name));
+    if (bad) add(bad[2], 'driver', d.name, `${bad[1]} · loaded · ${d.path}`);
+    else if (d.signed === 'unsigned' || d.signed === 'invalid') add('medium', 'driver', d.name, `loaded driver ${d.signed === 'invalid' ? 'with a broken signature' : 'that isn\'t signed'} · ${d.path}`);
+  }
+  const boot = r.system.bootTime ? Date.parse(r.system.bootTime) : NaN;
+  const at = Date.parse(r.createdAt);
+  if (Number.isFinite(boot) && Number.isFinite(at) && at - boot < 30 * 60_000 && at >= boot) add('info', 'system', 'Restarted just before the check', `The PC started ${Math.round((at - boot) / 60_000)} min before the check. A restart clears running programs and some traces.`);
+  if (!r.admin) add('info', 'system', 'Run without administrator', 'Prefetch and BAM (records of what ran) couldn\'t be read. Ask them to run it as administrator for a fuller check.');
+  const order: Record<FindingLevel, number> = { high: 0, medium: 1, info: 2 };
+  out.sort((a, b) => order[a.level] - order[b.level]);
+  const verdict = out.some((f) => f.level === 'high') ? 'suspicious' : out.some((f) => f.level === 'medium') ? 'review' : 'clean';
+  return { verdict, findings: out.slice(0, 400) };
+}
+
+// ------------------------------------------------------------ owner UI ---
+
+export interface PcCheckEntry {
+  id: string;
+  label: string;
+  createdAt: string;
+  /** Link to send (null until a relay is set). */
+  link: string | null;
+  reports: number;
+}
+export interface PcReportSummary {
+  id: string;
+  checkId: string;
+  label: string;
+  receivedAt: string;
+  createdAt: string;
+  verdict: 'suspicious' | 'review' | 'clean';
+  high: number;
+  medium: number;
+  info: number;
+  files: number;
+  admin: boolean;
+  source: 'relay' | 'file';
+}
+export interface PcCheckState {
+  relay: string;
+  /** Result of the last relay test: null = not tested. */
+  relayOk: boolean | null;
+  relayMsg: string;
+  /** Keys are protected by Windows (DPAPI); false = kept in memory only. */
+  keySaved: boolean;
+  checks: PcCheckEntry[];
+  reports: PcReportSummary[];
+  lastSync: string | null;
+}
+export interface PcReportView {
+  summary: PcReportSummary;
+  report: PcReport;
+  findings: PcFinding[];
+}
+
+export const RELAY_URL = /^https:\/\/[A-Za-z0-9.-]+(:\d+)?$/;
+/** Relay addresses Deism accepts: https, or http on this PC (tests). */
+export function cleanRelayUrl(v: string): string | null {
+  const s = v.trim().replace(/\/+$/, '');
+  if (!s) return '';
+  if (RELAY_URL.test(s) || /^http:\/\/127\.0\.0\.1:\d+$/.test(s)) return s;
+  return null;
+}

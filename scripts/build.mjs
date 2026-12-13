@@ -13,6 +13,19 @@ mkdirSync(join(dist, 'renderer'), { recursive: true });
 const common = { bundle: true, sourcemap: false, logLevel: 'info', target: 'es2023', legalComments: 'none' };
 // The main process refuses to elevate a helper whose hash differs from this.
 const helperSha = createHash('sha256').update(readFileSync(join(root, 'resources/elevated-helper.ps1'))).digest('hex');
+// The PC checker goes inside the relay Worker; Deism carries the Worker's
+// code (for "Copy relay code") and the checker (for check files without a relay).
+const checker = readFileSync(join(root, 'resources/DeismPCCheck.ps1'), 'utf8').replace(/\r\n/g, '\n');
+await build({
+  ...common,
+  logLevel: 'warning',
+  entryPoints: [join(root, 'src/relay/worker.ts')],
+  outfile: join(dist, 'relay-worker.js'),
+  platform: 'neutral',
+  format: 'esm',
+  define: { __CHECKER_PS1__: JSON.stringify(checker) },
+});
+const relayWorker = readFileSync(join(dist, 'relay-worker.js'), 'utf8');
 
 await Promise.all([
   build({
@@ -23,7 +36,7 @@ await Promise.all([
     format: 'cjs',
     // Native/runtime modules stay in node_modules (koffi ships a .node binary).
     external: ['electron', 'koffi', 'electron-updater'],
-    define: { __HELPER_SHA256__: JSON.stringify(helperSha) },
+    define: { __HELPER_SHA256__: JSON.stringify(helperSha), __CHECKER_PS1__: JSON.stringify(checker), __RELAY_WORKER__: JSON.stringify(relayWorker) },
   }),
   build({
     ...common,

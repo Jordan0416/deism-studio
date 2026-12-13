@@ -89,6 +89,7 @@ import {
   type BoostStatus,
 } from '../shared/types';
 import type { CrashReport, CrashKind } from '../shared/crash';
+import type { PcCheckState, PcFinding, PcReport, PcReportSummary, PcReportView } from '../shared/pccheck';
 import { GUIDES, GUIDE_CATEGORIES, type Guide, type GuideCategory, guideText, searchGuides } from '../shared/guides';
 import { NV_SETTINGS, type NvChange, type NvKey, type NvValue, type NvidiaState, type GameTuneView, type CpuPriority, nvDef, nvValueLabel } from '../shared/nvidia';
 import type { GameLibraryView, ResolvedSetup, SharePreview } from '../shared/gamelib';
@@ -159,7 +160,20 @@ interface Api {
   };
   speed: { state(): R<SpeedState>; start(): R<SpeedState>; cancel(): R<SpeedState>; link(): R<LinkReport>; onProgress(cb: (p: SpeedProgress) => void): () => void; onLink(cb: (p: LinkProgress) => void): () => void };
   copy(text: string): R<boolean>;
-  media: { state(thumb: boolean): R<MediaState>; command(op: string): R<MediaState>; volume(v: number): R<boolean>; search(q: string): R<boolean> };
+  pc: {
+    state(): R<PcCheckState>;
+    setRelay(url: string): R<PcCheckState>;
+    testRelay(): R<PcCheckState>;
+    create(label: string): R<PcCheckState>;
+    deleteCheck(id: string): R<PcCheckState>;
+    copy(what: 'secret' | 'relay' | 'link', id?: string): R<boolean>;
+    saveFile(id: string): R<string | null>;
+    importFile(): R<{ state: PcCheckState; id: string } | null>;
+    sync(): R<{ state: PcCheckState; added: number; failed: number }>;
+    report(id: string): R<PcReportView>;
+    deleteReport(id: string): R<PcCheckState>;
+    open(link: 'cloudflare' | 'githubRepo' | 'githubToken'): R<boolean>;
+  };  media: { state(thumb: boolean): R<MediaState>; command(op: string): R<MediaState>; volume(v: number): R<boolean>; search(q: string): R<boolean> };
   ai: { state(): R<AiState>; reveal(): R<string>; regenerate(): R<AiState>; copy(kind: string): R<boolean>; onActivity(cb: (a: unknown) => void): () => void };
   optimize: {
     state(): R<OptimizeSnapshot>;
@@ -475,6 +489,7 @@ function navigate(to: string): void {
     void loadLightingPage();
     startLightPreview();
   }
+  if (to === 'pccheck') void loadPcCheck(true);
   if (to === 'watch') renderWatch();
   if (to === 'guides') renderGuides();
   if (to === 'games') {
@@ -508,6 +523,7 @@ const NAV_SECTIONS: Record<string, [string, string][]> = {
   games: [['Profiles', 'games-list'], ['Find my games', 'games-detect']],
   system: [['Gaming Boost', 'sys-boost'], ['Performance', 'sys-performance'], ['PC tweaks', 'sys-tweaks-h'], ['Crashes & blue screens', 'sys-crash'], ['Overview', 'sys-overview'], ['BIOS', 'sys-bios'], ['Display', 'sys-display'], ['Lighting', 'sys-lighting'], ['NVIDIA', 'sys-nvidia'], ['Fans', 'sys-fans'], ['Fan & RGB apps', 'sys-apps']],
   lighting: [['OpenRGB', 'light-connect-h'], ['Effect', 'light-effect-h'], ['Devices', 'light-devices-h']],
+  pccheck: [['Checks', 'pc-checks-h'], ['Reports', 'pc-reports-h'], ['Relay', 'pc-relay-h']],
   network: [['Speed test', 'net-speed'], ['Ethernet & Wi-Fi', 'net-link'], ['History', 'net-history'], ['Game servers', 'sys-network']],
   settings: [['Sound', 'sec-sound'], ['Appearance', 'sec-appearance'], ['Integration', 'sec-integration'], ['Browser', 'sec-browser'], ['Updates', 'sec-updates'], ['About', 'sec-about']],
 };
@@ -1806,7 +1822,7 @@ interface Command {
   run: () => void;
 }
 
-const PAGES = ['dashboard', 'equalizer', 'presets', 'audio', 'games', 'optimize', 'security', 'network', 'system', 'lighting', 'watch', 'browser', 'guides', 'settings'] as const;
+const PAGES = ['dashboard', 'equalizer', 'presets', 'audio', 'games', 'optimize', 'security', 'network', 'system', 'lighting', 'pccheck', 'watch', 'browser', 'guides', 'settings'] as const;
 let paletteItems: Command[] = [];
 let paletteIndex = 0;
 
@@ -2406,6 +2422,275 @@ function ago(iso: string | null): string {
   if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
   if (s < 86400 * 30) return `${Math.floor(s / 86400)} d ago`;
   return new Date(t).toLocaleDateString();
+}
+
+// ------------------------------------------------------------ PC check ---
+
+let pcState: PcCheckState | null = null;
+let pcOpenId: string | null = null;
+let pcBusy: 'sync' | 'relay' | null = null;
+let pcBound = false;
+
+const PC_VERDICT: Record<PcReportSummary['verdict'], { text: string; cls: string }> = {
+  suspicious: { text: 'Suspicious', cls: 'bad' },
+  review: { text: 'Needs a look', cls: 'warn' },
+  clean: { text: 'Nothing found', cls: 'ok' },
+};
+const pcWhen = (iso: string | null) => (iso ? new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '');
+
+async function loadPcCheck(autoSync: boolean): Promise<void> {
+  bindPcCheck();
+  const r = await api.pc.state();
+  if (!r.ok) return toast(r.error.message, 'error');
+  renderPcCheck(r.data);
+  if (autoSync && r.data.relay && r.data.relayOk) void pcSync(true);
+}
+
+function bindPcCheck(): void {
+  if (pcBound) return;
+  pcBound = true;
+  $('pc-new').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const input = $<HTMLInputElement>('pc-label');
+    void run(api.pc.create(input.value), 'Check link made').then((s) => {
+      if (!s) return;
+      input.value = '';
+      renderPcCheck(s);
+    });
+  });
+  $('pc-sync').addEventListener('click', () => void pcSync(false));
+  $('pc-import').addEventListener('click', () => void (async () => {
+    const r = await run(api.pc.importFile());
+    if (!r) return;
+    renderPcCheck(r.state);
+    void openPcReport(r.id);
+  })());
+  $('pc-view-close').addEventListener('click', () => {
+    pcOpenId = null;
+    $('pc-view-card').hidden = true;
+  });
+}
+
+async function pcSync(quiet: boolean): Promise<void> {
+  if (pcBusy) return;
+  pcBusy = 'sync';
+  if (pcState) renderPcCheck(pcState);
+  const r = await api.pc.sync();
+  pcBusy = null;
+  if (!r.ok) {
+    if (pcState) renderPcCheck(pcState);
+    if (!quiet) toast(r.error.message, 'error');
+    return;
+  }
+  renderPcCheck(r.data.state);
+  if (r.data.added) toast(`${r.data.added} new report${r.data.added === 1 ? '' : 's'}`, 'success');
+  else if (!quiet) toast('No new reports', 'info');
+  if (r.data.failed && !quiet) toast(`${r.data.failed} report${r.data.failed === 1 ? '' : 's'} couldn't be opened (made for another PC's key, or damaged).`, 'warning');
+}
+
+function renderPcCheck(s: PcCheckState): void {
+  pcState = s;
+  const sync = $<HTMLButtonElement>('pc-sync');
+  sync.textContent = pcBusy === 'sync' ? 'Getting reports…' : 'Get new reports';
+  sync.disabled = pcBusy !== null || !s.relay;
+  sync.title = s.relay ? '' : 'Set up the relay first (below), or open a report file.';
+  $('pc-sync-badge').textContent = s.lastSync ? `Checked ${ago(s.lastSync)}` : '';
+  $('pc-checks-count').textContent = s.checks.length ? String(s.checks.length) : '';
+
+  // Checks
+  const checks = $('pc-checks');
+  if (!s.checks.length) {
+    checks.replaceChildren(el('p', { class: 'muted small pc-empty', text: 'No checks yet. Make one for each person you want to check; their reports show up under Reports.' }));
+  } else {
+    checks.replaceChildren(
+      el('ul', { class: 'pc-list' }, ...s.checks.map((c) => {
+        const copy = button('Copy link', 'small primary', () => void run(api.pc.copy('link', c.id), 'Link copied. Send it to them.'));
+        copy.disabled = !c.link;
+        if (!c.link) copy.title = 'Set up the relay first, or save the check as a file.';
+        const save = button('Save as file', 'small', () => void run(api.pc.saveFile(c.id)).then((p) => p && toast('Saved. Send the file to them; they send back the report file it makes.', 'success', 7000)));
+        const del = button('Delete', 'small ghost', () => void (async () => {
+          const ok = await openDialog('Delete check', [el('p', { text: `Delete "${c.label}"? Its link stops being listed here. Reports already received stay.` })], [
+            { label: 'Delete', kind: 'danger', value: 'ok', id: 'dialog-ok' },
+            { label: 'Cancel', value: 'cancel' },
+          ]);
+          if (ok === 'ok') { const n = await run(api.pc.deleteCheck(c.id)); if (n) renderPcCheck(n); }
+        })());
+        return el(
+          'li',
+          { class: 'pc-check', 'data-check': c.id },
+          el('div', { class: 'pc-check-main' }, el('strong', { text: c.label }), el('span', { class: 'muted small', text: `Made ${ago(c.createdAt)} · ${c.reports ? `${c.reports} report${c.reports === 1 ? '' : 's'}` : 'no reports yet'}` })),
+          c.link ? el('code', { class: 'pc-link', text: c.link.replace(/^https?:\/\//, '').replace(/\.[A-Za-z0-9_-]{87}$/, '…') }) : null,
+          el('div', { class: 'row-actions' }, copy, save, del),
+        );
+      })),
+    );
+  }
+
+  // Reports
+  const reports = $('pc-reports');
+  if (!s.reports.length) {
+    reports.replaceChildren(el('p', { class: 'muted small pc-empty', text: s.relay ? 'No reports yet. When someone runs a check, press Get new reports.' : 'No reports yet. Reports come in through the relay, or open a report file someone sent you.' }));
+  } else {
+    reports.replaceChildren(
+      el('ul', { class: 'pc-list' }, ...s.reports.map((r) => {
+        const v = PC_VERDICT[r.verdict];
+        const counts = [r.high ? `${r.high} serious` : '', r.medium ? `${r.medium} to review` : '', `${r.files} files listed`].filter(Boolean).join(' · ');
+        const open = button('Open', 'small primary', () => void openPcReport(r.id));
+        const del = button('Delete', 'small ghost', () => void (async () => {
+          const ok = await openDialog('Delete report', [el('p', { text: r.source === 'relay' ? 'Delete this report here and from your GitHub repository?' : 'Delete this report?' })], [
+            { label: 'Delete', kind: 'danger', value: 'ok', id: 'dialog-ok' },
+            { label: 'Cancel', value: 'cancel' },
+          ]);
+          if (ok !== 'ok') return;
+          const n = await run(api.pc.deleteReport(r.id), 'Report deleted');
+          if (!n) return;
+          if (pcOpenId === r.id) { pcOpenId = null; $('pc-view-card').hidden = true; }
+          renderPcCheck(n);
+        })());
+        return el(
+          'li',
+          { class: `pc-report${pcOpenId === r.id ? ' open' : ''}`, 'data-report': r.id },
+          el('span', { class: `pc-verdict ${v.cls}`, text: v.text }),
+          el('div', { class: 'pc-check-main' }, el('strong', { text: r.label }), el('span', { class: 'muted small', text: `Ran ${pcWhen(r.createdAt)} · ${counts}${r.admin ? '' : ' · not as admin'}` })),
+          el('div', { class: 'row-actions' }, open, del),
+        );
+      })),
+    );
+  }
+  renderPcRelay(s);
+}
+
+function renderPcRelay(s: PcCheckState): void {
+  const badge = $('pc-relay-badge');
+  badge.className = `badge ${s.relayOk ? 'ok' : s.relay && s.relayOk === false ? 'bad' : ''}`;
+  badge.textContent = s.relayOk ? 'Connected' : s.relay ? (s.relayOk === false ? 'Not working' : 'Not tested') : 'Not set up';
+  const host = $('pc-relay');
+  if (host.contains(document.activeElement) && document.activeElement?.id === 'pc-relay-url') {
+    // Don't rebuild under the user's typing; just update the status line.
+    const st = document.getElementById('pc-relay-status');
+    if (st) st.textContent = s.relayMsg;
+    return;
+  }
+  const step = (n: number, title: string, text: string, ...actions: HTMLElement[]) =>
+    el('li', { class: 'light-step' }, el('span', { class: 'light-step-n', text: String(n) }), el('div', {}, el('strong', { text: title }), el('span', { class: 'muted small', text })), actions.length ? el('div', { class: 'row-actions' }, ...actions) : null);
+  const url = el('input', { type: 'text', id: 'pc-relay-url', spellcheck: 'false', autocomplete: 'off', maxlength: 200, placeholder: 'https://deism-check.yourname.workers.dev', 'aria-label': 'Relay address' }) as HTMLInputElement;
+  url.value = s.relay;
+  const save = button(pcBusy === 'relay' ? 'Testing…' : 'Save and test', 'primary', () => void (async () => {
+    pcBusy = 'relay';
+    renderPcRelay(s);
+    const r = await api.pc.setRelay(url.value);
+    pcBusy = null;
+    if (!r.ok) { toast(r.error.message, 'error'); renderPcRelay(s); return; }
+    renderPcCheck(r.data);
+    toast(r.data.relayOk ? 'Relay connected' : r.data.relay ? r.data.relayMsg : 'Relay removed', r.data.relayOk || !r.data.relay ? 'success' : 'warning', 7000);
+  })(), 'pc-relay-save');
+  save.disabled = pcBusy !== null;
+  const form = el('div', { class: 'pc-relay-form' }, url, save);
+  const status = el('p', { class: `pc-relay-status ${s.relayOk ? 'ok' : s.relayOk === false ? 'bad' : 'muted'} small`, id: 'pc-relay-status', text: s.relay ? s.relayMsg || 'Not tested yet.' : '' });
+  const linkBtn = (label: string, to: 'cloudflare' | 'githubRepo' | 'githubToken') => button(label, 'small', () => void run(api.pc.open(to)));
+  host.replaceChildren(
+    el('p', { class: 'muted small', text: 'Links work through a small relay you own: a free Cloudflare Worker that saves the encrypted reports to a private GitHub repository. The GitHub token stays in Cloudflare, never in the download. Set it up once (about 10 minutes).' }),
+    el(
+      'ol',
+      { class: 'light-steps pc-steps' },
+      step(1, 'Make a private GitHub repository', 'Tick "Add a README file" so it isn\'t empty. Reports are saved in it, encrypted.', linkBtn('Open GitHub', 'githubRepo')),
+      step(2, 'Make a token for that repository only', 'Fine-grained token → Only select repositories → that repository → Permissions → Contents: Read and write.', linkBtn('Open token page', 'githubToken')),
+      step(3, 'Create a Cloudflare Worker', 'Free plan. Create → Worker → Deploy, then Edit code: replace everything with the relay code and Deploy.', linkBtn('Open Cloudflare', 'cloudflare'), button('Copy relay code', 'small', () => void run(api.pc.copy('relay'), 'Relay code copied'), 'pc-copy-relay')),
+      step(4, 'Add three secrets to the Worker', 'Settings → Variables and secrets → add as Secret: GITHUB_TOKEN (the token), REPO (yourname/repository), OWNER_SECRET (from here).', button('Copy owner secret', 'small', () => void run(api.pc.copy('secret'), 'Owner secret copied. Paste it as OWNER_SECRET.'), 'pc-copy-secret')),
+      step(5, 'Paste the Worker\'s address', 'Shown at the top of the Worker, ending in workers.dev.'),
+    ),
+    form,
+    status,
+    el('p', { class: 'muted small', text: s.keySaved ? 'Your report key and owner secret are kept on this PC, protected by Windows. Reports can only be opened here.' : 'Windows couldn\'t protect the report key, so it lasts until Deism Studio closes.' }),
+  );
+}
+
+async function openPcReport(id: string): Promise<void> {
+  const r = await api.pc.report(id);
+  if (!r.ok) return toast(r.error.message, 'error');
+  pcOpenId = id;
+  renderPcReport(r.data);
+  if (pcState) renderPcCheck(pcState);
+  const card = $('pc-view-card');
+  card.hidden = false;
+  card.scrollIntoView({ behavior: document.body.classList.contains('reduced') ? 'auto' : 'smooth', block: 'start' });
+}
+
+const PC_WHERE: Record<PcFinding['where'], string> = {
+  file: 'File', recycle: 'Recycle Bin', recent: 'Opened', process: 'Running', driver: 'Driver', prefetch: 'Ran', bam: 'Ran', system: 'PC',
+};
+
+function pcTable(head: string[], rows: (string | HTMLElement)[][], max = 300): HTMLElement {
+  const t = el('table', { class: 'pc-table' }, el('thead', {}, el('tr', {}, ...head.map((h) => el('th', { text: h })))));
+  const body = el('tbody');
+  for (const row of rows.slice(0, max)) body.append(el('tr', {}, ...row.map((c) => el('td', {}, c))));
+  t.append(body);
+  const wrap = el('div', { class: 'pc-table-wrap' }, t);
+  if (rows.length > max) wrap.append(el('p', { class: 'muted small', text: `First ${max} of ${rows.length} shown.` }));
+  return wrap;
+}
+
+function renderPcReport(v: PcReportView): void {
+  const { summary: s, report: r, findings } = v;
+  const verdict = PC_VERDICT[s.verdict];
+  $('pc-view-h').textContent = `Report · ${s.label}`;
+  const sig = (x: PcReport['files'][number]['signed'], pub: string | null) =>
+    el('span', { class: `pc-sig ${x === 'valid' ? 'ok' : x === 'invalid' ? 'bad' : x === 'unsigned' ? 'warn' : ''}`, text: x === 'valid' ? pub ?? 'Signed' : x === 'invalid' ? 'Broken signature' : x === 'unsigned' ? 'Not signed' : '—' });
+  const day = (iso: string | null) => (iso ? pcWhen(iso) : '—');
+  const section = (title: string, count: number, body: HTMLElement, open = false) =>
+    el('details', { class: 'pc-section', open }, el('summary', {}, el('span', { text: title }), el('span', { class: 'badge', text: String(count) })), body);
+  const empty = (t: string) => el('p', { class: 'muted small', text: t });
+
+  const head = el(
+    'div',
+    { class: `pc-head ${verdict.cls}` },
+    el('div', { class: 'pc-head-verdict' }, el('span', { class: 'pc-head-label', text: 'Verdict' }), el('strong', { text: verdict.text })),
+    el(
+      'dl',
+      { class: 'pc-facts' },
+      ...[
+        ['Serious', String(s.high)],
+        ['To review', String(s.medium)],
+        ['Ran', pcWhen(r.createdAt)],
+        ['Took', `${Math.max(1, Math.round(r.durationMs / 1000))} s`],
+        ['As admin', r.admin ? 'Yes' : 'No'],
+        ['Windows', [r.system.os.replace(/^Microsoft /, ''), r.system.build && `build ${r.system.build}`].filter(Boolean).join(', ') || '—'],
+        ['Started', day(r.system.bootTime)],
+        ['Installed', day(r.system.installDate)],
+      ].map(([k, val]) => el('div', {}, el('dt', { text: k! }), el('dd', { text: val! }))),
+    ),
+  );
+
+  const flagged = findings.filter((f) => f.level !== 'info');
+  const info = findings.filter((f) => f.level === 'info');
+  const findingRow = (f: PcFinding) =>
+    el('li', { class: `pc-finding ${f.level}` }, el('span', { class: 'pc-where', text: PC_WHERE[f.where] }), el('div', {}, el('strong', { text: f.title }), el('span', { class: 'muted small', text: f.detail })));
+  const flaggedBox = flagged.length
+    ? el('ul', { class: 'pc-findings' }, ...flagged.map(findingRow))
+    : el('p', { class: 'pc-clean', text: 'Nothing matched known cheats, loaders, spoofers, injectors or risky drivers.' });
+
+  const downloads = r.files.filter((f) => f.area === 'downloads');
+  const other = r.files.filter((f) => f.area !== 'downloads');
+  const AREA: Record<string, string> = { desktop: 'Desktop', documents: 'Documents', temp: 'Temp', appdata: 'AppData', localappdata: 'Local AppData', programdata: 'ProgramData' };
+  const ran = [
+    ...(r.prefetch ?? []).map((p) => [p.name.replace(/-[0-9A-F]{8}\.pf$/i, ''), 'Prefetch', day(p.lastRun)]),
+    ...(r.bam ?? []).map((b) => [b.path, 'BAM', day(b.lastRun)]),
+  ];
+  const parts: (HTMLElement | null)[] = [
+    head,
+    el('h3', { class: 'pc-sub', text: flagged.length ? `Flagged (${flagged.length})` : 'Flagged' }),
+    flaggedBox,
+    info.length ? section('Worth knowing', info.length, el('ul', { class: 'pc-findings' }, ...info.map(findingRow))) : null,
+    section('Downloads', downloads.length, downloads.length ? pcTable(['Name', 'From', 'Size', 'Changed', 'Signature'], downloads.map((f) => [f.name, f.from ?? '—', fmtBytes(f.size), day(f.modified), sig(f.signed, f.publisher)])) : empty('Nothing in Downloads.'), true),
+    section('Programs in other folders', other.length, other.length ? pcTable(['Name', 'Folder', 'Changed', 'Signature', 'Path'], other.map((f) => [f.name, AREA[f.area] ?? f.area, day(f.modified), sig(f.signed, f.publisher), f.path])) : empty('None found.')),
+    section('Recycle Bin', r.recycle.length, r.recycle.length ? pcTable(['Name', 'Deleted', 'Size', 'Was in'], r.recycle.map((x) => [x.name, day(x.deleted), fmtBytes(x.size), x.from])) : empty('Empty.')),
+    section('Recently opened', r.recent.length, r.recent.length ? pcTable(['Name', 'Opened', 'Still there', 'Target'], r.recent.map((x) => [x.name, day(x.opened), x.exists ? 'Yes' : 'Deleted', x.target])) : empty('None.')),
+    section('Programs that ran', ran.length, r.prefetch === null && r.bam === null ? empty('Not available: the check wasn\'t run as administrator.') : ran.length ? pcTable(['Program', 'Record', 'Last run'], ran) : empty('None recorded.')),
+    section('Running programs', r.processes.length, r.processes.length ? pcTable(['Name', 'Signature', 'Path'], r.processes.map((p) => [p.name, sig(p.signed, p.publisher), p.path || '—'])) : empty('Not listed.')),
+    section('Drivers', r.drivers.length, r.drivers.length ? pcTable(['Name', 'Signature', 'Path'], r.drivers.map((d) => [d.name, sig(d.signed, d.publisher), d.path])) : empty('Not listed.')),
+    r.notes.length ? el('p', { class: 'muted small pc-notes', text: r.notes.join(' ') }) : null,
+  ];
+  $('pc-view').replaceChildren(...parts.filter((x): x is HTMLElement => x !== null));
 }
 
 // ------------------------------------------------------- crash analyzer ---
