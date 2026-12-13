@@ -1,6 +1,6 @@
 /**
  * Crash analyzer card (sample records in test mode), grouped PC tweaks, the
- * global NVIDIA card and per-game "Graphics…" panel (in-memory driver, nothing
+ * global NVIDIA card and per-game "Settings…" panel (in-memory driver, nothing
  * reaches the real NVIDIA driver or registry), and the notification bell.
  */
 import { _electron as electron, type ElectronApplication, type Page, expect, test } from '@playwright/test';
@@ -116,7 +116,7 @@ test('per-game graphics panel: NVIDIA profile, frame cap and CPU priority', asyn
   await page.waitForSelector('body[data-ready="true"]', { timeout: 60_000 });
   await page.locator('.nav-item[data-nav="games"]').click();
   const card = page.locator('.card.profile', { hasText: 'CS2' });
-  await card.getByRole('button', { name: 'Graphics…' }).click();
+  await card.getByRole('button', { name: 'Settings…' }).click();
   const dlg = page.locator('#dialog');
   await expect(dlg).toBeVisible();
   await expect(dlg.locator('.nv-prof strong')).toHaveText('Counter-strike 2');
@@ -126,12 +126,15 @@ test('per-game graphics panel: NVIDIA profile, frame cap and CPU priority', asyn
   await dlg.locator('#nvg-maxFps-fps').fill('237');
   await dlg.locator('#nvg-maxFps-fps').dispatchEvent('change');
   await dlg.locator('#nvg-lowLatency').selectOption('1');
+  await dlg.locator('#gs-tab-performance').click();
   await dlg.locator('#nvg-cpu').selectOption('high');
+  await expect(dlg.locator('#gs-tab-performance .gs-count')).toHaveText('1');
   await expect(dlg.locator('#nvg-changes')).toHaveClass(/has/);
   await expect(dlg.locator('#nvg-changes li')).toHaveCount(3);
   await expect(dlg.locator('#nvg-changes')).toContainText('237');
   // Colour while the game runs: moving a slider turns it on.
   await expect(dlg.locator('#nvg-color-on')).not.toBeChecked();
+  await dlg.locator('#gs-tab-colour').click();
   await dlg.locator('input[data-color="brightness"]').fill('10');
   await expect(dlg.locator('#nvg-color-on')).toBeChecked();
   const hasNvidiaColor = (await dlg.locator('input[data-color="hue"]').count()) > 0; // test mode reads the real GPU
@@ -143,14 +146,14 @@ test('per-game graphics panel: NVIDIA profile, frame cap and CPU priority', asyn
   await dlg.locator('.nv-color').scrollIntoViewIfNeeded();
   await page.screenshot({ path: path.join(ART, 'game-graphics.png') });
   await page.locator('#dialog-ok').click();
-  await expect(page.locator('.toast', { hasText: 'CS2: graphics settings saved (test mode: simulated)' })).toBeVisible();
+  await expect(page.locator('.toast', { hasText: 'CS2: settings saved (test mode: simulated)' })).toBeVisible();
 
   const display = () =>
     page.evaluate(async () => ((await window.deism.games.state()) as unknown as { data: { profiles: { name: string; display: Record<string, unknown> }[] } }).data.profiles.find((p) => p.name === 'CS2')!.display);
   expect(await display()).toMatchObject({ enabled: true, brightness: 10, ...(hasNvidiaColor ? { vibrance: 80, hue: 30 } : {}) });
 
   // Reopen: the choices stuck.
-  await page.locator('.card.profile', { hasText: 'CS2' }).getByRole('button', { name: 'Graphics…' }).click();
+  await page.locator('.card.profile', { hasText: 'CS2' }).getByRole('button', { name: 'Settings…' }).click();
   await expect(dlg.locator('#nvg-color-on')).toBeChecked();
   if (hasNvidiaColor) await expect(dlg.locator('input[data-color="hue"]')).toHaveValue('30');
   await expect(dlg.locator('#nvg-maxFps')).toHaveValue('custom');
@@ -158,7 +161,7 @@ test('per-game graphics panel: NVIDIA profile, frame cap and CPU priority', asyn
   await expect(dlg.locator('#nvg-lowLatency')).toHaveValue('1');
   await expect(dlg.locator('#nvg-cpu')).toHaveValue('high');
   await page.locator('#nvg-reset').click();
-  await expect(page.locator('.toast', { hasText: 'CS2: graphics settings restored' })).toBeVisible();
+  await expect(page.locator('.toast', { hasText: 'CS2: settings restored' })).toBeVisible();
   const v = await page.evaluate(async () => {
     const st = (await window.deism.games.state()) as { data: { profiles: { id: string; name: string }[] } };
     const id = st.data.profiles.find((p) => p.name === 'CS2')!.id;

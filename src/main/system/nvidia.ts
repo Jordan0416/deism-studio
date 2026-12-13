@@ -257,20 +257,25 @@ export class NvapiDrs implements DrsBackend {
       if (!handles.length) return 0; // nothing set for these programs, nothing to reset
       for (const prof of handles) {
         for (const [key, value] of Object.entries(change) as [NvKey, number | null][]) {
-          const id = nvDef(key).id;
-          if (value === null) {
-            // Back to NVIDIA's value for this game (or remove our override).
-            let r = nv.k.call(nv.f.restore, nv.p.del, h, prof, id);
-            if (r !== 0 && r !== NOT_FOUND) r = nv.k.call(nv.f.del, nv.p.del, h, prof, id);
-            if (r !== 0 && r !== NOT_FOUND) return r;
-          } else {
-            const s = Buffer.alloc(SETTING_SIZE);
-            s.writeUInt32LE(SETTING_VER, 0);
-            s.writeUInt32LE(id, OFF.settingId);
-            s.writeUInt32LE(0, OFF.type); // NVDRS_DWORD_TYPE
-            s.writeUInt32LE(value >>> 0, OFF.current);
-            const r = nv.k.call(nv.f.set, nv.p.set, h, prof, s);
-            if (r !== 0) return r;
+          const def = nvDef(key);
+          // The setting, plus the one that must go with it (set together, removed together).
+          const writes: [number, number | null][] = [[def.id, value]];
+          if (def.companion) writes.push([def.companion.id, value === null ? null : def.companion.value]);
+          for (const [id, v] of writes) {
+            if (v === null) {
+              // Back to NVIDIA's value for this game (or remove our override).
+              let r = nv.k.call(nv.f.restore, nv.p.del, h, prof, id);
+              if (r !== 0 && r !== NOT_FOUND) r = nv.k.call(nv.f.del, nv.p.del, h, prof, id);
+              if (r !== 0 && r !== NOT_FOUND) return r;
+            } else {
+              const s = Buffer.alloc(SETTING_SIZE);
+              s.writeUInt32LE(SETTING_VER, 0);
+              s.writeUInt32LE(id, OFF.settingId);
+              s.writeUInt32LE(0, OFF.type); // NVDRS_DWORD_TYPE
+              s.writeUInt32LE(v >>> 0, OFF.current);
+              const r = nv.k.call(nv.f.set, nv.p.set, h, prof, s);
+              if (r !== 0) return r;
+            }
           }
         }
       }

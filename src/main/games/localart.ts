@@ -104,6 +104,64 @@ export const realLocalIconDeps = (): LocalIconDeps => ({
   exists,
 });
 
+/** The Epic launcher's catalog cache on this PC (base64 JSON with each game's store pictures). */
+export const EPIC_CATCACHE = path.join(process.env.ProgramData ?? 'C:\\ProgramData', 'Epic', 'EpicGamesLauncher', 'Data', 'Catalog', 'catcache.bin');
+
+/** Wide store picture types, best first (Epic's launcher tile is DieselGameBox). */
+const EPIC_WIDE = ['DieselGameBox', 'OfferImageWide', 'DieselStoreFrontWide'];
+
+/** Only Epic's own picture hosts, over https. */
+export function epicImageUrl(u: unknown): string | null {
+  if (typeof u !== 'string') return null;
+  try {
+    const url = new URL(u);
+    const host = url.hostname.toLowerCase();
+    if (url.protocol !== 'https:' || !(host === 'cdn1.epicgames.com' || host === 'cdn2.unrealengine.com' || host.endsWith('.epicgamescdn.com'))) return null;
+    url.search = '';
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The wide (16:9) store picture of an Epic game, from the launcher's catalog cache text, or null.
+ * The exact title wins over a close one; add-ons ("Fortnite Save the World Content") never match "Fortnite".
+ * Epic's image server scales it down to 1280x720 (`resize`), which is sharp on any tile and small to download.
+ */
+export function epicArtUrl(catcache: string, name: string): string | null {
+  let items: unknown;
+  try {
+    items = JSON.parse(Buffer.from(catcache.trim(), 'base64').toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(items)) return null;
+  const norm = (s: string) => s.toLowerCase().replace(/[™®©]/g, '').replace(/[^a-z0-9]+/g, '');
+  const titled = items.filter((i): i is { title: string; keyImages?: unknown } => typeof i === 'object' && i !== null && typeof (i as { title?: unknown }).title === 'string');
+  const exact = titled.filter((i) => norm(i.title) === norm(name));
+  for (const item of exact.length ? exact : titled.filter((i) => namesMatch(name, i.title))) {
+    const imgs = Array.isArray(item.keyImages) ? (item.keyImages as { type?: unknown; url?: unknown; width?: unknown; height?: unknown }[]) : [];
+    for (const type of EPIC_WIDE) {
+      const img = imgs.find((k) => k.type === type && typeof k.width === 'number' && typeof k.height === 'number' && k.width / k.height > 1.6 && k.width / k.height < 1.9);
+      const url = img ? epicImageUrl(img.url) : null;
+      if (url) return `${url}?resize=1&w=1280&h=720`;
+    }
+  }
+  return null;
+}
+
+/** Reads the Epic catalog cache on this PC and returns the game's wide picture address, or null. */
+export async function epicArtFromLauncher(name: string, file = EPIC_CATCACHE): Promise<string | null> {
+  try {
+    const st = await fs.stat(file);
+    if (st.size > 50_000_000) return null;
+    return epicArtUrl(await fs.readFile(file, 'utf8'), name);
+  } catch {
+    return null;
+  }
+}
+
 /** The file (.ico or .exe) holding this game's icon, or null. */
 export async function findGameIconFile(name: string, exes: string[], deps: LocalIconDeps): Promise<string | null> {
   // 1) installed programs

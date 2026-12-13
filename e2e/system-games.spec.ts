@@ -214,8 +214,25 @@ test('access key, System page, game profile auto-switching, rounded window', asy
   await expect(page.locator('#home-time')).not.toHaveText('--:--');
   await expect(page.locator('#w-health-ring .ring-num b')).toHaveText(/^\d+$/, { timeout: 60_000 });
   await expect(page.locator('#w-usage-rows .usage-row')).toHaveCount(2, { timeout: 10_000 });
+  // New widgets: games (none yet), temperatures from the fan helper, performance.
+  await expect(page.locator('#w-games-list')).toContainText('Find my games');
+  await expect(page.locator('#w-temps-body .usage-row').first()).toContainText('48°C', { timeout: 15_000 });
+  await expect(page.locator('#w-temps-badge')).toHaveText('Cool');
+  await expect(page.locator('#w-perf-body')).toContainText('Play a game that has a profile');
   await page.locator('#home-customize').click();
   await expect(page.locator('#widget-tray')).toBeVisible();
+  // Any widget can be made full width, and back.
+  const wideBtn = page.locator('.widget[data-widget="perf"] [data-wide="perf"]');
+  await expect(wideBtn).toHaveAttribute('aria-pressed', 'false');
+  await wideBtn.click();
+  await expect(page.locator('.widget[data-widget="perf"]')).toHaveClass(/\bwide\b/);
+  await expect(wideBtn).toHaveAttribute('aria-pressed', 'true');
+  expect(await page.evaluate(async () => ((await window.deism.getState()) as unknown as { data: { settings: { wideWidgets: string[] } } }).data.settings.wideWidgets)).toContain('perf');
+  await wideBtn.click();
+  await expect(page.locator('.widget[data-widget="perf"]')).not.toHaveClass(/\bwide\b/);
+  // The picture behind the greeting: automatic, none, or one game.
+  await expect(page.locator('#home-backdrop-pick')).toHaveValue('game');
+  await page.locator('#home-backdrop-pick').selectOption('none');
   await page.locator('.widget[data-widget="notes"] [data-hide="notes"]').click();
   await expect(page.locator('.widget[data-widget="notes"]')).toBeHidden();
   await page.locator('#widget-add [data-add="fans"]').click();

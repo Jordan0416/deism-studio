@@ -170,7 +170,7 @@ describe('NVIDIA settings', () => {
     expect(nvValueLabel('maxFps', 141)).toBe('141 fps');
     expect(nvValueLabel('vsync', 0x08416747)).toBe('Off');
     expect(nvValueLabel('power', null)).toBe('Not set');
-    expect(NV_SETTINGS.map((s) => s.key)).toEqual(['maxFps', 'lowLatency', 'power', 'vsync', 'textureQuality', 'threaded', 'refresh']);
+    expect(NV_SETTINGS.map((s) => s.key)).toEqual(['maxFps', 'lowLatency', 'power', 'vsync', 'gsync', 'dlssPreset', 'textureQuality', 'aniso', 'anisoOpt', 'negLod', 'fxaa', 'threaded', 'refresh']);
   });
 
   it('per-game: uses NVIDIA\'s own profile when it has one, or creates ours; reset removes the value', async () => {

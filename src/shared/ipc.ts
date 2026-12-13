@@ -5,7 +5,7 @@
 import { ValidationError, parseCurve, type EqCurve } from './eq';
 import { isPresetId, isUserPresetId, sanitizePresetName } from './presets';
 import { MAX_URL_INPUT, SEARCH_ENGINES, type SearchEngine } from './browser-url';
-import { ACCENTS, type Accent, BACKGROUNDS, type BackgroundStyle, BOOLEAN_SETTINGS, type FixId, type FolderKind, type ProtectionId, type Settings, type TweakId, TWEAK_IDS, WIDGETS, type WidgetId } from './types';
+import { ACCENTS, type Accent, BACKGROUNDS, type BackgroundStyle, BOOLEAN_SETTINGS, type FixId, type FolderKind, type ProtectionId, type Settings, type TweakId, TWEAK_IDS, WIDGETS, type WidgetId, isHomeBackdrop } from './types';
 
 export const IPC = {
   getState: 'ds:get-state',
@@ -159,6 +159,11 @@ export const IPC = {
   boostStatus: 'ds:boost-status',
   boostChanged: 'ds:boost-changed',
   fansHelper: 'ds:fans-helper',
+  // game performance (fps, CPU/GPU load) per play session
+  perfState: 'ds:perf-state',
+  perfEnableFps: 'ds:perf-enable-fps',
+  perfRemove: 'ds:perf-remove',
+  perfChanged: 'ds:perf-changed',
   // real pictures (site icons, program icons)
   icon: 'ds:icon',
   // main -> renderer
@@ -274,7 +279,7 @@ export function cleanWidgets(v: unknown[]): WidgetId[] {
 
 export function vSettingsPatch(v: unknown): Partial<Settings> {
   const o = obj(v, 'settings');
-  onlyKeys(o, [...BOOLEAN_SETTINGS, 'accent', 'searchEngine', 'background', 'motion', 'preferredOutput', 'preferredInput', 'userName', 'dashWidgets', 'notes'], 'settings');
+  onlyKeys(o, [...BOOLEAN_SETTINGS, 'accent', 'searchEngine', 'background', 'motion', 'preferredOutput', 'preferredInput', 'userName', 'dashWidgets', 'wideWidgets', 'homeBackdrop', 'notes'], 'settings');
   const out: Partial<Settings> = {};
   if ('userName' in o) {
     if (typeof o.userName !== 'string' || o.userName.length > 200) throw new ValidationError('Name must be text');
@@ -287,6 +292,14 @@ export function vSettingsPatch(v: unknown): Partial<Settings> {
   if ('dashWidgets' in o) {
     if (!Array.isArray(o.dashWidgets) || o.dashWidgets.length > 40) throw new ValidationError('Unknown widgets');
     out.dashWidgets = cleanWidgets(o.dashWidgets);
+  }
+  if ('wideWidgets' in o) {
+    if (!Array.isArray(o.wideWidgets) || o.wideWidgets.length > 40) throw new ValidationError('Unknown widgets');
+    out.wideWidgets = cleanWidgets(o.wideWidgets);
+  }
+  if ('homeBackdrop' in o) {
+    if (!isHomeBackdrop(o.homeBackdrop)) throw new ValidationError('Unknown backdrop');
+    out.homeBackdrop = o.homeBackdrop;
   }
   for (const k of ['preferredOutput', 'preferredInput'] as const) {
     if (!(k in o)) continue;
@@ -392,6 +405,14 @@ export function vLatency(v: unknown): { host: string | null } {
   const host = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
   if (!ipv4.test(h) && !host.test(h)) throw new ValidationError('Enter an IP address or a host name like example.com');
   return { host: h };
+}
+
+/** Delete one performance session, or all of them (optionally for one game). */
+export function vPerfRemove(v: unknown): { id: string; profileId?: string } {
+  const o = (v ?? {}) as { id?: unknown; profileId?: unknown };
+  if (typeof o.id !== 'string' || !(o.id === 'all' || /^[a-f0-9]{12}$/.test(o.id))) throw new ValidationError('Invalid session id');
+  if (o.profileId !== undefined) return { id: o.id, profileId: vGameId(o.profileId) };
+  return { id: o.id };
 }
 
 export function vGameId(v: unknown): string {

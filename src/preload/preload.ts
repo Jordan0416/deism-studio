@@ -153,6 +153,12 @@ const api = {
     game: (profileId: string) => call(IPC.gameTune, profileId),
     applyGame: (req: unknown) => call(IPC.gameTuneApply, req),
   },
+  perf: {
+    state: () => call(IPC.perfState),
+    enableFps: () => call(IPC.perfEnableFps),
+    remove: (q: unknown) => call(IPC.perfRemove, q),
+    onChanged: (cb: (s: unknown) => void) => on(IPC.perfChanged, cb),
+  },
   alerts: {
     state: () => call(IPC.alertsState),
     refresh: () => call(IPC.alertsRefresh),

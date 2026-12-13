@@ -8,7 +8,7 @@
  */
 import { ValidationError } from './eq';
 
-export type NvKey = 'maxFps' | 'lowLatency' | 'power' | 'vsync' | 'textureQuality' | 'threaded' | 'refresh';
+export type NvKey = 'maxFps' | 'lowLatency' | 'power' | 'vsync' | 'gsync' | 'textureQuality' | 'aniso' | 'anisoOpt' | 'negLod' | 'fxaa' | 'dlssPreset' | 'threaded' | 'refresh';
 
 export interface NvOption {
   value: number;
@@ -25,6 +25,12 @@ export interface NvSettingDef {
   options: NvOption[];
   /** What we'd suggest for competitive games, if anything. */
   suggest: number | null;
+  /**
+   * A second driver setting that must be set together with this one (written with
+   * alue whenever this one is set, and removed with it). E.g. an anisotropic level
+   * only applies when the selector says "use this level".
+   */
+  companion?: { id: number; value: number };
 }
 
 export const NV_SETTINGS: readonly NvSettingDef[] = [
@@ -76,6 +82,34 @@ export const NV_SETTINGS: readonly NvSettingDef[] = [
     suggest: null,
   },
   {
+    key: 'gsync',
+    id: 0x10a879cf, // VRR_APP_OVERRIDE
+    label: 'G-SYNC / variable refresh',
+    help: 'Lets your screen refresh exactly when a frame is ready (no tearing, little lag). Turn it off for a game that flickers or stutters with it.',
+    kind: 'list',
+    options: [
+      { value: 0, label: 'On (when the screen supports it)' },
+      { value: 1, label: 'Off for this game' },
+      { value: 4, label: 'Fixed refresh rate' },
+    ],
+    suggest: null,
+  },
+  {
+    key: 'dlssPreset',
+    id: 0x10e41df3, // NGX_DLSS_SR_OVERRIDE_RENDER_PRESET_SELECTION
+    label: 'DLSS model override',
+    help: 'Makes a game that has DLSS use a newer DLSS model, like the NVIDIA app\'s "DLSS Override". Latest is sharper in motion; turn DLSS on in the game itself. Needs an RTX card and a recent driver.',
+    kind: 'list',
+    options: [
+      { value: 0x00ffffff, label: 'Latest model' },
+      { value: 11, label: 'Preset K (transformer)' },
+      { value: 10, label: 'Preset J (transformer)' },
+      { value: 5, label: 'Preset E (older, CNN)' },
+    ],
+    suggest: null,
+    companion: { id: 0x10e41e01, value: 1 }, // NGX_DLSS_SR_OVERRIDE = ON
+  },
+  {
     key: 'textureQuality',
     id: 0x00ce2691,
     label: 'Texture filtering - Quality',
@@ -86,6 +120,58 @@ export const NV_SETTINGS: readonly NvSettingDef[] = [
       { value: 0, label: 'Quality' },
       { value: 10, label: 'Performance' },
       { value: 20, label: 'High performance' },
+    ],
+    suggest: null,
+  },
+  {
+    key: 'aniso',
+    id: 0x101e61a9, // ANISO_MODE_LEVEL
+    label: 'Anisotropic filtering',
+    help: 'Keeps floors and walls sharp at an angle. 16x costs almost nothing on modern cards; it overrides the game\'s own setting.',
+    kind: 'list',
+    options: [
+      { value: 1, label: 'Off' },
+      { value: 2, label: '2x' },
+      { value: 4, label: '4x' },
+      { value: 8, label: '8x' },
+      { value: 16, label: '16x' },
+    ],
+    suggest: null,
+    companion: { id: 0x10d2bb16, value: 1 }, // ANISO_MODE_SELECTOR = user
+  },
+  {
+    key: 'anisoOpt',
+    id: 0x00e73211, // PS_TEXFILTER_ANISO_OPTS2
+    label: 'Anisotropic sample optimization',
+    help: 'Uses fewer texture samples for a tiny fps gain, at the cost of slight shimmering.',
+    kind: 'list',
+    options: [
+      { value: 0, label: 'Off' },
+      { value: 1, label: 'On' },
+    ],
+    suggest: null,
+  },
+  {
+    key: 'negLod',
+    id: 0x0019bb68, // PS_TEXFILTER_NO_NEG_LODBIAS
+    label: 'Negative LOD bias',
+    help: 'Clamp stops some games from making textures over-sharp, which shimmers in motion. Allow keeps the game\'s choice.',
+    kind: 'list',
+    options: [
+      { value: 0, label: 'Allow' },
+      { value: 1, label: 'Clamp' },
+    ],
+    suggest: null,
+  },
+  {
+    key: 'fxaa',
+    id: 0x1074c972, // FXAA_ENABLE
+    label: 'FXAA (driver anti-aliasing)',
+    help: 'Smooths jagged edges in any game for almost no fps, but makes the picture slightly softer. Leave off if the game has its own anti-aliasing.',
+    kind: 'list',
+    options: [
+      { value: 0, label: 'Off' },
+      { value: 1, label: 'On' },
     ],
     suggest: null,
   },

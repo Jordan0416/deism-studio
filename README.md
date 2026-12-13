@@ -107,8 +107,8 @@ Notes:
   - Whether crash dumps and automatic restart after a blue screen are on.
 
   It pairs the events that belong to one crash, sorts them into blue screens, sudden restarts (no blue screen: the PC reset or lost power), power-button shutdowns, GPU resets and hardware/drive errors, and explains each stop code in plain words (about 35 codes, such as 0xD1 driver, 0x124 hardware, 0x116 graphics). Causes are ranked by how many events point at them and come with steps, using what the app knows about the PC: an Intel 13th/14th Gen CPU with microcode older than 0x12B gets the BIOS update and "Intel Default Settings" steps, memory running below its rating gets the XMP steps, and NVIDIA crash modules (`nvwgf2umx.dll`, `nvlddmkm`) are named. Buttons open Reliability Monitor, Event Viewer and Windows Memory Diagnostic (after a confirmation, since it restarts the PC).
-- **NVIDIA settings (global).** The global settings from the NVIDIA Control Panel's "Manage 3D settings" (the driver's base profile): max frame rate, low latency mode, power management mode, vertical sync, texture filtering quality, threaded optimization and preferred refresh rate. Read and written through NVAPI's driver settings (DRS) interface, the same storage the NVIDIA Control Panel uses, so they stay after Deism Studio closes. "Driver default" removes the value. Needs "Allow changes". Low latency mode offers Off/On only: the driver on the development PC didn't recognise the setting ids found for Ultra.
-  - **Easier to read:** settings are grouped (Frame rate and input lag, Performance, Picture). Each one says what it is and, under it, what the current choice does in plain words. As soon as you change something, the row is marked Changed and a **Your changes** list shows each one as old → new, before anything is applied. The button says how many changes it will apply. The per-game Graphics panel works the same way, and its list also covers colour, CPU priority and power plan.
+- **NVIDIA settings (global).** The global settings from the NVIDIA Control Panel's "Manage 3D settings" (the driver's base profile): max frame rate, low latency mode, power management mode, vertical sync, G-SYNC/variable refresh for the game, DLSS preset override (Latest, K, J, E), texture filtering quality, anisotropic filtering (2×–16×), anisotropic sample optimization, negative LOD bias, FXAA, threaded optimization and preferred refresh rate. Settings that need a second driver value to take effect (the DLSS preset's on switch, anisotropic filtering's "app or driver" selector) have it written and removed together with them. Setting ids come from NVIDIA's own `NvApiDriverSettings.h`. Read and written through NVAPI's driver settings (DRS) interface, the same storage the NVIDIA Control Panel uses, so they stay after Deism Studio closes. "Driver default" removes the value. Needs "Allow changes". Low latency mode offers Off/On only: the driver on the development PC didn't recognise the setting ids found for Ultra.
+  - **Easier to read:** settings are grouped (Frame rate and input lag, Performance, DLSS, Picture). Each one says what it is and, under it, what the current choice does in plain words. As soon as you change something, the row is marked Changed and a **Your changes** list shows each one as old → new, before anything is applied. The button says how many changes it will apply. The per-game Settings dialog works the same way, and its list also covers colour, CPU priority and power plan.
 - **Your PC.** CPU (with microcode revision), GPUs (VRAM, driver), memory (modules, running vs. rated speed), motherboard/BIOS, displays (current vs. maximum refresh), storage, Windows build, WHEA count. Read-only.
 - **Screen colour.** Brightness, contrast, gamma and warm↔cool for all monitors via the Windows gamma ramp, plus **NVIDIA digital vibrance and hue** (NVAPI) on NVIDIA GPUs. The previous ramps, vibrance and hue are captured first. Reset, and quitting the app, restore them.
 - **RGB lighting.** Through **OpenRGB**: install it, open it, enable its SDK server (port 6742), then click Connect. Set every LED (fans, strips, RAM, …) to a colour; **Restore previous colours** puts back what OpenRGB reported before. Close L-Connect 3 while OpenRGB runs, since both talk to the same Lian Li hub.
@@ -156,18 +156,18 @@ Each profile has:
 - a power plan
 - an on/off switch
 
-**Graphics…** on each profile opens a per-game panel like the NVIDIA Control Panel's "Program Settings":
-- the same seven NVIDIA settings as the global card, each with "Use global setting (current global value)" or a value for this game. A "Set by NVIDIA" marker shows values NVIDIA's driver ships for the game.
+**Settings…** on each game (or clicking its picture) opens everything for that game in one dialog: the setups at the top, then tabs, each showing how many changes it holds: **Graphics**, **Colour**, **CPU & power**, **FPS & stats** (see [Performance tracking](#performance-tracking)), **Sound & lighting** (EQ preset, RGB colour), **Profile** (name, programs, picture, on/off) and **In-game** (the game's own settings file). A **N changes** button next to Apply lists every change as old → new. Controls are never greyed out: if a change needs "Allow changes to this PC", Apply turns it on (the dialog says so). The trash button on the card deletes the game after a confirmation. Like the NVIDIA Control Panel's "Program Settings", it has:
+- the same NVIDIA settings as the global card, each with "Use global setting (current global value)" or a value for this game. A "Set by NVIDIA" marker shows values NVIDIA's driver ships for the game.
 - the NVIDIA profile in use: NVIDIA's own one when the driver knows the game (for example "Counter-strike 2"), otherwise one named "Deism Studio - <game>" is created on Apply with the profile's programs.
 - **CPU priority** (Normal, Above normal, High): written as Windows' per-program `PerfOptions\CpuPriorityClass` (Image File Execution Options), so Windows applies it each time the game starts. It's under HKLM, so it asks for administrator permission.
 - **Colour**, like the NVIDIA Control Panel's "Adjust desktop color settings": brightness, contrast, gamma, warm/cool, and on NVIDIA GPUs digital vibrance and hue. It's stored in the game profile and applied to every screen when the game starts; when the game closes, the colour from the System page (or Windows' normal colour) and the original vibrance and hue are put back. Moving a slider turns it on. Needs "Allow changes", like the other screen-colour settings.
-- **Power plan while playing** (the same setting as in Edit…).
+- **Power plan while playing**.
 - **Restore defaults** removes every value set for the game, the CPU priority, the game's colour and its power plan.
 - **Share…** shows a share code for the game (see below).
 
 ### Setups and recommended settings
 
-The Graphics panel starts with **Setups**: ready-made settings for the game. Picking one fills in the whole panel; nothing changes until you press Apply.
+The Settings dialog starts with **Setups**: ready-made settings for the game. Each says what it's for (for example "Lowest input lag"). Picking one fills in every tab; nothing changes until you press Apply.
 - **Recommended for your PC**: worked out from the graphics card (rough class from its name), the screen's refresh rate and the game, with the reasons listed. For example, a fast card in a competitive game gets no frame cap; a mid-range card on a 144 Hz+ screen gets a cap a few fps under the refresh rate. Games with NVIDIA Reflex leave the driver's low latency mode alone (Reflex replaces it), and the reasons say to turn Reflex on in the game.
 - **Competitive**: no V-Sync, graphics card at full speed, faster texture filtering, High CPU priority, High performance plan, and the digital vibrance common in that game (for example 80% in CS2, 70% in VALORANT and Rainbow Six Siege). The colour only applies while the game runs.
 - **Smooth**: frames capped just under the refresh rate (keeps G-SYNC/FreeSync working), Above normal CPU priority.
@@ -179,7 +179,7 @@ When you add a new game profile, the app asks **"Use recommended settings for <g
 
 ### Your in-game settings
 
-For Rainbow Six Siege, Fortnite, VALORANT and Counter-Strike 2, the Graphics panel reads the game's own settings file and compares it with this PC:
+For Rainbow Six Siege, Fortnite, VALORANT and Counter-Strike 2, the In-game tab reads the game's own settings file and compares it with this PC:
 - display mode
 - resolution against the screen's
 - refresh rate against the screen's maximum
@@ -196,7 +196,7 @@ Each item is marked fine, a tip, or a warning with advice. The files are only re
 
 ### Share codes
 
-**Share…** in the Graphics panel makes a code like `DSG1-…-1a2b3c` from the game's settings:
+**Share…** in the Settings dialog makes a code like `DSG1-…-1a2b3c` from the game's settings:
 - the NVIDIA values set for the game (not NVIDIA's own defaults)
 - colour while playing
 - CPU priority
@@ -220,6 +220,18 @@ NVIDIA changes are made in the app's own process. If the driver answers "needs a
 
 With **Auto-switch** on, the app checks running processes every 3 seconds (`tasklist`). When a profiled game starts, the profile is applied. When it exits (or you press Stop/Restore), the previous EQ, power plan, screen colour and RGB are restored. **Test now** applies a profile manually. Screen colour, RGB and power plan only apply when "Allow changes" is on; the EQ preset always applies.
 
+### Performance tracking
+
+Each time a game with a profile runs, Deism Studio records a session and shows it on the Games page (**Performance**) and in the game's **FPS & stats** tab:
+- **Frame rate:** average, **1% low** (the average of the slowest 1% of frames, the number that shows stutter), the highest rate over a 2-second sample, and frame time in ms. Worked out from every frame's time, not from a sampled counter.
+- **Load and heat:** GPU use, clock, power and temperature from `nvidia-smi` (NVIDIA cards, no admin needed), CPU use, and CPU temperature when the fan helper is running.
+- **What held it back:** Graphics card limited (GPU busy 93% or more on average), CPU limited (GPU under 80%: it waited on the CPU or the game engine), At your frame cap, or Balanced.
+- **What would help:** plain tips from the numbers, for example a frame cap 3 fps under the screen's refresh rate when the game runs far above it, or a stutter warning with the usual causes when the 1% lows are under half the average.
+- **Did my change help:** sessions are tagged with the settings in use (NVIDIA values, CPU priority, power plan, Gaming Boost). Once you've played at least a minute with new settings and with the ones before, the game shows "+N% average fps since your last settings change", with 1% lows before → now, weighted by play time.
+- **Highest frame rate seen**, next to the screen's refresh rate.
+- A chart per session (fps, GPU % and CPU % over time, with the refresh rate drawn in). Sessions under 20 seconds are dropped; the last 200 are kept in `perf-sessions.json`. Each can be deleted.
+
+**FPS counting** uses Intel's [PresentMon](https://github.com/GameTechDev/PresentMon) 2.6.1 (MIT, signed by Intel). **Turn on FPS counting** downloads it from the official GitHub release, checks its SHA-256 (`809c3396…2845a`), and, after one Windows permission prompt, adds your account to Windows' built-in **Performance Log Users** group, which lets PresentMon read frame times through Windows' event tracing without running as administrator. It takes effect after signing out and in once. PresentMon runs only while a profiled game runs, watches only that game's process, and doesn't log input. Without it, sessions still record GPU/CPU load and temperatures.
 ## Audio & mixer
 
 The Audio page uses Windows Core Audio, so it works on any PC and with any device Windows sees (USB headsets, audio interfaces, mixers, Bluetooth, HDMI/DisplayPort monitors):
@@ -238,7 +250,13 @@ Windows itself remembers default devices, volume and mute after a restart. First
 The first page is a personal home screen:
 - **Welcome.** It greets you by name ("Welcome, Sam") with the time of day, a clock and a one-line summary (health score, protection, junk to clean, Gaming Boost). Your name is asked once (on the lock screen, in first-run setup, or in Settings → Appearance) and stored only on this PC. Each launch shows a short "Welcome back" greeting.
 - **Search.** The search box opens the built-in browser with your search engine.
-- **Widgets.** PC health, live CPU/memory, Gaming Boost, Protection, Current sound, Storage, Quick links, Notes, Equalizer APO, Fans, Network, Game profile, Processing check and About. **Customize** lets you drag widgets to reorder (or use the arrow buttons), hide them, add hidden ones back, switch to a 24-hour clock, or reset the layout. The layout and notes are saved with your settings.
+- **Your game behind the greeting.** The picture of the game you're playing (or played last) sits dimmed behind the greeting. **Customize → Picture at the top** picks one game, or None. Only real key art is used (never a stretched logo); it fills the header, so its edges are trimmed.
+- **Playing now.** While a game with a profile runs, a line under the greeting shows it live: "Playing Rainbow Six Siege · 148 fps · GPU 97%". Clicking it opens the Performance card on the Games page.
+- **Widgets.** Your games, Performance, Temperatures, PC health, live CPU/memory, Gaming Boost, Music, Protection, Current sound, Storage, Quick links, Notes, Equalizer APO, Fans, Network, Game profile, Processing check and About.
+  - **Your games:** picture tiles, the game being played (or played last) first, each with its last average fps or "Playing now". A tile opens that game's Settings.
+  - **Performance:** live fps, GPU temperature and CPU load while playing; otherwise the last session (average, 1% low, play time, what held it back, "+N% since your last settings change", and a small chart). Clicking it opens the session.
+  - **Temperatures:** CPU first, then GPU and the hottest other sensors from the fan helper (LibreHardwareMonitor), each with a bar that turns amber at 80 °C and red at 90 °C; refreshed every 10 seconds. While a game runs, the GPU temperature from `nvidia-smi` is used if the fan helper isn't set up.
+- **Customize** lets you drag widgets to reorder (or use the arrow buttons), make any widget full width or normal (⇔), hide them, add hidden ones back, choose the picture at the top, switch to a 24-hour clock, or reset the layout (order and widths). The layout and notes are saved with your settings. Layouts saved by earlier versions are kept; the new widgets can be added from the Customize tray.
 
 ## Optimize
 
@@ -364,12 +382,14 @@ Profile cards and the "Find my games" list show the game's official Steam pictur
 - **HD and never cut off.** Game tiles have the exact shape of Steam's capsule picture (616 × 353), and the app downloads the 2× version (1232 × 706) when the game has one, or the 616 × 353 one for older games. The addresses come from Steam's store item assets (`IStoreBrowseService/GetItems`), because newer games keep them under hashed paths and some (e.g. Rainbow Six Siege) use seasonal artwork. Only Steam's own file names and HTTPS image hosts are accepted. If that fails, the header image is used (from `appdetails`, then the classic address).
 - **Any other shape** (a header image, or a picture you choose yourself) is shown whole, never cropped, on a dark backdrop in the picture's own colour.
 - **Test builds.** Names like "Rust - Staging Branch", "… Public Test Server", "… PTS", "… Playtest" or "… Beta" also try the main game's name, so they borrow its picture.
-- **Games not on Steam** (e.g. VALORANT, Fortnite). The app uses the game's own logo from the install, at full size (up to 256 px): the icon Windows lists for it in Apps & features, or one read out of the game's .exe (found from the install folder or the Epic Games Launcher's records). Logos smaller than 64 px are ignored. The whole logo is shown centred on a plain backdrop in its own colour.
+- **Epic Games Launcher pictures.** Games not on Steam are next looked up in the Epic Games Launcher's own catalog cache on the PC (`C:\ProgramData\Epic\EpicGamesLauncher\Data\Catalog\catcache.bin`, read-only), which holds store pictures for owned games and also for League of Legends and VALORANT. The wide key art (16:9) is downloaded from Epic's CDN at 1280 × 720. Only HTTPS addresses on Epic's image hosts are accepted.
+- **Otherwise** (e.g. a game with no store picture), the app uses the game's own logo from the install, at full size (up to 256 px): the icon Windows lists for it in Apps & features, or one read out of the game's .exe (found from the install folder or the Epic Games Launcher's records). Logos smaller than 64 px are ignored. The whole logo is shown centred on a plain backdrop in its own colour.
 - **Misses.** A failed lookup is remembered for 7 days (1 day for local logos) and then tried again. Pictures cached by versions before 0.1.15 are fetched again once in HD.
-- Anything else shows a letter tile the same shape as a picture ("League of Legends" → LL), or you can **Change picture…** in the profile editor. Pictures are cached in the profile folder and shown as data URLs.
+- A logo-only picture is shown at the top of the tile with the game's name under it. Anything else shows a title tile with the full name, or you can **Change picture…** in the game's Settings → Profile tab. Pictures are cached in the profile folder and shown as data URLs.
 Other pictures, so lists don't show letter tiles:
 - **Watch services and quick links** show the site's own icon. It is downloaded from the site itself, never from a third-party icon service. The app picks the largest of the web-app manifest icons, `apple-touch-icon` and sized `<link rel="icon">` entries, then tries `/apple-touch-icon.png` and `/favicon.ico`. Icons are checked by their bytes (PNG, JPEG, WebP, GIF, ICO, SVG, at most 1 MB) and cached in `icons/`. A site with nothing usable keeps its letter tile and is retried after 3 days.
 - White logos with a see-through background get a dark tile, other see-through logos a light tile, and square pictures fill the tile.
+- **Small icons** (under 64 px, e.g. some sites' 32 px favicons) are shown at their own size in the middle of the tile, never stretched and blurred.
 - **Fan & RGB apps, mixer apps and startup apps** show the program's own icon at full size: the largest icon inside the .exe (up to 256 px), so it stays sharp at any screen scale. Windows' shell icon (`app.getFileIcon`, 32-48 px) is only a fallback. Paths come only from the app's own detection, or from a startup command that points at an existing `.exe`.
 - The renderer can only ask for fixed keys (`watch:<id>`, `link:<n>`, `vendor:<id>`, `mixer:<id>`, `cmd:<startup command>`); URLs come from the app's own lists.
 - Test mode never downloads anything.
@@ -411,7 +431,7 @@ While a game runs (any enabled game profile or known game):
 
 Turning Boost on also turns on "Allow changes". The original values are saved first, and switching Boost off puts each one back. Boost is re-checked on every start, so if a Windows update resets something it's re-applied.
 
-These priority changes are for the running processes only. They are separate from the per-game **CPU priority** in the Graphics panel, which Windows applies itself each time the game starts.
+These priority changes are for the running processes only. They are separate from the per-game **CPU priority** in a game's Settings, which Windows applies itself each time the game starts.
 
 ## Settings that stay
 
@@ -632,7 +652,8 @@ If nothing changes audibly while the badge says *Connected*:
 | `DEISM_STUDIO_HUNT_ROOT` | Test mode only: the threat hunt searches this fixture folder (sub-folders `Temp`, `Roaming`, `Local`, `ProgramData`, `Public`, `Downloads`, `Startup`) and skips scheduled tasks. In test mode without it, the hunt searches nothing. |
 | `DEISM_STUDIO_FILES_ROOT` | Test mode only: Big files looks only in this folder, and Remove deletes the fixture file instead of using the real Recycle Bin. App updates are always simulated in test mode (winget is never run). |
 | `DEISM_STUDIO_GAMECFG_ROOT` | Test mode only: game settings files are read from this folder (sub-folders `Documents`, `LocalAppData`, `Steam`). In test mode without it, none are read. |
-| `DEISM_STUDIO_FAKE_GAME` | Test mode only: a program name (for example `RainbowSix.exe`) added to Gaming Boost's made-up process list. In test mode, Boost never reads or changes real process priorities. |
+| `DEISM_STUDIO_FAKE_GAME` | Test mode only: a program name (for example `RainbowSix.exe`) added to Gaming Boost's made-up process list. In test mode, Boost never reads or changes real process priorities. Performance tracking uses simulated frame times and GPU readings in test mode (PresentMon and `nvidia-smi` are never run), and keeps sessions of 5 seconds or more. |
+| `DEISM_STUDIO_REAL_ART` | Test mode only: `1` lets game pictures and site icons download as in normal use (read-only), for the picture check in `e2e/pictures.spec.ts` (run with `DEISM_E2E_REAL_ART=1`). Off by default, so tests never touch the internet. |
 
 Automated tests always set both, so they never touch the real Equalizer APO config or your real profile.
 
@@ -643,7 +664,13 @@ What was run on the development PC (Windows 10 Pro 19045, Node 24.15, Electron 4
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | passes |
-| `npm test`: 389 Vitest tests in 26 files | all pass |
+| `npm test`: 403 Vitest tests in 27 files | all pass |
+| `npm run test:e2e` (test mode, fixtures) | 26 passed, 1 skipped (the opt-in picture check); layout audit: no problems |
+| Performance tracking (unit) | 1% low is the average of the slowest 1% of frames; bottleneck rules; tips (frame cap 3 fps under the refresh rate, stutter, heat); "did my change help" weighted by play time and only with 60 s+ sessions on both sides; `nvidia-smi` and PresentMon 1.x/2.x output parsed; a tracker with fake frames recorded a 250 fps, GPU-limited session and kept it on disk |
+| Performance tracking e2e (simulated frames and GPU) | the Games page showed the live game with its fps; after the game closed, a session tile opened a dialog with stats, a chart and tips; the game's FPS & stats tab showed the last session; Home showed "Playing Rainbow Six Siege · N fps", the game tile marked Playing now and the live Performance widget |
+| Home e2e | empty Your games state, Temperatures from the fake fan helper (CPU 48 °C, Cool), a widget made full width and back (saved in settings), the picture picker |
+| Epic pictures and HD art, real data (read-only, `DEISM_E2E_REAL_ART=1`) | every picture on every page fit its box, sharp and uncropped, at 1300 and 1000 px wide; all 11 games on the development PC got HD art, with Fortnite, League of Legends and VALORANT from the Epic Games Launcher's catalog |
+| PresentMon 2.6.1 download (read-only check on the development PC) | SHA-256 `809c3396…2845a` matched and the file is signed by Intel Corporation; `nvidia-smi` returned GPU load, temperature, clock and power without admin rights. FPS counting was not turned on here (it changes the Performance Log Users group) |
 | HD game pictures on the development PC (read-only: real Steam, installed games, shown in the test-mode app with a pre-filled cache) | 9 of 10 profiles got a picture: 7 Steam capsules (5 at 1232 × 706 including Rainbow Six Siege's seasonal artwork, Raft and Wallpaper Engine at 616 × 353), Fortnite and VALORANT their own 256 px logos shown whole; every tile 340 × 195 at 1300 px wide with nothing cropped; League of Legends isn't installed, so it shows an LL letter tile |
 | Game pictures (unit, fake Steam server and fixtures) | hashed `appdetails` header used and other hosts refused; a test build borrowed the main game's picture; local logo used only after Steam found nothing; old miss markers retried; uninstall entries parsed; DisplayIcon, install-folder and Epic manifest searches; icons read from a synthetic .exe and from the real `C:\Windows\explorer.exe` (read-only); broken files return nothing |
 | Game pictures on the development PC (read-only, real Steam + installed games) | 9 of 10 profiles got a picture: 7 Steam headers (including ROB RUN via the new hashed address and Rust - Staging Branch borrowing Rust's), VALORANT and Fortnite their own 256 px logos; League of Legends isn't installed here, so it keeps a letter tile |

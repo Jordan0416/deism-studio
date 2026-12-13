@@ -78,6 +78,8 @@ import {
   type MediaState,
   WIDGETS,
   DEFAULT_WIDGETS,
+  DEFAULT_WIDE,
+  type HomeBackdrop,
   type AlertsState,
   type AppAlert,
   type TweakState,
@@ -87,6 +89,7 @@ import type { CrashReport, CrashKind } from '../shared/crash';
 import { GUIDES, GUIDE_CATEGORIES, type Guide, type GuideCategory, guideText, searchGuides } from '../shared/guides';
 import { NV_SETTINGS, type NvChange, type NvKey, type NvValue, type NvidiaState, type GameTuneView, type CpuPriority, nvDef, nvValueLabel } from '../shared/nvidia';
 import type { GameLibraryView, ResolvedSetup, SharePreview } from '../shared/gamelib';
+import { type Bottleneck, type PerfSample, type PerfSession, type PerfState, compareSetups, perfTips } from '../shared/perf';
 
 type R<T> = Promise<IpcResult<T>>;
 interface Api {
@@ -218,6 +221,12 @@ interface Api {
     applyGlobal(change: NvChange): R<NvidiaState>;
     game(profileId: string): R<GameTuneView>;
     applyGame(req: { id: string; nvidia: NvChange; cpu?: CpuPriority }): R<GameTuneView>;
+  };
+  perf: {
+    state(): R<PerfState>;
+    enableFps(): R<PerfState>;
+    remove(q: { id: string; profileId?: string }): R<PerfState>;
+    onChanged(cb: (s: PerfState) => void): () => void;
   };
   alerts: {
     state(): R<AlertsState>;
@@ -2625,6 +2634,21 @@ const NV_CHOICE_HELP: Partial<Record<NvKey, Record<string, string>>> = {
     '10': 'Slightly softer textures for a few more fps.',
     '20': 'Softest textures, most fps. Hard to spot on modern cards.',
   },
+  gsync: {
+    '0': 'The screen follows the frame rate: no tearing and little lag, when your monitor supports G-SYNC or FreeSync.',
+    '1': 'A normal fixed refresh for this game. Use it if the game flickers or stutters with G-SYNC.',
+    '4': 'Fixed refresh, but G-SYNC stays available to other games.',
+  },
+  dlssPreset: {
+    [String(0x00ffffff)]: 'Always the newest DLSS model the driver has. Turn on DLSS in the game\'s own settings.',
+    '11': 'The transformer model: sharper and steadier in motion than the older ones.',
+    '10': 'An earlier transformer model. Try it if K looks off in one game.',
+    '5': 'The last CNN model: a little faster on older RTX cards.',
+  },
+  aniso: {
+    '1': 'The game\'s textures get softer at an angle (fastest).',
+    '16': 'Floors and walls stay sharp at any angle. Costs about 1 fps on modern cards.',
+  },
   threaded: {
     '1': 'The driver spreads its work over more CPU cores. Helps most modern games.',
     '2': 'One driver thread. Only for old OpenGL games that stutter with it on.',
@@ -2637,7 +2661,7 @@ const NV_CHOICE_HELP: Partial<Record<NvKey, Record<string, string>>> = {
 
 /** One line saying what the current choice does. */
 function nvChoiceText(key: NvKey, v: number | null, inherit: string): string {
-  if (v === null) return `Not set here: ${inherit.charAt(0).toLowerCase()}${inherit.slice(1)} applies.`;
+  if (v === null) return ''; // the control already says what applies instead
   if (key === 'maxFps') return v === 0 ? 'No cap: the game runs as fast as it can.' : `Never above ${v} fps. Steadier frame times and less heat; a cap 3 below your refresh rate suits G-SYNC.`;
   return NV_CHOICE_HELP[key]?.[String(v >>> 0)] ?? `${nvValueLabel(key, v)} (set by another tool).`;
 }
@@ -2645,9 +2669,10 @@ function nvChoiceText(key: NvKey, v: number | null, inherit: string): string {
 const nvShort = (key: NvKey, v: number | null, inherit: string) => (v === null ? inherit : nvValueLabel(key, v));
 
 const NV_GROUPS: [string, NvKey[]][] = [
-  ['Frame rate and input lag', ['maxFps', 'lowLatency', 'vsync', 'refresh']],
+  ['Frame rate and input lag', ['maxFps', 'lowLatency', 'vsync', 'gsync', 'refresh']],
   ['Performance', ['power', 'threaded']],
-  ['Picture', ['textureQuality']],
+  ['DLSS', ['dlssPreset']],
+  ['Picture', ['textureQuality', 'aniso', 'anisoOpt', 'negLod', 'fxaa']],
 ];
 
 interface PendingChange {
@@ -2779,8 +2804,9 @@ function inGameSection(lib: GameLibraryView): HTMLElement | null {
 }
 
 function setupChips(lib: GameLibraryView, active: string | null, dlg: HTMLDialogElement): HTMLElement {
+  const TAGLINE: Record<string, string> = { recommended: 'Worked out for this PC', competitive: 'Lowest input lag', smooth: 'Even, capped frame rate', quality: 'Sharpest picture' };
   const chip = (s: ResolvedSetup, extra = '') => {
-    const b = el('button', { type: 'button', class: `setup-chip${active === s.id ? ' on' : ''}${extra}`, 'data-setup': s.id, title: s.summary }, el('strong', { text: s.name }));
+    const b = el('button', { type: 'button', class: `setup-chip${active === s.id ? ' on' : ''}${extra}`, 'data-setup': s.id, title: s.summary }, el('strong', { text: s.name }), TAGLINE[s.id] ? el('span', { class: 'setup-tag', text: TAGLINE[s.id] }) : null);
     b.addEventListener('click', () => dlg.close(`setup:${s.id}`));
     return b;
   };
@@ -2792,31 +2818,79 @@ function setupChips(lib: GameLibraryView, active: string | null, dlg: HTMLDialog
   );
 }
 
-async function openGameGraphics(p: GameProfile, preset?: ResolvedSetup): Promise<void> {
-  if (!p.exes.length) {
-    toast('Add the game\'s program name (.exe) with "Edit…" first.', 'warning');
-    return;
-  }
-  const [r, libR] = await Promise.all([api.graphics.game(p.id), api.games.library(p.id)]);
-  if (!r.ok) {
-    toast(r.error.message, 'error');
-    return;
-  }
-  const v = r.data;
-  const lib = libR.ok ? libR.data : null;
+type GsTab = 'graphics' | 'colour' | 'performance' | 'stats' | 'sound' | 'profile' | 'ingame';
+
+/** Profile fields edited in the Settings dialog, kept when a setup is picked (the dialog reopens). */
+interface GsDraft {
+  name: string;
+  exes: string;
+  enabled: boolean;
+  eqPresetId: string | null;
+  rgb: { enabled: boolean; color: string };
+}
+
+/** Footer summary of what you've changed: "3 changes", opens to the full list. Nothing applies until Apply. */
+function changeSummary(id: string): { el: HTMLElement; set(list: (PendingChange & { tab?: GsTab })[]): void } {
+  const box = el('details', { class: 'changes-pop', id });
+  const sum = el('summary', {});
+  const body = el('div', { class: 'changes-list' });
+  box.append(sum, body);
+  return {
+    el: box,
+    set(list) {
+      box.classList.toggle('has', list.length > 0);
+      sum.textContent = list.length ? `${list.length} change${list.length === 1 ? '' : 's'}` : 'No changes yet';
+      if (!list.length) box.open = false;
+      body.replaceChildren(
+        el('strong', { text: 'Your changes' }),
+        list.length
+          ? el('ul', {}, ...list.map((c) => el('li', {}, el('span', { class: 'chg-label', text: c.label }), el('span', { class: 'chg-from', text: c.from }), el('span', { class: 'chg-arrow', 'aria-hidden': 'true', text: '→' }), el('span', { class: 'chg-to', text: c.to }))))
+          : el('p', { class: 'muted small', text: 'Anything you adjust shows up here. Nothing changes on your PC until you press Apply.' }),
+      );
+    },
+  };
+}
+
+/**
+ * One place for everything about a game: a ready-made setup at the top, then tabs for
+ * graphics, colour, performance, sound & lighting, the profile itself and the game's own settings.
+ * Nothing changes until Apply; if changing this PC isn't allowed yet, Apply is the consent.
+ */
+async function openGameSettings(p: GameProfile, opts: { preset?: ResolvedSetup; tab?: GsTab; draft?: GsDraft } = {}): Promise<void> {
+  const { preset } = opts;
+  const [r, libR] = await Promise.all([p.exes.length ? api.graphics.game(p.id) : Promise.resolve(null), p.exes.length ? api.games.library(p.id) : Promise.resolve(null)]);
+  if (r && !r.ok) toast(r.error.message, 'error');
+  const v = r && r.ok ? r.data : null;
+  const lib = libR && libR.ok ? libR.data : null;
   const allow = sysSnap?.allowChanges ?? snap?.settings.allowSystemChanges ?? false;
   const draft = new Map<NvKey, number | null>();
-  let cpu: CpuPriority = preset ? preset.cpu : v.cpuPriority;
+  const savedCpu: CpuPriority = v?.cpuPriority ?? null;
+  let cpu: CpuPriority = preset ? preset.cpu : savedCpu;
   let plan: GameProfile['powerPlan'] = preset ? preset.powerPlan : p.powerPlan;
+  const d: GsDraft = opts.draft ?? { name: p.name, exes: p.exes.join(', '), enabled: p.enabled, eqPresetId: p.eqPresetId, rgb: { ...p.rgb } };
   const dlg = $<HTMLDialogElement>('dialog');
-  // Everything you adjust is listed right away; nothing is applied until Apply.
-  const changes = changeList('nvg-changes');
+  const changes = changeSummary('nvg-changes');
   let refresh = () => {};
 
+  // --- header: picture, what this is, and notes
   const body: HTMLElement[] = [];
-  body.push(el('p', { class: 'muted small', text: `Settings for ${p.exes.join(', ')}. They apply every time the game runs, even when Deism Studio is closed.` }));
-  if (v.dryRun) body.push(el('p', { class: 'dry-note', text: 'Test mode: changes are simulated and not saved to the NVIDIA driver.' }));
-  if (!allow) body.push(el('p', { class: 'nv-warn', text: 'Turn on "Allow Deism Studio to make changes to this PC" on the System page to change these.' }));
+  body.push(
+    el(
+      'div',
+      { class: 'gs-head' },
+      artBox({ profileId: p.id, steamAppId: p.steamAppId, name: p.name }, 'gs-pic'),
+      el(
+        'div',
+        { class: 'gs-head-text' },
+        el('span', { class: 'muted small', text: p.exes.length ? `Starts when ${p.exes.join(', ')} runs` : 'No program set yet' }),
+        el('span', { class: 'small', text: p.exes.length ? 'Pick a setup, adjust anything below, then press Apply. Settings stay in place every time you play, even with Deism Studio closed.' : 'Add the game\'s program name under Profile so these settings know when to switch on.' }),
+      ),
+    ),
+  );
+  const notes: string[] = [];
+  if (v?.dryRun) notes.push('Test mode: changes are simulated.');
+  if (!allow) notes.push('Applying also turns on "Allow changes to this PC" (System page), which these settings need.');
+  if (notes.length) body.push(el('p', { class: 'gs-note small', text: notes.join(' ') }));
   if (lib) body.push(setupChips(lib, preset?.id ?? null, dlg));
   if (preset) {
     body.push(
@@ -2829,9 +2903,13 @@ async function openGameGraphics(p: GameProfile, preset?: ResolvedSetup): Promise
     );
   }
 
-  const n = v.nvidia;
-  if (n.available) {
-    body.push(el('div', { class: 'nv-prof' }, el('span', { class: 'muted small', text: 'NVIDIA profile' }), el('strong', { text: n.profileName ?? 'None yet — one is created when you apply' })));
+  // --- Graphics (NVIDIA, for this game only)
+  const gfx = el('div', { class: 'gs-pane-inner' });
+  const n = v?.nvidia ?? null;
+  if (!v) {
+    gfx.append(el('p', { class: 'muted', text: p.exes.length ? 'Graphics settings could not be read for this game.' : 'Add the game\'s program name under Profile first.' }));
+  } else if (n && n.available) {
+    gfx.append(el('div', { class: 'nv-prof' }, el('span', { class: 'muted small', text: 'NVIDIA profile' }), el('strong', { text: n.profileName ?? 'None yet — one is created when you apply' })));
     const rows = new Map<NvKey, HTMLElement>();
     for (const def of NV_SETTINGS) {
       const here = n.values.find((x) => x.key === def.key);
@@ -2841,114 +2919,237 @@ async function openGameGraphics(p: GameProfile, preset?: ResolvedSetup): Promise
       if (shown !== cur) draft.set(def.key, shown);
       const g = valueOf(n.global, def.key);
       const badge = here?.nvidiaDefault ? el('span', { class: 'badge', text: 'Set by NVIDIA', title: 'NVIDIA\'s driver ships this value for the game. Choosing "Use global setting" removes it.' }) : null;
-      rows.set(def.key, nvSettingRow(def.key, shown, cur, `Use global setting (${g === null ? 'driver default' : nvValueLabel(def.key, g)})`, 'nvg', !allow, (val) => {
+      rows.set(def.key, nvSettingRow(def.key, shown, cur, `Use global setting (${g === null ? 'driver default' : nvValueLabel(def.key, g)})`, 'nvg', false, (val) => {
         if (val === cur) draft.delete(def.key);
         else draft.set(def.key, val);
         refresh();
       }, badge));
     }
-    body.push(el('div', { class: 'nv-grid in-dialog' }, ...nvGrouped(rows)));
+    gfx.append(el('div', { class: 'nv-grid in-dialog' }, ...nvGrouped(rows)));
   } else {
-    body.push(el('p', { class: 'muted', text: `NVIDIA settings: ${n.reason ?? 'not available on this PC'}.` }));
+    gfx.append(el('p', { class: 'muted', text: `NVIDIA settings: ${n?.reason ?? 'not available on this PC'}.` }));
   }
 
-  // Colour, like the NVIDIA Control Panel's "Adjust desktop color settings", but only while this game runs.
+  // --- Colour, like the NVIDIA Control Panel's "Adjust desktop color settings", but only while this game runs.
   const color: DisplayColor = preset?.color
     ? { ...preset.color }
     : { brightness: p.display.brightness, contrast: p.display.contrast, gamma: p.display.gamma, temperature: p.display.temperature, vibrance: p.display.vibrance, hue: p.display.hue };
   const colorOn = el('input', { type: 'checkbox', role: 'switch', class: 'switch', id: 'nvg-color-on', 'aria-label': `Use these colours while ${p.name} runs` });
   colorOn.checked = preset ? preset.color !== null : p.display.enabled;
-  colorOn.disabled = !allow;
-  const nvColor = sysSnap?.vibranceSupported ?? n.available;
-  body.push(
-    el(
-      'section',
-      { class: 'nv-color' },
-      el('div', { class: 'nv-color-head' }, el('div', { class: 'nv-label' }, el('strong', { text: 'Colour' }), el('span', { class: 'muted small', text: `Applied to every screen when ${p.name} starts and put back the moment it closes.${nvColor ? ' Digital vibrance and hue are NVIDIA settings.' : ''}` })), colorOn),
-      el('div', { class: 'color-controls' }, ...colorSliders(color, nvColor, !allow, () => {
-        colorOn.checked = true;
-        refresh();
-      })),
-    ),
+  const nvColor = sysSnap?.vibranceSupported ?? Boolean(n?.available);
+  const colourPane = el(
+    'section',
+    { class: 'nv-color' },
+    el('div', { class: 'nv-color-head' }, el('div', { class: 'nv-label' }, el('strong', { text: 'Colour while playing' }), el('span', { class: 'muted small', text: `Applied to every screen when ${p.name} starts and put back the moment it closes.${nvColor ? ' Digital vibrance and hue are NVIDIA settings.' : ''}` })), colorOn),
+    el('div', { class: 'color-controls' }, ...colorSliders(color, nvColor, false, () => {
+      colorOn.checked = true;
+      refresh();
+    })),
   );
   colorOn.addEventListener('change', () => refresh());
 
+  // --- Performance: CPU priority and power plan
   const cpuSel = el('select', { id: 'nvg-cpu', 'aria-label': 'CPU priority' });
   for (const [val, label] of CPU_OPTIONS) cpuSel.append(el('option', { value: val, text: label }));
   cpuSel.value = cpu ?? '';
-  cpuSel.disabled = !allow;
+  cpuSel.disabled = !v;
   cpuSel.addEventListener('change', () => {
     cpu = cpuSel.value === '' ? null : (cpuSel.value as CpuPriority);
     refresh();
   });
-  body.push(
-    el(
-      'div',
-      { class: 'nv-row cpu' },
-      el('div', { class: 'nv-label' }, el('strong', { text: 'CPU priority' }), el('span', { class: 'nv-help', text: 'How much CPU time Windows gives the game compared with background apps. High helps when the CPU is busy (streaming, many tabs). Set by Windows each time the game starts; asks for administrator permission once.' })),
-      el('div', { class: 'nv-ctl' }, cpuSel),
-    ),
-  );
-
   const planSel = el('select', { id: 'nvg-plan', 'aria-label': 'Power plan while playing' });
   for (const [val, label] of PLAN_OPTIONS) planSel.append(el('option', { value: val, text: label }));
   planSel.value = plan;
-  planSel.disabled = !allow;
   planSel.addEventListener('change', () => {
     plan = planSel.value as GameProfile['powerPlan'];
     refresh();
   });
-  body.push(
+  const perfPane = el(
+    'div',
+    { class: 'gs-pane-inner' },
     el(
       'div',
-      { class: 'nv-row cpu' },
+      { class: 'nv-row' },
+      el('div', { class: 'nv-label' }, el('strong', { text: 'CPU priority' }), el('span', { class: 'nv-help', text: 'How much CPU time Windows gives the game compared with background apps. High helps when the CPU is busy (streaming, many tabs). Set by Windows each time the game starts; asks for administrator permission once.' })),
+      el('div', { class: 'nv-ctl' }, cpuSel),
+    ),
+    el(
+      'div',
+      { class: 'nv-row' },
       el('div', { class: 'nv-label' }, el('strong', { text: 'Power plan while playing' }), el('span', { class: 'nv-help', text: 'High performance stops Windows from slowing the CPU down between frames. Switched when the game starts and put back when it closes.' })),
       el('div', { class: 'nv-ctl' }, planSel),
     ),
   );
-  const ig = lib ? inGameSection(lib) : null;
-  if (ig) body.push(ig);
-  // The changes list is pinned to the bottom of the panel, next to Apply, so it's always in view.
-  body.push(changes.el);
 
-  const label = (opts: [string | null, string][], v: string | null) => opts.find(([k]) => (k ?? '') === (v ?? ''))?.[1] ?? String(v);
+  // --- Sound & lighting
+  const eqSel = el('select', { id: 'gs-eq', 'aria-label': 'EQ preset' }, el('option', { value: '', text: "Don't change" }), ...(snap?.presets ?? []).map((x) => el('option', { value: x.id, text: x.name })));
+  eqSel.value = d.eqPresetId ?? '';
+  eqSel.addEventListener('change', () => {
+    d.eqPresetId = eqSel.value || null;
+    refresh();
+  });
+  const rgbOn = el('input', { type: 'checkbox', role: 'switch', class: 'switch', id: 'gs-rgb-on', 'aria-label': 'Set RGB colour while playing' });
+  rgbOn.checked = d.rgb.enabled;
+  const rgbColor = el('input', { type: 'color', id: 'gs-rgb', 'aria-label': 'RGB colour' });
+  rgbColor.value = d.rgb.color;
+  rgbOn.addEventListener('change', () => {
+    d.rgb.enabled = rgbOn.checked;
+    refresh();
+  });
+  rgbColor.addEventListener('input', () => {
+    d.rgb.color = rgbColor.value;
+    rgbOn.checked = d.rgb.enabled = true;
+    refresh();
+  });
+  const soundPane = el(
+    'div',
+    { class: 'gs-pane-inner' },
+    el('div', { class: 'nv-row' }, el('div', { class: 'nv-label' }, el('strong', { text: 'EQ preset' }), el('span', { class: 'nv-help', text: 'Switched on when the game starts, and your normal EQ comes back when it closes.' })), el('div', { class: 'nv-ctl' }, eqSel)),
+    el(
+      'div',
+      { class: 'nv-row' },
+      el('div', { class: 'nv-label' }, el('strong', { text: 'RGB lighting' }), el('span', { class: 'nv-help', text: 'Sets every OpenRGB device to one colour while you play. Needs OpenRGB running with its SDK server on.' })),
+      el('div', { class: 'nv-ctl gs-rgb' }, rgbColor, rgbOn),
+    ),
+  );
+
+  // --- Profile: name, programs, picture, on/off
+  const nameIn = el('input', { type: 'text', maxlength: 40, id: 'gs-name', 'aria-label': 'Profile name' });
+  nameIn.value = d.name;
+  nameIn.addEventListener('input', () => {
+    d.name = nameIn.value;
+    refresh();
+  });
+  const exesIn = el('input', { type: 'text', id: 'gs-exes', placeholder: 'Game.exe, Game-Win64-Shipping.exe', 'aria-label': 'Programs that switch this profile on' });
+  exesIn.value = d.exes;
+  exesIn.addEventListener('input', () => {
+    d.exes = exesIn.value;
+    refresh();
+  });
+  const enabledIn = el('input', { type: 'checkbox', role: 'switch', class: 'switch', id: 'gs-enabled', 'aria-label': 'Profile on' });
+  enabledIn.checked = d.enabled;
+  enabledIn.addEventListener('change', () => {
+    d.enabled = enabledIn.checked;
+    refresh();
+  });
+  const pic = artBox({ profileId: p.id, steamAppId: p.steamAppId, name: p.name }, 'thumb');
+  const changePic = button('Change picture…', 'small', async () => {
+    const url = await run(api.games.pickArt(p.id));
+    if (!url) return;
+    artCache.clear();
+    for (const box of document.querySelectorAll<HTMLElement>('#dialog .gs-pic, #dialog .pic-row .game-art')) {
+      box.querySelector('img')?.remove();
+      box.classList.remove('logo-art', 'fit-whole', 'has-art');
+      box.append(el('img', { src: url, alt: '', draggable: 'false' }));
+      box.classList.add('has-art', 'fit-whole');
+    }
+    renderGames();
+  });
+  const profilePane = el(
+    'div',
+    { class: 'gs-pane-inner gs-form' },
+    el('label', { class: 'field' }, 'Name', nameIn),
+    el('label', { class: 'field' }, 'Switches on when any of these programs runs (comma-separated)', exesIn),
+    el('div', { class: 'field pic-row' }, pic, el('div', {}, el('strong', { text: 'Picture' }), el('span', { class: 'muted small', text: p.steamAppId ? 'From Steam. You can use your own instead.' : "From Steam or Epic when the game is there, otherwise the game's own logo. You can use your own instead." })), changePic),
+    el('label', { class: 'switch-row' }, enabledIn, 'Profile on (switches automatically when the game starts)'),
+  );
+
+  // --- the game's own settings, read from its settings file
+  const ig = lib ? inGameSection(lib) : null;
+
+  // --- tabs
+  const TABS: [GsTab, string, HTMLElement | null][] = [
+    ['graphics', 'Graphics', gfx],
+    ['colour', 'Colour', colourPane],
+    ['performance', 'CPU & power', perfPane],
+    ['stats', 'FPS & stats', perfPaneFor(p)],
+    ['sound', 'Sound & lighting', soundPane],
+    ['profile', 'Profile', profilePane],
+    ['ingame', 'In-game', ig],
+  ];
+  let tab: GsTab = opts.tab ?? (p.exes.length ? 'graphics' : 'profile');
+  const tabBtns = new Map<GsTab, HTMLButtonElement>();
+  const panes = new Map<GsTab, HTMLElement>();
+  const tabBar = el('div', { class: 'gs-tabs', role: 'tablist', 'aria-label': `${p.name} settings` });
+  const show = (t: GsTab) => {
+    tab = t;
+    for (const [k, b] of tabBtns) {
+      b.setAttribute('aria-selected', String(k === t));
+      b.tabIndex = k === t ? 0 : -1;
+      panes.get(k)!.hidden = k !== t;
+    }
+  };
+  for (const [k, label, content] of TABS) {
+    if (!content) continue;
+    const b = el('button', { type: 'button', role: 'tab', class: 'gs-tab', id: `gs-tab-${k}`, 'aria-controls': `gs-pane-${k}`, 'data-tab': k }, el('span', { text: label }), el('span', { class: 'gs-count', 'aria-hidden': 'true' }));
+    b.addEventListener('click', () => show(k));
+    b.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      e.preventDefault();
+      const keys = [...tabBtns.keys()];
+      const next = keys[(keys.indexOf(k) + (e.key === 'ArrowRight' ? 1 : keys.length - 1)) % keys.length]!;
+      show(next);
+      tabBtns.get(next)!.focus();
+    });
+    tabBtns.set(k, b);
+    tabBar.append(b);
+    panes.set(k, el('section', { class: 'gs-pane', role: 'tabpanel', id: `gs-pane-${k}`, 'aria-labelledby': `gs-tab-${k}` }, content));
+  }
+  if (!tabBtns.has(tab)) tab = 'graphics';
+  body.push(tabBar, ...panes.values());
+  show(tab);
+
+  const label = (o: [string | null, string][], val: string | null) => o.find(([k]) => (k ?? '') === (val ?? ''))?.[1] ?? String(val);
+  const exeList = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
+  const presetLabel = (id: string | null) => (id ? presetName(id) : "Don't change");
   refresh = () => {
-    const list: PendingChange[] = [];
+    const list: (PendingChange & { tab: GsTab })[] = [];
     for (const [k, val] of draft) {
-      const g = valueOf(n.global, k);
+      const g = valueOf(n!.global, k);
       const inherit = `Global (${g === null ? 'driver default' : nvValueLabel(k, g)})`;
-      list.push({ label: nvDef(k).label, from: nvShort(k, n.values.find((x) => x.key === k)?.value ?? null, inherit), to: nvShort(k, val, inherit) });
+      list.push({ tab: 'graphics', label: nvDef(k).label, from: nvShort(k, n!.values.find((x) => x.key === k)?.value ?? null, inherit), to: nvShort(k, val, inherit) });
     }
-    if (colorOn.checked !== p.display.enabled) list.push({ label: 'Colour while playing', from: p.display.enabled ? 'On' : 'Off', to: colorOn.checked ? 'On' : 'Off' });
+    if (colorOn.checked !== p.display.enabled) list.push({ tab: 'colour', label: 'Colour while playing', from: p.display.enabled ? 'On' : 'Off', to: colorOn.checked ? 'On' : 'Off' });
     if (colorOn.checked) {
-      for (const f of COLOR_FIELDS) if (color[f.key] !== p.display[f.key]) list.push({ label: f.label, from: f.fmt(p.display[f.key]), to: f.fmt(color[f.key]) });
-      if (color.vibrance !== p.display.vibrance) list.push({ label: 'Digital vibrance', from: p.display.vibrance === null ? 'Unchanged' : `${p.display.vibrance}%`, to: color.vibrance === null ? 'Unchanged' : `${color.vibrance}%` });
-      if (color.hue !== p.display.hue) list.push({ label: 'Hue', from: `${p.display.hue ?? 0}°`, to: `${color.hue ?? 0}°` });
+      for (const f of COLOR_FIELDS) if (color[f.key] !== p.display[f.key]) list.push({ tab: 'colour', label: f.label, from: f.fmt(p.display[f.key]), to: f.fmt(color[f.key]) });
+      if (color.vibrance !== p.display.vibrance) list.push({ tab: 'colour', label: 'Digital vibrance', from: p.display.vibrance === null ? 'Unchanged' : `${p.display.vibrance}%`, to: color.vibrance === null ? 'Unchanged' : `${color.vibrance}%` });
+      if (color.hue !== p.display.hue) list.push({ tab: 'colour', label: 'Hue', from: `${p.display.hue ?? 0}°`, to: `${color.hue ?? 0}°` });
     }
-    if (cpu !== v.cpuPriority) list.push({ label: 'CPU priority', from: label(CPU_OPTIONS, v.cpuPriority), to: label(CPU_OPTIONS, cpu) });
-    if (plan !== p.powerPlan) list.push({ label: 'Power plan while playing', from: label(PLAN_OPTIONS, p.powerPlan), to: label(PLAN_OPTIONS, plan) });
+    if (cpu !== savedCpu) list.push({ tab: 'performance', label: 'CPU priority', from: label(CPU_OPTIONS, savedCpu), to: label(CPU_OPTIONS, cpu) });
+    if (plan !== p.powerPlan) list.push({ tab: 'performance', label: 'Power plan while playing', from: label(PLAN_OPTIONS, p.powerPlan), to: label(PLAN_OPTIONS, plan) });
+    if (d.eqPresetId !== p.eqPresetId) list.push({ tab: 'sound', label: 'EQ preset', from: presetLabel(p.eqPresetId), to: presetLabel(d.eqPresetId) });
+    if (d.rgb.enabled !== p.rgb.enabled || (d.rgb.enabled && d.rgb.color !== p.rgb.color)) list.push({ tab: 'sound', label: 'RGB lighting', from: p.rgb.enabled ? p.rgb.color : 'Off', to: d.rgb.enabled ? d.rgb.color : 'Off' });
+    if (d.name.trim() !== p.name) list.push({ tab: 'profile', label: 'Name', from: p.name, to: d.name.trim() || '(empty)' });
+    if (exeList(d.exes).join(', ') !== p.exes.join(', ')) list.push({ tab: 'profile', label: 'Programs', from: p.exes.join(', ') || 'None', to: exeList(d.exes).join(', ') || 'None' });
+    if (d.enabled !== p.enabled) list.push({ tab: 'profile', label: 'Profile on', from: p.enabled ? 'On' : 'Off', to: d.enabled ? 'On' : 'Off' });
     changes.set(list);
+    for (const [k, b] of tabBtns) {
+      const c = list.filter((x) => x.tab === k).length;
+      b.querySelector('.gs-count')!.textContent = c ? String(c) : '';
+    }
     setApplyLabel(document.getElementById('dialog-ok'), list.length);
   };
 
-  dlg.classList.add('nv-dialog');
+  dlg.classList.add('nv-dialog', 'gs-dialog');
   const opened = openDialog(
-    `${p.name} — graphics`,
+    `${p.name} settings`,
     body,
     [
       { label: 'Apply', kind: 'primary', value: 'apply', id: 'dialog-ok' },
-      { label: 'Share…', value: 'share', id: 'nvg-share' },
-      { label: 'Restore defaults', value: 'reset', id: 'nvg-reset' },
+      ...(p.exes.length ? [{ label: 'Share…', value: 'share', id: 'nvg-share' }, { label: 'Restore defaults', value: 'reset', id: 'nvg-reset' }] : []),
       { label: 'Cancel', value: 'cancel' },
     ],
   );
+  // The changes summary sits in the footer, left of the buttons, always in view.
+  $('dialog-actions').prepend(changes.el);
   refresh();
   const choice = await opened;
-  dlg.classList.remove('nv-dialog');
+  perfPaneRefresh = null;
+  dlg.classList.remove('nv-dialog', 'gs-dialog');
   if (choice.startsWith('setup:') && lib) {
     const id = choice.slice(6);
     const s = id === 'recommended' ? lib.recommended : lib.setups.find((x) => x.id === id);
-    if (s) void openGameGraphics(p, s);
+    if (s) void openGameSettings(p, { preset: s, tab: tab === 'profile' || tab === 'sound' || tab === 'ingame' || tab === 'stats' ? 'graphics' : tab, draft: d });
     return;
   }
   if (choice === 'share') {
@@ -2956,35 +3157,39 @@ async function openGameGraphics(p: GameProfile, preset?: ResolvedSetup): Promise
     return;
   }
   if (choice !== 'apply' && choice !== 'reset') return;
-  if (!allow) {
-    toast('Turn on "Allow changes" on the System page first.', 'warning');
-    return;
-  }
+  const reset = choice === 'reset';
   const req: { id: string; nvidia: NvChange; cpu?: CpuPriority } = { id: p.id, nvidia: {} };
-  if (choice === 'reset') {
-    if (n.available) for (const x of n.values) if (x.value !== null) req.nvidia[x.key] = null;
-    if (v.cpuPriority !== null) req.cpu = null;
+  if (reset) {
+    if (n?.available) for (const x of n.values) if (x.value !== null) req.nvidia[x.key] = null;
+    if (savedCpu !== null) req.cpu = null;
   } else {
     req.nvidia = Object.fromEntries(draft);
-    if (cpu !== v.cpuPriority) req.cpu = cpu;
+    if (cpu !== savedCpu) req.cpu = cpu;
   }
-  const display: GameProfile['display'] = choice === 'reset' ? { enabled: false, ...NEUTRAL_COLOR } : { enabled: colorOn.checked, ...color };
-  const powerPlan: GameProfile['powerPlan'] = choice === 'reset' ? 'unchanged' : plan;
+  const display: GameProfile['display'] = reset ? { enabled: false, ...NEUTRAL_COLOR } : { enabled: colorOn.checked, ...color };
+  const powerPlan: GameProfile['powerPlan'] = reset ? 'unchanged' : plan;
+  // "Restore defaults" is about graphics; the profile's name, programs, EQ and RGB stay as saved.
+  const fields = reset ? { name: p.name, exes: p.exes, enabled: p.enabled, eqPresetId: p.eqPresetId, rgb: p.rgb } : { name: d.name.trim() || p.name, exes: exeList(d.exes), enabled: d.enabled, eqPresetId: d.eqPresetId, rgb: { ...d.rgb } };
   const colorKeys = ['enabled', 'brightness', 'contrast', 'gamma', 'temperature', 'vibrance', 'hue'] as const;
   const colorChanged = colorKeys.some((k) => display[k] !== p.display[k]) || powerPlan !== p.powerPlan;
+  const rgbChanged = fields.rgb.enabled !== p.rgb.enabled || fields.rgb.color !== p.rgb.color;
+  const profileChanged = colorChanged || rgbChanged || fields.name !== p.name || fields.exes.join(',') !== p.exes.join(',') || fields.enabled !== p.enabled || fields.eqPresetId !== p.eqPresetId;
   const nvChanged = Object.keys(req.nvidia).length > 0 || 'cpu' in req;
-  if (!nvChanged && !colorChanged) {
+  if (!nvChanged && !profileChanged) {
     toast('Nothing to change.', 'info', 2500);
     return;
   }
-  // Colour and power plan live in the game profile (applied at launch, undone at exit); the rest goes to the driver.
-  if (colorChanged) {
-    const g = await run(api.games.save({ ...p, display, powerPlan }));
+  // Pressing Apply is the consent to change this PC when the change needs it.
+  const needsPc = nvChanged || (colorChanged && (display.enabled || powerPlan !== 'unchanged' || p.display.enabled || p.powerPlan !== 'unchanged')) || (rgbChanged && fields.rgb.enabled);
+  if (needsPc && !allow && !(await act(api.updateSettings({ allowSystemChanges: true })))) return;
+  // Profile fields, colour and power plan live in the game profile (applied at launch, undone at exit); the rest goes to the driver.
+  if (profileChanged) {
+    const g = await run(api.games.save({ ...p, ...fields, display, powerPlan }));
     if (!g) return;
     applyGames(g);
   }
   if (nvChanged && !(await run(api.graphics.applyGame(req)))) return;
-  toast(`${p.name}: graphics settings ${choice === 'reset' ? 'restored' : 'saved'}${v.dryRun ? ' (test mode: simulated)' : ''}`, 'success');
+  toast(`${fields.name}: settings ${reset ? 'restored' : 'saved'}${v?.dryRun ? ' (test mode: simulated)' : ''}`, 'success');
 }
 
 /** Show a game's share code with a Copy button. */
@@ -3073,10 +3278,10 @@ async function askRecommended(p: GameProfile): Promise<void> {
   const choice = await openDialog(
     `Use recommended settings for ${p.name}?`,
     [
-      el('p', { class: 'muted small', text: `Worked out for this PC${pcBits ? ` (${pcBits})` : ''}. They apply only while ${p.name} runs and you can change or undo them any time under Graphics.` }),
+      el('p', { class: 'muted small', text: `Worked out for this PC${pcBits ? ` (${pcBits})` : ''}. They apply only while ${p.name} runs and you can change or undo them any time in its Settings.` }),
       el('ul', { class: 'setup-reasons', id: 'rec-reasons' }, ...rec.reasons.map((x) => el('li', { text: x }))),
       lib.inGame && lib.inGame.items.some((i) => i.level !== 'ok')
-        ? el('p', { class: 'muted small', text: `There ${lib.inGame.items.filter((i) => i.level !== 'ok').length === 1 ? 'is also a suggestion' : 'are also suggestions'} for ${p.name}'s own settings under Graphics → Your in-game settings.` })
+        ? el('p', { class: 'muted small', text: `There ${lib.inGame.items.filter((i) => i.level !== 'ok').length === 1 ? 'is also a suggestion' : 'are also suggestions'} for ${p.name}'s own settings under Settings → In-game.` })
         : null,
       allow ? null : el('p', { class: 'muted small', text: 'Using them turns on "Allow changes to this PC".' }),
     ].filter((x): x is HTMLParagraphElement | HTMLUListElement => x !== null),
@@ -3765,6 +3970,300 @@ function wireSystem(): void {
   });
 }
 
+// ----------------------------------------------------------- performance ---
+// Frame rate, 1% lows, CPU/GPU load and temperatures per play session, what held the
+// game back, and whether a settings change helped. Numbers are measured, never guessed.
+
+let perfSt: PerfState | null = null;
+/** Re-renders the open game Settings dialog's "FPS & stats" tab, if any. */
+let perfPaneRefresh: (() => void) | null = null;
+
+function applyPerf(s: PerfState | null): void {
+  if (!s) return;
+  const liveBefore = perfSt?.live?.profileId ?? null;
+  const countBefore = perfSt?.sessions.length ?? -1;
+  perfSt = s;
+  renderPerf();
+  perfPaneRefresh?.();
+  if (page === 'dashboard') {
+    renderPerfWidget();
+    renderHeroLive();
+    // The game tiles and backdrop only change when a game starts or stops.
+    if ((s.live?.profileId ?? null) !== liveBefore || s.sessions.length !== countBefore) {
+      renderGamesWidget();
+      renderBackdrop();
+    }
+  }
+}
+
+const fps0 = (v: number | null) => (v === null ? '–' : String(Math.round(v)));
+/** Play time: "45 s", "12 min", "1 h 5 min". */
+const playTime = (sec: number) => (sec < 60 ? `${Math.round(sec)} s` : sec < 3600 ? `${Math.round(sec / 60)} min` : `${Math.floor(sec / 3600)} h ${Math.round((sec % 3600) / 60)} min`);
+const BOTTLENECK: Record<Bottleneck, { label: string; cls: string; help: string }> = {
+  gpu: { label: 'Graphics card limited', cls: 'warn', help: 'The graphics card was busy nearly all the time.' },
+  cpu: { label: 'CPU limited', cls: 'warn', help: 'The graphics card waited on the CPU or the game engine.' },
+  capped: { label: 'At your frame cap', cls: 'ok', help: 'The PC had headroom left.' },
+  balanced: { label: 'Balanced', cls: 'ok', help: 'Neither part held the other back for long.' },
+};
+
+const svgNs = 'http://www.w3.org/2000/svg';
+function svgEl(tag: string, attrs: Record<string, string | number>): SVGElement {
+  const e = document.createElementNS(svgNs, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
+  return e;
+}
+
+/** A small line of values (no axes), for tiles. */
+function sparkline(values: (number | null)[], cls = 'spark'): SVGElement {
+  const w = 120;
+  const h = 32;
+  const svg = svgEl('svg', { viewBox: `0 0 ${w} ${h}`, class: cls, 'aria-hidden': 'true', preserveAspectRatio: 'none' });
+  const v = values.map((x) => (x === null ? null : x));
+  const nums = v.filter((x): x is number => x !== null);
+  if (nums.length < 2) return svg;
+  const lo = Math.min(...nums) * 0.9;
+  const hi = Math.max(...nums) * 1.05 || 1;
+  const pts = v.map((x, i) => (x === null ? null : `${((i / (v.length - 1)) * w).toFixed(1)},${(h - ((x - lo) / (hi - lo || 1)) * (h - 4) - 2).toFixed(1)}`)).filter(Boolean);
+  svg.append(svgEl('polyline', { points: pts.join(' '), fill: 'none', 'stroke-width': 1.5, 'vector-effect': 'non-scaling-stroke' }));
+  return svg;
+}
+
+/** Session chart: fps (left scale) with GPU and CPU use (0-100%, right scale). */
+function perfChart(timeline: PerfSample[], refreshHz: number | null): HTMLElement {
+  const w = 720;
+  const h = 200;
+  const pad = { l: 40, r: 40, t: 10, b: 22 };
+  const svg = svgEl('svg', { viewBox: `0 0 ${w} ${h}`, class: 'perf-chart', role: 'img', 'aria-label': 'Frame rate, GPU and CPU use over the session' });
+  const fpsVals = timeline.map((s) => s.fps).filter((x): x is number => x !== null);
+  const fpsMax = Math.max(60, ...fpsVals, refreshHz ?? 0) * 1.08;
+  const dur = Math.max(1, timeline[timeline.length - 1]?.t ?? 1);
+  const X = (t: number) => pad.l + (t / dur) * (w - pad.l - pad.r);
+  const Yf = (f: number) => pad.t + (1 - f / fpsMax) * (h - pad.t - pad.b);
+  const Yp = (p: number) => pad.t + (1 - p / 100) * (h - pad.t - pad.b);
+  // grid + labels
+  for (let i = 0; i <= 4; i++) {
+    const y = pad.t + (i / 4) * (h - pad.t - pad.b);
+    svg.append(svgEl('line', { x1: pad.l, x2: w - pad.r, y1: y, y2: y, class: 'grid' }));
+    const fl = svgEl('text', { x: pad.l - 6, y: y + 4, class: 'axis', 'text-anchor': 'end' });
+    fl.textContent = String(Math.round(fpsMax * (1 - i / 4)));
+    const pl = svgEl('text', { x: w - pad.r + 6, y: y + 4, class: 'axis' });
+    pl.textContent = `${100 - i * 25}%`;
+    svg.append(fl, pl);
+  }
+  const mins = Math.round(dur / 60000);
+  const tl = svgEl('text', { x: w - pad.r, y: h - 4, class: 'axis', 'text-anchor': 'end' });
+  tl.textContent = mins >= 1 ? `${mins} min` : `${Math.round(dur / 1000)} s`;
+  svg.append(tl);
+  if (refreshHz) svg.append(svgEl('line', { x1: pad.l, x2: w - pad.r, y1: Yf(refreshHz), y2: Yf(refreshHz), class: 'hz' }));
+  const line = (f: (s: PerfSample) => number | null, Y: (v: number) => number, cls: string) => {
+    const pts = timeline.map((s) => {
+      const v = f(s);
+      return v === null ? null : `${X(s.t).toFixed(1)},${Y(v).toFixed(1)}`;
+    }).filter(Boolean);
+    if (pts.length > 1) svg.append(svgEl('polyline', { points: pts.join(' '), class: cls, fill: 'none' }));
+  };
+  line((s) => s.cpu, Yp, 'cpu');
+  line((s) => s.gpu, Yp, 'gpu');
+  line((s) => s.fps, Yf, 'fps');
+  const legend = el(
+    'div',
+    { class: 'perf-legend' },
+    el('span', { class: 'k fps', text: 'Frame rate (fps)' }),
+    el('span', { class: 'k gpu', text: 'GPU use' }),
+    el('span', { class: 'k cpu', text: 'CPU use' }),
+    refreshHz ? el('span', { class: 'k hz', text: `Your screen: ${Math.round(refreshHz)} Hz` }) : null,
+  );
+  return el('div', { class: 'perf-chart-wrap' }, svg, legend);
+}
+
+function perfStat(label: string, value: string, sub?: string): HTMLElement {
+  return el('div', { class: 'perf-stat' }, el('span', { class: 'k', text: label }), el('b', { text: value }), sub ? el('span', { class: 'muted small', text: sub }) : null);
+}
+
+/** "Did my change help?" for one game. */
+function perfCompareEl(profileId: string): HTMLElement | null {
+  const c = perfSt ? compareSetups(perfSt.sessions, profileId) : null;
+  if (!c || !c.fpsAvg) return null;
+  const sign = (n: number) => (n > 0 ? `+${n}` : String(n));
+  const good = c.fpsAvg.pct >= 0;
+  return el(
+    'div',
+    { class: `perf-compare ${good ? 'up' : 'down'}`, 'data-perf-compare': '' },
+    el('strong', { text: `${sign(c.fpsAvg.pct)}% average fps since your last settings change` }),
+    el('span', { class: 'small', text: `${c.fpsAvg.before} → ${c.fpsAvg.now} fps${c.fps1Low ? ` · 1% lows ${c.fps1Low.before} → ${c.fps1Low.now} (${sign(c.fps1Low.pct)}%)` : ''}` }),
+    el('span', { class: 'muted small', text: `Now: ${c.nowLabel}. Before: ${c.beforeLabel}.` }),
+  );
+}
+
+function perfTipsEl(s: PerfSession): HTMLElement | null {
+  const tips = perfTips(s.summary, { refreshHz: perfSt?.refreshHz ?? null, capFps: null, fpsTracked: s.fpsTracked });
+  return tips.length ? el('ul', { class: 'perf-tips' }, ...tips.map((t) => el('li', { text: t }))) : null;
+}
+
+function perfStatsGrid(s: PerfSession): HTMLElement {
+  const m = s.summary;
+  return el(
+    'div',
+    { class: 'perf-stats' },
+    perfStat('Average', s.fpsTracked ? `${fps0(m.fpsAvg)} fps` : '–', m.frameTimeMs ? `${m.frameTimeMs} ms a frame` : undefined),
+    perfStat('1% low', s.fpsTracked ? `${fps0(m.fps1Low)} fps` : '–', 'The slowest 1% of frames'),
+    perfStat('Highest', s.fpsTracked ? `${fps0(m.fpsMax)} fps` : '–', perfSt?.refreshHz ? `Screen: ${Math.round(perfSt.refreshHz)} Hz` : undefined),
+    perfStat('GPU use', m.gpuAvg === null ? '–' : `${m.gpuAvg}%`, m.gpuMax === null ? undefined : `Peak ${m.gpuMax}%`),
+    perfStat('CPU use', `${m.cpuAvg}%`, `Peak ${m.cpuMax}%`),
+    perfStat('GPU temp', m.gpuTempMax === null ? '–' : `${Math.round(m.gpuTempMax)}°C`, 'Hottest'),
+    perfStat('CPU temp', m.cpuTempMax === null ? '–' : `${Math.round(m.cpuTempMax)}°C`, m.cpuTempMax === null ? 'Needs the fan helper' : 'Hottest'),
+    perfStat('Played', playTime(m.seconds), new Date(s.startedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })),
+  );
+}
+
+async function openPerfSession(s: PerfSession): Promise<void> {
+  const b = s.summary.bottleneck ? BOTTLENECK[s.summary.bottleneck] : null;
+  const body: HTMLElement[] = [
+    el('div', { class: 'perf-head' }, b ? el('span', { class: `badge ${b.cls}`, text: b.label, title: b.help }) : null, el('span', { class: 'muted small', text: `Settings: ${s.setupLabel}` })),
+    perfStatsGrid(s),
+    perfChart(s.timeline, perfSt?.refreshHz ?? null),
+  ];
+  const newest = perfSt?.sessions.find((x) => x.profileId === s.profileId);
+  const cmp = newest?.id === s.id ? perfCompareEl(s.profileId) : null;
+  if (cmp) body.push(cmp);
+  const tips = perfTipsEl(s);
+  if (tips) body.push(el('div', {}, el('strong', { text: 'What would help' }), tips));
+  if (!s.fpsTracked) body.push(el('p', { class: 'muted small', text: 'Frame rates weren\'t counted in this session. Turn on FPS counting on the Games page to get them next time.' }));
+  dlgClass('perf-dialog');
+  const r = await openDialog(`${s.game}: ${new Date(s.startedAt).toLocaleDateString([], { dateStyle: 'medium' })}`, body, [
+    { label: 'Close', kind: 'primary', value: 'cancel' },
+    { label: 'Delete session', value: 'delete', id: 'perf-del' },
+  ]);
+  dlgClass(null);
+  if (r === 'delete') applyPerf(await run(api.perf.remove({ id: s.id }), 'Session deleted'));
+}
+
+/** Adds one extra class to the shared dialog while it's open (removed with null). */
+function dlgClass(cls: string | null): void {
+  const d = $('dialog');
+  d.classList.remove('perf-dialog');
+  if (cls) d.classList.add(cls);
+}
+
+function fpsSetupEl(): HTMLElement | null {
+  const f = perfSt?.fps;
+  if (!f || f.state === 'ready') return null;
+  const row = el('div', { class: 'perf-setup' }, el('div', { class: 'grow' }, el('strong', { text: f.state === 'needs-signin' ? 'FPS counting: one step left' : 'Count frames per second' }), el('span', { class: 'muted small', text: f.detail })));
+  if (f.state === 'off') {
+    row.append(
+      button('Turn on FPS counting', 'small primary', async () => {
+        const ok = await openDialog('Turn on FPS counting?', [
+          el('p', { text: 'Deism Studio downloads Intel PresentMon (free, open source) from its official GitHub release and checks its fingerprint. Windows then asks once for administrator permission to add your account to the "Performance Log Users" group, which lets PresentMon read frame times without running as administrator.' }),
+          el('p', { class: 'muted small', text: 'It only counts frames of games with a profile, while they run. Takes effect after you sign out of Windows and back in once.' }),
+        ], [
+          { label: 'Turn on', kind: 'primary', value: 'ok', id: 'dialog-ok' },
+          { label: 'Cancel', value: 'cancel' },
+        ]);
+        if (ok === 'ok') applyPerf(await run(api.perf.enableFps()));
+      }, 'perf-fps-on'),
+    );
+  } else if (f.state === 'needs-signin') {
+    row.append(button('Check again', 'small', async () => applyPerf(await run(api.perf.state()))));
+  }
+  return row;
+}
+
+function renderPerf(): void {
+  const box = document.getElementById('games-perf');
+  if (!box || !perfSt) return;
+  const s = perfSt;
+  const live = s.live;
+  const head = el('div', { class: 'card-head' }, el('h2', { id: 'games-perf-h', text: 'Performance' }), el('span', { class: `badge${s.fps.state === 'ready' ? ' ok' : ''}`, text: s.fps.state === 'ready' ? 'FPS counting on' : 'FPS counting off' }));
+  const parts: (HTMLElement | null)[] = [head, el('p', { class: 'muted small', text: 'Every time you play a game with a profile: frame rate, 1% lows, CPU and GPU load and temperatures, what held it back, and whether your last change helped.' }), fpsSetupEl()];
+  if (live) {
+    const l = live.last;
+    parts.push(
+      el(
+        'div',
+        { class: 'perf-live', id: 'perf-live' },
+        el('span', { class: 'dot', 'aria-hidden': 'true' }),
+        el('strong', { text: `Playing ${live.game}` }),
+        el('span', { class: 'perf-live-fps', text: live.fpsTracked && l?.fps ? `${Math.round(l.fps)} fps` : '' }),
+        el('span', { class: 'muted', text: [l?.gpu !== null && l?.gpu !== undefined ? `GPU ${Math.round(l.gpu)}%` : null, l?.gpuTemp ? `${Math.round(l.gpuTemp)}°C` : null, l ? `CPU ${Math.round(l.cpu)}%` : null].filter(Boolean).join(' · ') }),
+      ),
+    );
+  }
+  const latest = new Map<string, PerfSession>();
+  for (const x of s.sessions) if (!latest.has(x.profileId)) latest.set(x.profileId, x);
+  if (!latest.size) {
+    parts.push(el('p', { class: 'perf-empty muted', text: live ? 'The session shows up here when the game closes.' : 'Play a game that has a profile. When it closes, its session shows up here.' }));
+  } else {
+    parts.push(
+      el(
+        'div',
+        { class: 'perf-list' },
+        ...[...latest.values()].map((x) => {
+          const m = x.summary;
+          const b = m.bottleneck ? BOTTLENECK[m.bottleneck] : null;
+          const cmp = compareSetups(s.sessions, x.profileId);
+          const tile = el(
+            'button',
+            { type: 'button', class: 'perf-tile', 'data-session': x.id, 'aria-label': `${x.game} performance details` },
+            artBox({ profileId: x.profileId, name: x.game }, 'thumb'),
+            el(
+              'span',
+              { class: 'perf-tile-main' },
+              el('strong', { text: x.game }),
+              el('span', { class: 'muted small', text: `${ago(new Date(x.endedAt).toISOString())} · ${playTime(m.seconds)}` }),
+              b ? el('span', { class: `badge ${b.cls}`, text: b.label }) : null,
+            ),
+            el(
+              'span',
+              { class: 'perf-tile-fps' },
+              el('b', { text: x.fpsTracked ? fps0(m.fpsAvg) : `${m.gpuAvg ?? '–'}%` }),
+              el('span', { class: 'muted small', text: x.fpsTracked ? `fps avg · 1% low ${fps0(m.fps1Low)}` : 'GPU use' }),
+              cmp?.fpsAvg ? el('span', { class: `perf-delta ${cmp.fpsAvg.pct >= 0 ? 'up' : 'down'}`, text: `${cmp.fpsAvg.pct >= 0 ? '+' : ''}${cmp.fpsAvg.pct}% since last change` }) : null,
+            ),
+            sparkline(x.timeline.map((t) => (x.fpsTracked ? t.fps : t.gpu))),
+          );
+          tile.addEventListener('click', () => void openPerfSession(x));
+          return tile;
+        }),
+      ),
+    );
+  }
+  box.replaceChildren(...parts.filter((p): p is HTMLElement => p !== null));
+}
+
+/** The "FPS & stats" tab in a game's Settings. */
+function perfPaneFor(p: GameProfile): HTMLElement {
+  const pane = el('div', { class: 'gs-pane-inner perf-pane' });
+  const draw = () => {
+    const mine = (perfSt?.sessions ?? []).filter((s) => s.profileId === p.id);
+    const last = mine[0];
+    const parts: (HTMLElement | null)[] = [fpsSetupEl()];
+    if (perfSt?.live?.profileId === p.id) parts.push(el('p', { class: 'perf-live small', text: `Playing now${perfSt.live.last?.fps ? `: ${Math.round(perfSt.live.last.fps)} fps` : ''}. The full session shows here when the game closes.` }));
+    if (!last) {
+      parts.push(el('p', { class: 'muted', text: `No sessions yet. Play ${p.name} once and its frame rate, 1% lows and what held it back show up here, then how each change you make here affects them.` }));
+    } else {
+      const best = Math.max(...mine.map((s) => s.summary.fpsMax ?? 0));
+      parts.push(perfCompareEl(p.id) ?? el('p', { class: 'muted small', text: 'Change a setting and play again: this tab then shows how much fps it gained or lost.' }));
+      if (best > 0) parts.push(el('p', { class: 'small', text: `Highest frame rate seen: ${Math.round(best)} fps${perfSt?.refreshHz ? ` (your screen shows up to ${Math.round(perfSt.refreshHz)})` : ''}.` }));
+      parts.push(el('strong', { text: `Last session (${ago(new Date(last.endedAt).toISOString())})` }), perfStatsGrid(last));
+      const tips = perfTipsEl(last);
+      if (tips) parts.push(el('strong', { text: 'What would help' }), tips);
+      parts.push(button('Last session details…', 'small', () => {
+        $<HTMLDialogElement>('dialog').close('cancel');
+        void openPerfSession(last);
+      }));
+    }
+    pane.replaceChildren(...parts.filter((x): x is HTMLElement => x !== null));
+  };
+  draw();
+  perfPaneRefresh = draw;
+  return pane;
+}
+
+function wirePerf(): void {
+  api.perf.onChanged((s) => applyPerf(s));
+  void api.perf.state().then((r) => r.ok && applyPerf(r.data));
+}
+
 // ---------------------------------------------------------------- games ---
 
 let gamesSnap: GamesSnapshot | null = null;
@@ -3774,6 +4273,11 @@ function applyGames(g: GamesSnapshot | null): void {
   if (!g) return;
   gamesSnap = g;
   renderGames();
+  if (page === 'dashboard') {
+    renderGamesWidget();
+    renderBackdrop();
+    if (homeEdit) layoutWidgets();
+  }
 }
 
 function profileSummary(p: GameProfile): HTMLElement[] {
@@ -4133,7 +4637,8 @@ function artBox(q: { profileId?: string | null; steamAppId?: number | null; name
   const words = q.name.replace(/[^A-Za-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean);
   const main = words.filter((w) => !/^(of|the|and|a|an|to|in|on|for)$/i.test(w));
   const initials = (main.length ? main : words).slice(0, 2).map((w) => w[0]!.toUpperCase()).join('') || '?';
-  const box = el('div', { class: `game-art ${cls}`, 'aria-hidden': 'true' }, el('span', { class: 'game-initials', text: initials }));
+  // Initials for small tiles; the full name for big ones (and under a logo).
+  const box = el('div', { class: `game-art ${cls}`, 'aria-hidden': 'true' }, el('span', { class: 'game-initials', text: initials }), el('span', { class: 'game-title', text: q.name }));
   // a stable tint per game for the letter tile
   let h = 0;
   for (const c of q.name) h = (h * 31 + c.charCodeAt(0)) % 360;
@@ -4270,8 +4775,11 @@ function iconBox(key: string, name: string, cls: string): HTMLElement {
     const img = el('img', { src: url, alt: '', draggable: 'false' });
     img.addEventListener('load', () => {
       const kind = logoKind(img);
-      box.classList.toggle('dark-art', kind === 'light');
-      box.classList.toggle('opaque-art', kind === 'opaque');
+      // A small icon (a 32 px favicon) is shown at its own size, never blown up (blurry).
+      const small = img.naturalWidth < 64;
+      box.classList.toggle('small-art', small);
+      box.classList.toggle('dark-art', kind === 'light' || (small && kind === 'opaque'));
+      box.classList.toggle('opaque-art', kind === 'opaque' && !small);
       box.classList.add('has-art');
     });
     box.append(img);
@@ -4325,28 +4833,33 @@ function renderGames(): void {
         const en = el('input', { type: 'checkbox', role: 'switch', class: 'switch', 'aria-label': `Enable ${p.name}` });
         en.checked = p.enabled;
         en.addEventListener('change', () => void run(api.games.save({ ...p, enabled: en.checked })).then(applyGames));
+        // The picture opens the game's settings too.
+        const pic = el('button', { type: 'button', class: 'profile-pic', 'aria-label': `${p.name} settings`, title: 'Settings' }, artBox({ profileId: p.id, steamAppId: p.steamAppId, name: p.name }, 'banner'));
+        pic.addEventListener('click', () => void openGameSettings(p));
+        const del = el('button', { type: 'button', class: 'btn small icon-btn danger-quiet', 'aria-label': `Delete the ${p.name} profile`, title: 'Delete profile' });
+        del.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5M7 7v4M9 7v4"/></svg>';
+        del.addEventListener('click', async () => {
+          const r = await openDialog('Delete profile', [el('p', { text: `Delete the "${p.name}" profile? Graphics settings saved for it stay in the NVIDIA driver; to remove those too, use Settings → Restore defaults first.` })], [
+            { label: 'Delete', kind: 'danger', value: 'ok', id: 'dialog-ok' },
+            { label: 'Cancel', value: 'cancel' },
+          ]);
+          if (r === 'ok') applyGames(await run(api.games.remove(p.id), 'Profile deleted'));
+        });
         return el(
           'article',
           { class: `card profile${isActive ? ' active' : ''}${p.enabled ? '' : ' disabled'}`, 'data-profile-id': p.id },
-          artBox({ profileId: p.id, steamAppId: p.steamAppId, name: p.name }, 'banner'),
+          pic,
           el('div', { class: 'profile-top' }, el('h3', { text: p.name, title: p.name }), isActive ? el('span', { class: 'badge ok', text: 'Active' }) : null, en),
           el('div', { class: 'exes', text: p.exes.join(', ') || 'No programs set' }),
           el('div', { class: 'chips' }, ...profileSummary(p)),
           el(
             'div',
             { class: 'actions' },
-            button('Edit…', 'small', () => void editProfile(p)),
-            button('Graphics…', 'small', () => void openGameGraphics(p)),
+            button('Settings…', 'small primary', () => void openGameSettings(p)),
             isActive && g.activeReason === 'manual'
               ? button('Stop', 'small', () => void run(api.games.stop()).then(applyGames))
-              : button('Test now', 'small primary', () => void run(api.games.test(p.id), `Testing "${p.name}"`).then(applyGames)),
-            button('Delete…', 'small danger', async () => {
-              const r = await openDialog('Delete profile', [el('p', { text: `Delete the "${p.name}" profile?` })], [
-                { label: 'Delete', kind: 'danger', value: 'ok', id: 'dialog-ok' },
-                { label: 'Cancel', value: 'cancel' },
-              ]);
-              if (r === 'ok') applyGames(await run(api.games.remove(p.id), 'Profile deleted'));
-            }),
+              : button('Test now', 'small', () => void run(api.games.test(p.id), `Testing "${p.name}"`).then(applyGames)),
+            del,
           ),
         );
       }),
@@ -4385,71 +4898,35 @@ function newProfileDraft(d?: DetectedGame): GameProfile {
   };
 }
 
-async function editProfile(existing: GameProfile | null, detectedGame?: DetectedGame): Promise<void> {
-  const p: GameProfile = existing ? { ...existing, rgb: { ...existing.rgb }, display: { ...existing.display } } : newProfileDraft(detectedGame);
-  const name = el('input', { type: 'text', maxlength: 40, id: 'pf-name', 'aria-label': 'Profile name' });
+/** Adding a game: just what's needed to recognise it. Everything else is in its Settings. */
+async function editProfile(_existing: null, detectedGame?: DetectedGame): Promise<void> {
+  const p = newProfileDraft(detectedGame);
+  const name = el('input', { type: 'text', maxlength: 40, id: 'pf-name', 'aria-label': 'Game name' });
   name.value = p.name;
-  const exes = el('input', { type: 'text', id: 'pf-exes', placeholder: 'Game.exe, Game-Win64-Shipping.exe', 'aria-label': 'Programs that activate this profile' });
+  const exes = el('input', { type: 'text', id: 'pf-exes', placeholder: 'Game.exe, Game-Win64-Shipping.exe', 'aria-label': 'Programs that switch this profile on' });
   exes.value = p.exes.join(', ');
   const eq = el('select', { id: 'pf-eq', 'aria-label': 'EQ preset' }, el('option', { value: '', text: "Don't change" }), ...(snap?.presets ?? []).map((x) => el('option', { value: x.id, text: x.name })));
   eq.value = p.eqPresetId ?? '';
-  const power = el('select', { id: 'pf-power', 'aria-label': 'Power plan' }, el('option', { value: 'unchanged', text: "Don't change" }), el('option', { value: 'high', text: 'High performance' }), el('option', { value: 'balanced', text: 'Balanced' }));
-  power.value = p.powerPlan;
-  const rgbOn = el('input', { type: 'checkbox', role: 'switch', class: 'switch', id: 'pf-rgb-on', 'aria-label': 'Change RGB colour' });
-  rgbOn.checked = p.rgb.enabled;
-  const rgbColor = el('input', { type: 'color', id: 'pf-rgb', 'aria-label': 'RGB colour' });
-  rgbColor.value = p.rgb.color;
-  const dispOn = el('input', { type: 'checkbox', role: 'switch', class: 'switch', id: 'pf-disp-on', 'aria-label': 'Change screen colour' });
-  dispOn.checked = p.display.enabled;
-  const color: DisplayColor = { brightness: p.display.brightness, contrast: p.display.contrast, gamma: p.display.gamma, temperature: p.display.temperature, vibrance: p.display.vibrance, hue: p.display.hue };
-  const enabled = el('input', { type: 'checkbox', role: 'switch', class: 'switch', id: 'pf-enabled', 'aria-label': 'Profile enabled' });
-  enabled.checked = p.enabled;
   const body = el(
     'div',
     { class: 'editor' },
-    el('label', { class: 'field' }, 'Name', name),
-    el('label', { class: 'field' }, 'EQ preset', eq),
-    el('label', { class: 'field full' }, 'Activates when any of these programs runs (comma-separated)', exes),
-    el('fieldset', {}, el('legend', { text: 'RGB lighting' }), el('label', { class: 'switch-row' }, rgbOn, 'Set colour'), el('div', { class: 'rgb-row' }, rgbColor, el('span', { class: 'muted small', text: 'Needs OpenRGB connected' }))),
-    el('fieldset', {}, el('legend', { text: 'Power' }), el('label', { class: 'field' }, 'Power plan while playing', power), el('label', { class: 'switch-row' }, enabled, 'Profile enabled')),
-    el('fieldset', { class: 'full' }, el('legend', { text: 'Screen colour' }), el('label', { class: 'switch-row' }, dispOn, 'Change screen colour while playing'), ...colorSliders(color, sysSnap?.vibranceSupported ?? true, false, () => undefined)),
+    el('label', { class: 'field' }, 'Game name', name),
+    el('label', { class: 'field' }, 'EQ preset while playing', eq),
+    el('label', { class: 'field full' }, detectedGame ? 'Switches on when any of these programs runs (found for you)' : "Switches on when any of these programs runs (the game's .exe; comma-separated)", exes),
+    el('p', { class: 'muted small full', text: 'Next you can use the settings recommended for your PC. Graphics, colour, RGB and power plan are under the game\'s Settings any time.' }),
   );
-  const note = snap?.settings.allowSystemChanges ? [] : [el('p', { class: 'dry-note', text: 'Screen colour, RGB and power plan only apply when "Allow changes" is on (System page).' })];
-  if (existing) {
-    const pic = artBox({ profileId: existing.id, steamAppId: existing.steamAppId, name: existing.name }, 'thumb');
-    const change = button('Change picture…', 'small', async () => {
-      const url = await run(api.games.pickArt(existing.id));
-      if (!url) return;
-      artCache.clear();
-      pic.querySelector('img')?.remove();
-      pic.append(el('img', { src: url, alt: '' }));
-      pic.classList.add('has-art');
-      renderGames();
-    });
-    body.prepend(el('div', { class: 'field full pic-row' }, pic, el('div', {}, el('strong', { text: 'Picture' }), el('span', { class: 'muted small', text: existing.steamAppId ? 'From Steam. You can use your own instead.' : "Found on Steam, or the game's own logo if it isn't on Steam. You can choose your own." })), change));
-  }
-  const r = await openDialog(existing ? `Edit "${existing.name}"` : 'New game profile', [body, ...note], [
-    { label: 'Save profile', kind: 'primary', value: 'ok', id: 'dialog-ok' },
+  const r = await openDialog(detectedGame ? `Add ${detectedGame.name}` : 'New game profile', [body], [
+    { label: 'Add game', kind: 'primary', value: 'ok', id: 'dialog-ok' },
     { label: 'Cancel', value: 'cancel' },
   ], name);
   if (r !== 'ok') return;
-  const out = {
-    ...(existing ? { id: existing.id } : {}),
-    name: name.value,
-    exes: exes.value,
-    enabled: enabled.checked,
-    eqPresetId: eq.value || null,
-    rgb: { enabled: rgbOn.checked, color: rgbColor.value },
-    display: { enabled: dispOn.checked, ...color },
-    powerPlan: power.value,
-    steamAppId: p.steamAppId,
-  };
+  const out = { ...p, name: name.value, exes: exes.value, eqPresetId: eq.value || null };
   const before = new Set(gamesSnap?.profiles.map((x) => x.id) ?? []);
   const s = await run(api.games.save(out), 'Profile saved');
   if (!s) return;
   applyGames(s);
   // A new game: ask whether to use the settings recommended for this PC.
-  const added = existing ? null : s.profiles.find((x) => !before.has(x.id));
+  const added = s.profiles.find((x) => !before.has(x.id));
   if (added) await askRecommended(added);
 }
 
@@ -4980,6 +5457,9 @@ const WIDGET_NAMES: Record<WidgetId, string> = {
   check: 'Processing check',
   info: 'About this app',
   music: 'Music',
+  games: 'Your games',
+  perf: 'Performance',
+  temps: 'Temperatures',
 };
 let homeEdit = false;
 let clockTimer: number | undefined;
@@ -4989,6 +5469,179 @@ let notesTimer: number | undefined;
 let homeBooted = false;
 
 const widgetOrder = (): WidgetId[] => snap?.settings.dashWidgets ?? [...DEFAULT_WIDGETS];
+const wideWidgets = (): WidgetId[] => snap?.settings.wideWidgets ?? [...DEFAULT_WIDE];
+
+function toggleWide(id: WidgetId): void {
+  if (!snap) return;
+  const w = wideWidgets();
+  const next = w.includes(id) ? w.filter((x) => x !== id) : [...w, id];
+  snap.settings.wideWidgets = next;
+  layoutWidgets();
+  renderWidgets();
+  void act(api.updateSettings({ wideWidgets: next }));
+  window.setTimeout(() => document.querySelector<HTMLElement>(`.widget[data-widget="${id}"] .w-tools [data-wide]`)?.focus(), 30);
+}
+
+/** Profiles, the one being played (or played last) first, then the rest by name. */
+function gamesByRecent(): GameProfile[] {
+  const g = gamesSnap;
+  if (!g) return [];
+  const last = new Map<string, number>();
+  for (const s of perfSt?.sessions ?? []) if (!last.has(s.profileId)) last.set(s.profileId, s.endedAt);
+  const rank = (p: GameProfile) => (p.id === g.activeProfileId || p.id === perfSt?.live?.profileId ? Infinity : last.get(p.id) ?? 0);
+  return [...g.profiles].sort((a, b) => rank(b) - rank(a) || a.name.localeCompare(b.name));
+}
+
+/** The game whose picture goes behind the greeting, or null for none. */
+function backdropGame(): GameProfile | null {
+  const b: HomeBackdrop = snap?.settings.homeBackdrop ?? 'game';
+  if (b === 'none') return null;
+  const all = gamesSnap?.profiles ?? [];
+  if (b !== 'game') return all.find((p) => `game:${p.id}` === b) ?? gamesByRecent()[0] ?? null;
+  return gamesByRecent()[0] ?? null;
+}
+
+let backdropShown = '';
+function renderBackdrop(): void {
+  const box = $('home-backdrop');
+  const p = backdropGame();
+  const key = p ? `${p.id}|${p.name}` : '';
+  if (key === backdropShown) return;
+  backdropShown = key;
+  box.replaceChildren();
+  box.closest('.home-hero')!.classList.remove('has-backdrop');
+  if (!p) return;
+  void artFor({ profileId: p.id, name: p.name }).then((art) => {
+    // Only real key art: a logo stretched behind the greeting looks wrong.
+    if (!art || art.kind !== 'banner' || backdropShown !== key) return;
+    const img = el('img', { src: art.url, alt: '', draggable: 'false' });
+    img.addEventListener('load', () => box.closest('.home-hero')!.classList.add('has-backdrop'));
+    box.replaceChildren(img);
+  });
+}
+
+/** "Playing CS2 · 240 fps" under the greeting while a game with a profile runs. */
+function renderHeroLive(): void {
+  const b = $<HTMLButtonElement>('home-live');
+  const live = perfSt?.live;
+  b.hidden = !live;
+  if (!live) return;
+  const l = live.last;
+  const parts = [
+    el('span', { class: 'dot', 'aria-hidden': 'true' }),
+    el('span', { text: `Playing ${live.game}` }),
+    live.fpsTracked && l?.fps ? el('b', { text: `${Math.round(l.fps)} fps` }) : null,
+    l?.gpu !== null && l?.gpu !== undefined ? el('span', { class: 'muted', text: `GPU ${Math.round(l.gpu)}%` }) : null,
+  ];
+  b.replaceChildren(...parts.filter((x): x is HTMLElement => x !== null));
+}
+
+function renderGamesWidget(): void {
+  if (!widgetOrder().includes('games')) return;
+  const list = gamesByRecent();
+  const wide = wideWidgets().includes('games');
+  $('w-games-badge').textContent = list.length ? `${list.length} game${list.length === 1 ? '' : 's'}` : '';
+  const host = $('w-games-list');
+  host.classList.toggle('empty', !list.length);
+  if (!list.length) {
+    host.replaceChildren(el('p', { class: 'muted small', text: 'Add your games once: each gets its own settings, frame-rate tracking and picture here.' }), button('Find my games', 'small primary', () => {
+      navigate('games');
+      $('games-detect').click();
+    }));
+    return;
+  }
+  const playing = perfSt?.live?.profileId ?? gamesSnap?.activeProfileId ?? null;
+  const last = new Map<string, PerfSession>();
+  for (const s of perfSt?.sessions ?? []) if (!last.has(s.profileId)) last.set(s.profileId, s);
+  host.replaceChildren(
+    ...list.slice(0, wide ? 8 : 4).map((p) => {
+      const s = last.get(p.id);
+      const sub = p.id === playing ? 'Playing now' : s ? (s.fpsTracked && s.summary.fpsAvg ? `${fps0(s.summary.fpsAvg)} fps · ${ago(new Date(s.endedAt).toISOString())}` : `Played ${ago(new Date(s.endedAt).toISOString())}`) : 'Not played yet';
+      const b = el(
+        'button',
+        { type: 'button', class: `w-game${p.id === playing ? ' playing' : ''}`, 'aria-label': `${p.name} settings` },
+        artBox({ profileId: p.id, name: p.name }, 'w-game-art'),
+        el('span', { class: 'w-game-name', text: p.name }),
+        el('span', { class: 'w-game-sub', text: sub }),
+      );
+      b.addEventListener('click', () => void openGameSettings(p));
+      return b;
+    }),
+  );
+}
+
+function renderPerfWidget(): void {
+  if (!widgetOrder().includes('perf') || page !== 'dashboard') return;
+  const s = perfSt;
+  const badge = $('w-perf-badge');
+  const body = $('w-perf-body');
+  if (!s) {
+    badge.textContent = '';
+    body.replaceChildren(el('p', { class: 'muted small', text: 'Loading…' }));
+    return;
+  }
+  const live = s.live;
+  if (live) {
+    const l = live.last;
+    badge.className = 'badge accent';
+    badge.textContent = 'Live';
+    body.replaceChildren(
+      el('div', { class: 'big-line' }, el('b', { text: live.fpsTracked && l?.fps ? `${Math.round(l.fps)} fps` : l?.gpu !== null && l?.gpu !== undefined ? `GPU ${Math.round(l.gpu)}%` : '…' }), el('span', { class: 'muted small', text: live.game })),
+      el('p', { class: 'muted small', text: [l?.gpuTemp ? `GPU ${Math.round(l.gpuTemp)}°C` : null, l ? `CPU ${Math.round(l.cpu)}%` : null, s.refreshHz ? `Screen ${Math.round(s.refreshHz)} Hz` : null].filter(Boolean).join(' · ') }),
+    );
+    return;
+  }
+  const last = s.sessions[0];
+  badge.className = `badge${s.fps.state === 'ready' ? ' ok' : ''}`;
+  badge.textContent = s.fps.state === 'ready' ? 'FPS counting on' : 'FPS counting off';
+  if (!last) {
+    body.replaceChildren(el('p', { class: 'muted small', text: 'Play a game that has a profile: its frame rate, 1% lows and what held it back show up here.' }));
+    if (s.fps.state !== 'ready') body.append(button('Turn on FPS counting', 'small', () => goToSection('games', 'games-perf')));
+    return;
+  }
+  const m = last.summary;
+  const cmp = compareSetups(s.sessions, last.profileId);
+  const b = m.bottleneck ? BOTTLENECK[m.bottleneck] : null;
+  const open = el(
+    'button',
+    { type: 'button', class: 'w-perf-last', 'aria-label': `${last.game} performance details` },
+    el('span', { class: 'big-line' }, el('b', { text: last.fpsTracked ? `${fps0(m.fpsAvg)} fps` : `${m.gpuAvg ?? '–'}% GPU` }), el('span', { class: 'muted small', text: `${last.game} · ${ago(new Date(last.endedAt).toISOString())}` })),
+    el('span', { class: 'muted small', text: [last.fpsTracked ? `1% low ${fps0(m.fps1Low)}` : null, `${playTime(m.seconds)} played`, b?.label ?? null].filter(Boolean).join(' · ') }),
+    cmp?.fpsAvg ? el('span', { class: `perf-delta ${cmp.fpsAvg.pct >= 0 ? 'up' : 'down'}`, text: `${cmp.fpsAvg.pct >= 0 ? '+' : ''}${cmp.fpsAvg.pct}% since your last settings change` }) : null,
+    sparkline(last.timeline.map((t) => (last.fpsTracked ? t.fps : t.gpu))),
+  );
+  open.addEventListener('click', () => void openPerfSession(last));
+  body.replaceChildren(open);
+}
+
+/** Temperatures from the fan helper (LibreHardwareMonitor), plus the GPU reading while a game runs. */
+function renderTemps(temps: { name: string; celsius: number | null }[] | null, connected: boolean): void {
+  if (!widgetOrder().includes('temps')) return;
+  const badge = $('w-temps-badge');
+  const rows = (temps ?? []).filter((t) => t.celsius !== null && t.celsius > 0 && t.celsius < 130);
+  // CPU and GPU first, then the hottest of the rest.
+  const score = (n: string) => (/cpu|package|tctl|tdie/i.test(n) ? 2 : /gpu/i.test(n) ? 1 : 0);
+  const pick = [...rows].sort((a, b) => score(b.name) - score(a.name) || b.celsius! - a.celsius!).slice(0, 4);
+  const live = perfSt?.live?.last?.gpuTemp ?? null;
+  if (!pick.length && live !== null) pick.push({ name: 'Graphics card', celsius: live });
+  if (!pick.length) {
+    badge.textContent = connected ? 'No sensors' : '';
+    $('w-temps-body').replaceChildren(el('p', { class: 'muted small', text: connected ? 'The fan helper is connected but reports no temperatures.' : 'Set up fan control once to see CPU, GPU and drive temperatures here.' }));
+    if (!connected) $('w-temps-body').append(button('Set up', 'small', () => goToSection('system', 'sys-fans')));
+    return;
+  }
+  const hottest = Math.max(...pick.map((t) => t.celsius!));
+  badge.className = `badge ${hottest >= 90 ? 'bad' : hottest >= 80 ? 'warn' : 'ok'}`;
+  badge.textContent = hottest >= 90 ? 'Hot' : hottest >= 80 ? 'Warm' : 'Cool';
+  $('w-temps-body').replaceChildren(
+    ...pick.map((t) => {
+      const c = t.celsius!;
+      const fill = el('span', { class: `fill ${c >= 90 ? 'bad' : c >= 80 ? 'warn' : 'ok'}` });
+      fill.style.width = `${Math.min(100, Math.max(4, ((c - 20) / 80) * 100))}%`;
+      return el('div', { class: 'usage-row' }, el('span', { class: 'k', text: t.name, title: t.name }), el('div', { class: 'bar' }, fill), el('b', { text: `${Math.round(c)}°C` }));
+    }),
+  );
+}
 
 function greeting(d = new Date()): string {
   const h = d.getHours();
@@ -5021,6 +5674,8 @@ function renderHero(): void {
   }
   if (snap?.settings.gamingBoost) bits.push('Gaming Boost on');
   $('home-sub').textContent = bits.length ? bits.join(' · ') : 'Your studio is ready.';
+  renderHeroLive();
+  renderBackdrop();
   tickClock();
 }
 
@@ -5033,12 +5688,28 @@ function layoutWidgets(): void {
     const w = byId.get(id);
     if (w) host.append(w);
   }
+  const wide = new Set(wideWidgets());
   for (const w of all) {
     const id = w.dataset.widget as WidgetId;
     w.hidden = !order.includes(id);
     if (!order.includes(id)) host.append(w);
     w.draggable = homeEdit;
+    w.classList.toggle('wide', wide.has(id));
+    const t = w.querySelector<HTMLElement>('.w-tools [data-wide]');
+    if (t) {
+      t.setAttribute('aria-pressed', String(wide.has(id)));
+      t.setAttribute('aria-label', `${wide.has(id) ? 'Make normal width' : 'Make full width'}: ${WIDGET_NAMES[id]}`);
+      t.title = wide.has(id) ? 'Normal width' : 'Full width';
+    }
   }
+  const pick = $<HTMLSelectElement>('home-backdrop-pick');
+  const cur = snap?.settings.homeBackdrop ?? 'game';
+  pick.replaceChildren(
+    el('option', { value: 'game', text: 'The game you play (automatic)' }),
+    el('option', { value: 'none', text: 'None' }),
+    ...(gamesSnap?.profiles ?? []).map((p) => el('option', { value: `game:${p.id}`, text: p.name })),
+  );
+  pick.value = [...pick.options].some((o) => o.value === cur) ? cur : 'game';
   host.classList.toggle('editing', homeEdit);
   $('widget-tray').hidden = !homeEdit;
   $('home-customize').setAttribute('aria-pressed', String(homeEdit));
@@ -5062,7 +5733,7 @@ function saveWidgets(order: WidgetId[]): void {
   layoutWidgets();
   renderWidgets();
   // Newly added widgets load their data straight away.
-  if (added.includes('fans')) void loadFanWidget();
+  if (added.includes('fans') || added.includes('temps')) void loadFanWidget();
   if (added.includes('music')) startMediaPolling();
   if (added.includes('usage')) void pollUsage();
   if (added.includes('network') && !netSnap) void loadNetwork(false).then(renderNetWidget);
@@ -5128,6 +5799,8 @@ function renderWidgets(): void {
     if (document.activeElement !== ta) ta.value = snap?.settings.notes ?? '';
   }
   if (on.has('network')) renderNetWidget();
+  renderGamesWidget();
+  renderPerfWidget();
   if (on.has('game')) {
     const g = gamesSnap;
     const active = g?.profiles.find((p) => p.id === g.activeProfileId);
@@ -5192,10 +5865,12 @@ async function pollUsage(): Promise<void> {
 }
 
 async function loadFanWidget(): Promise<void> {
-  if (!widgetOrder().includes('fans')) return;
+  if (!widgetOrder().includes('fans') && !widgetOrder().includes('temps')) return;
   const r = await api.fans.state();
   if (!r.ok) return;
   const s = r.data;
+  renderTemps(s.connected ? s.temps : null, s.connected);
+  if (!widgetOrder().includes('fans')) return;
   const b = $('w-fans-badge');
   if (!s.connected) {
     b.className = 'badge';
@@ -5220,7 +5895,13 @@ async function loadHome(): Promise<void> {
   window.clearInterval(clockTimer);
   clockTimer = window.setInterval(() => (page === 'dashboard' ? tickClock() : window.clearInterval(clockTimer)), 1000);
   window.clearInterval(usageTimer);
-  usageTimer = window.setInterval(() => (page === 'dashboard' ? void pollUsage() : window.clearInterval(usageTimer)), 2000);
+  let ticks = 0;
+  usageTimer = window.setInterval(() => {
+    if (page !== 'dashboard') return window.clearInterval(usageTimer);
+    void pollUsage();
+    // Temperatures and fans every 10 seconds.
+    if (++ticks % 5 === 0 && !document.hidden) void loadFanWidget();
+  }, 2000);
   void pollUsage();
   void loadFanWidget();
   if (widgetOrder().includes('network') && !netSnap) void loadNetwork(false).then(renderNetWidget);
@@ -5263,7 +5944,18 @@ function wireHome(): void {
     homeEdit = false;
     layoutWidgets();
   });
-  $('widget-reset').addEventListener('click', () => saveWidgets([...DEFAULT_WIDGETS]));
+  $('widget-reset').addEventListener('click', () => {
+    if (snap) snap.settings.wideWidgets = [...DEFAULT_WIDE];
+    void act(api.updateSettings({ wideWidgets: [...DEFAULT_WIDE] }));
+    saveWidgets([...DEFAULT_WIDGETS]);
+  });
+  $<HTMLSelectElement>('home-backdrop-pick').addEventListener('change', (e) => {
+    const v = (e.target as HTMLSelectElement).value as HomeBackdrop;
+    if (snap) snap.settings.homeBackdrop = v;
+    renderBackdrop();
+    void act(api.updateSettings({ homeBackdrop: v }));
+  });
+  $('home-live').addEventListener('click', () => goToSection('games', 'games-perf'));
   $('home-clock24').addEventListener('change', (e) => {
     const v = (e.target as HTMLInputElement).checked;
     if (snap) snap.settings.clock24 = v;
@@ -5324,6 +6016,7 @@ function wireHome(): void {
       el('span', { class: 'w-grip', 'aria-hidden': 'true', text: WIDGET_NAMES[id] }),
       mk('Move earlier', '←', () => moveWidget(id, -1), { 'data-move': '-1' }),
       mk('Move later', '→', () => moveWidget(id, 1), { 'data-move': '1' }),
+      mk('Full width', '⇔', () => toggleWide(id), { 'data-wide': id, 'aria-pressed': 'false' }),
       mk('Hide', '×', () => saveWidgets(widgetOrder().filter((x) => x !== id)), { 'data-hide': id }),
     );
     w.prepend(tools);
@@ -6516,6 +7209,7 @@ async function boot(): Promise<void> {
   wireShortcuts();
   wireSystem();
   wireGames();
+  wirePerf();
   wireAccess();
   api.updates.onChanged(renderUpdates);
   void api.updates.status().then((u) => u.ok && renderUpdates(u.data));

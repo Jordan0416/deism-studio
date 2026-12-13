@@ -41,6 +41,10 @@ export interface Settings {
   userName: string;
   /** Home-screen widgets, in order. Unknown ids are dropped on load. */
   dashWidgets: WidgetId[];
+  /** Home-screen widgets shown full width. */
+  wideWidgets: WidgetId[];
+  /** Picture behind the home greeting: none, a game picked automatically, or one game ("game:<profile id>"). */
+  homeBackdrop: HomeBackdrop;
   /** 24-hour clock on the home screen. */
   clock24: boolean;
   /** Notes widget text. */
@@ -59,9 +63,13 @@ export interface Settings {
   desktopAlerts: boolean;
 }
 
-export const WIDGETS = ['health', 'music', 'usage', 'boost', 'sound', 'apo', 'storage', 'links', 'notes', 'security', 'fans', 'network', 'game', 'check', 'info'] as const;
+export const WIDGETS = ['health', 'music', 'usage', 'boost', 'sound', 'apo', 'storage', 'links', 'notes', 'security', 'fans', 'network', 'game', 'check', 'info', 'games', 'perf', 'temps'] as const;
 export type WidgetId = (typeof WIDGETS)[number];
-export const DEFAULT_WIDGETS: readonly WidgetId[] = ['health', 'music', 'usage', 'boost', 'security', 'sound', 'storage', 'links', 'notes', 'apo'];
+export const DEFAULT_WIDGETS: readonly WidgetId[] = ['games', 'perf', 'health', 'usage', 'temps', 'boost', 'music', 'security', 'sound', 'storage', 'links', 'notes', 'apo'];
+export const DEFAULT_WIDE: readonly WidgetId[] = ['games', 'check'];
+export type HomeBackdrop = 'none' | 'game' | `game:${string}`;
+/** 'none', 'game' (the game being played, else the last one played) or 'game:<profile id>'. */
+export const isHomeBackdrop = (v: unknown): v is HomeBackdrop => v === 'none' || v === 'game' || (typeof v === 'string' && /^game:game:[a-f0-9]{8,32}$/.test(v));
 
 export type BackgroundStyle = 'topo' | 'dots' | 'ridges' | 'grain' | 'static';
 export const BACKGROUNDS: readonly BackgroundStyle[] = ['topo', 'dots', 'ridges', 'grain', 'static'];
@@ -87,6 +95,8 @@ export const DEFAULT_SETTINGS: Settings = Object.freeze({
   preferredInput: null,
   userName: '',
   dashWidgets: [...DEFAULT_WIDGETS],
+  wideWidgets: [...DEFAULT_WIDE],
+  homeBackdrop: 'game',
   clock24: false,
   notes: '',
   skipSecurityConfirm: false,

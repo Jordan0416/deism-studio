@@ -170,10 +170,12 @@
         <!-- Dashboard -->
         <section class="page" data-page="dashboard" aria-labelledby="h-dashboard">
           <header class="home-hero">
+            <div class="hero-backdrop" id="home-backdrop" aria-hidden="true"></div>
             <div class="hero-text">
               <p class="eyebrow" id="home-greet">Welcome</p>
               <h1 id="h-dashboard"><span class="hero-hello">Welcome</span><span class="hero-name" id="home-name"></span></h1>
               <p class="hero-sub" id="home-sub">Your studio is ready.</p>
+              <button type="button" class="hero-live" id="home-live" hidden></button>
               <button type="button" class="btn small" id="home-name-add" hidden>Add your name</button>
             </div>
             <div class="hero-clock" aria-label="Current time"><span id="home-time">--:--</span><span id="home-date"></span></div>
@@ -193,15 +195,31 @@
           <div class="widget-tray" id="widget-tray" hidden>
             <div>
               <strong>Customize your home</strong>
-              <p class="muted small">Drag widgets to reorder, or use the arrows. Hidden widgets are listed here; click one to add it back.</p>
+              <p class="muted small">Drag widgets to reorder, or use the arrows. The wide button makes a widget full width. Hidden widgets are listed here; click one to add it back.</p>
             </div>
             <div class="tray-add" id="widget-add"></div>
+            <label class="field-inline"><span>Picture at the top</span><select id="home-backdrop-pick" aria-label="Picture at the top of the home screen"></select></label>
             <label class="switch-row"><span>24-hour clock</span><input type="checkbox" role="switch" class="switch" id="home-clock24" /></label>
             <button type="button" class="btn small" id="widget-reset">Reset layout</button>
             <button type="button" class="btn primary small" id="widget-done">Done</button>
           </div>
 
           <div class="widgets" id="home-widgets">
+            <article class="card widget" data-widget="games" aria-labelledby="w-games">
+              <div class="card-head"><h2 id="w-games">Your games</h2><span class="badge" id="w-games-badge"></span></div>
+              <div class="w-games" id="w-games-list"></div>
+            </article>
+
+            <article class="card widget" data-widget="perf" aria-labelledby="w-perf">
+              <div class="card-head"><h2 id="w-perf">Performance</h2><span class="badge" id="w-perf-badge"></span></div>
+              <div id="w-perf-body"></div>
+            </article>
+
+            <article class="card widget" data-widget="temps" aria-labelledby="w-temps">
+              <div class="card-head"><h2 id="w-temps">Temperatures</h2><span class="badge" id="w-temps-badge"></span></div>
+              <div id="w-temps-body" class="w-temps"></div>
+            </article>
+
             <article class="card widget" data-widget="health" aria-labelledby="w-health">
               <div class="card-head"><h2 id="w-health">PC health</h2><span class="badge" id="w-health-badge">Checking…</span></div>
               <div class="health-body">
@@ -291,7 +309,7 @@
               <div class="actions"><button type="button" class="btn small" data-nav="games">Game profiles</button></div>
             </article>
 
-            <article class="card widget wide" data-widget="check" aria-labelledby="h-check">
+            <article class="card widget" data-widget="check" aria-labelledby="h-check">
               <div class="card-head">
                 <h2 id="h-check">Processing check</h2>
                 <span class="badge" id="check-badge">Not measured</span>
@@ -597,6 +615,7 @@
           <div class="active-strip" id="games-active"></div>
           <article class="card" id="games-detected" hidden></article>
           <div class="profile-list" id="games-list"></div>
+          <article class="card perf-card" id="games-perf" aria-labelledby="games-perf-h"></article>
           <article class="card" aria-labelledby="games-logi">
             <div class="card-head"><h2 id="games-logi">Logitech G HUB scripts</h2><button type="button" class="btn small" id="logi-open" hidden>Open G HUB</button></div>
             <ol class="logi-steps muted small"><li>In G HUB, select the game's profile (or Desktop).</li><li>Open the profile menu and choose <strong>Scripting</strong>, then <strong>Create a new Lua script</strong>.</li><li>Paste the script, then <strong>Script &gt; Save and run</strong> (Ctrl+S). It runs while that profile is active.</li></ol>

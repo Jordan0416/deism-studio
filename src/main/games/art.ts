@@ -8,9 +8,11 @@
  *     them under hashed paths. If that fails, the header image (from app
  *     details, then the classic path) is used instead.
  *     "Rust - Staging Branch" and other test builds use the main game's art,
- *  3. otherwise the game's own logo (icon) from its install on this PC
- *     (see localart.ts), for games that aren't on Steam,
- *  4. otherwise nothing (the UI draws a letter tile).
+ *  3. for Epic games, the launcher's own wide store picture (address read from the
+ *     Epic launcher's catalog cache on this PC, picture from Epic's image server),
+ *  4. otherwise the game's own logo (icon) from its install on this PC
+ *     (see localart.ts), for games on neither store (VALORANT, League),
+ *  5. otherwise nothing (the UI draws a title tile).
  * Images are cached in the profile folder and returned as data: URLs, so the
  * app's strict content policy (img-src 'self' data:) stays as it is.
  * Lookups that found nothing are remembered for a week (a day for icons).
@@ -69,6 +71,8 @@ export interface GameArtView {
 
 /** Returns the game's logo as PNG bytes (from its install on this PC), or null. */
 export type LocalIcon = (name: string) => Promise<Buffer | null>;
+/** Returns the address of the game's wide Epic store picture (an Epic image host), or null. */
+export type EpicArt = (name: string) => Promise<string | null>;
 
 const MAX_BYTES = 2_000_000;
 const MISS_TTL = 7 * 86_400_000;
@@ -117,6 +121,8 @@ export class GameArt {
     private readonly sources: ArtSources | null,
     /** null = no logos from installed games (test mode). */
     private readonly local: LocalIcon | null = null,
+    /** null = no Epic pictures (test mode). */
+    private readonly epic: EpicArt | null = null,
   ) {}
 
   private file(key: string, ext: string): string {
@@ -237,6 +243,16 @@ export class GameArt {
     return url;
   }
 
+  /** The game's wide picture from the Epic store (only for games the Epic launcher knows). */
+  private async epicArt(name: string): Promise<string | null> {
+    const key = `epic-${hashName(name)}`;
+    const cached = await this.readCached(key, ICON_MISS_TTL);
+    if (cached !== undefined) return cached;
+    if (!this.epic) return null;
+    const url = await this.epic(name).catch(() => null);
+    return this.store(key, url ? await this.download(url) : null);
+  }
+
   private async iconArt(name: string): Promise<string | null> {
     const key = `icon-${hashName(name)}`;
     const cached = await this.readCached(key, ICON_MISS_TTL);
@@ -261,7 +277,9 @@ export class GameArt {
       url = await this.steamArt(null, n);
       if (url) break;
     }
-    // 3) the game's own logo from this PC
+    // 3) Epic's store picture, for Epic games
+    if (!url) url = await this.epicArt(q.name);
+    // 4) the game's own logo from this PC
     const view: GameArtView | null = url ? { url, kind: 'banner' } : await this.iconArt(q.name).then((u) => (u ? { url: u, kind: 'icon' as const } : null));
     this.mem.set(memKey, view);
     return view;

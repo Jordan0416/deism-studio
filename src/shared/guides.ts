@@ -280,7 +280,7 @@ export const GUIDES: readonly Guide[] = [
     keys: 'fps settings competitive recommended profile',
     steps: [
       'In Deism Studio: Games > add the game (or Find my games).',
-      'Say yes to recommended settings, or open Graphics… and pick a setup.',
+      'Say yes to recommended settings, or press Settings… on the game and pick a setup.',
       'Your changes are listed before you press Apply, and Restore defaults undoes them.',
     ],
     app: { label: 'Open Games', nav: 'games' },

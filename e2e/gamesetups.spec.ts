@@ -93,14 +93,15 @@ test('adding a game asks about recommended settings and applies them', async () 
 
 test('Graphics panel: setups, the game\'s own settings, and picking a setup', async () => {
   test.setTimeout(90_000);
-  await page.locator('.card.profile', { hasText: 'Rainbow Six Siege' }).getByRole('button', { name: 'Graphics…' }).click();
+  await page.locator('.card.profile', { hasText: 'Rainbow Six Siege' }).getByRole('button', { name: 'Settings…' }).click();
   const dlg = page.locator('#dialog');
   await expect(dlg.locator('#nvg-setups .setup-chip')).toHaveCount(4);
-  await expect(dlg.locator('#nvg-setups .setup-chip.rec')).toHaveText('Recommended for your PC');
+  await expect(dlg.locator('#nvg-setups .setup-chip.rec strong')).toHaveText('Recommended for your PC');
   const ig = dlg.locator('#nvg-ingame');
   await expect(ig.locator('.ingame-item', { hasText: 'Display mode' })).toContainText('Borderless window');
   await expect(ig.locator('.ingame-item.warn', { hasText: 'NVIDIA Reflex' })).toContainText('Off');
   await expect(dlg.locator('#nvg-plan')).toHaveValue('high');
+  await dlg.locator('#gs-tab-ingame').click();
   await ig.scrollIntoViewIfNeeded();
   await page.screenshot({ path: path.join(ART, 'game-setups.png') });
 
@@ -113,7 +114,7 @@ test('Graphics panel: setups, the game\'s own settings, and picking a setup', as
   const id = (await profiles()).find((x) => x.name === 'Rainbow Six Siege')!.id;
   expect((await tune(id)).cpuPriority).toBe('high');
   await page.locator('#dialog-ok').click();
-  await expect(page.locator('.toast', { hasText: 'Rainbow Six Siege: graphics settings saved' })).toBeVisible();
+  await expect(page.locator('.toast', { hasText: 'Rainbow Six Siege: settings saved' })).toBeVisible();
   const t = await tune(id);
   expect(t.cpuPriority).toBeNull();
   expect(nv(t, 'textureQuality')).toBe(0xfffffff6);
@@ -124,7 +125,7 @@ test('share code: copy from one game, paste to get the same settings', async () 
   test.setTimeout(90_000);
   const id = (await profiles()).find((x) => x.name === 'Rainbow Six Siege')!.id;
   await page.evaluate(async (pid) => window.deism.games.applySetup(pid, 'competitive'), id);
-  await page.locator('.card.profile', { hasText: 'Rainbow Six Siege' }).getByRole('button', { name: 'Graphics…' }).click();
+  await page.locator('.card.profile', { hasText: 'Rainbow Six Siege' }).getByRole('button', { name: 'Settings…' }).click();
   await page.locator('#nvg-share').click();
   await expect(page.locator('#dialog-title')).toHaveText('Share Rainbow Six Siege settings');
   const code = await page.locator('#share-code').inputValue();
@@ -133,9 +134,9 @@ test('share code: copy from one game, paste to get the same settings', async () 
   await expect(page.locator('.toast', { hasText: 'Share code copied' })).toBeVisible();
 
   // Stand in for a friend's PC: the profile is gone and the driver is back to defaults.
-  await page.locator('.card.profile', { hasText: 'Rainbow Six Siege' }).getByRole('button', { name: 'Graphics…' }).click();
+  await page.locator('.card.profile', { hasText: 'Rainbow Six Siege' }).getByRole('button', { name: 'Settings…' }).click();
   await page.locator('#nvg-reset').click();
-  await expect(page.locator('.toast', { hasText: 'graphics settings restored' })).toBeVisible();
+  await expect(page.locator('.toast', { hasText: 'settings restored' })).toBeVisible();
   await page.evaluate(async (pid) => window.deism.games.remove(pid), id);
 
   await page.locator('#games-code').click();
@@ -161,6 +162,63 @@ test('share code: copy from one game, paste to get the same settings', async () 
   await expect(page.locator('.toast', { hasText: 'incomplete or mistyped' })).toBeVisible();
 });
 
+test('Performance: live while playing, a session with fps and tips after the game closes (simulated)', async () => {
+  test.setTimeout(90_000);
+  await page.locator('.nav-item[data-nav="games"]').click();
+  const card = page.locator('#games-perf');
+  await card.scrollIntoViewIfNeeded();
+  await expect(card.locator('.badge').first()).toHaveText('FPS counting on');
+  await expect(card.locator('#perf-live')).toContainText('Playing Rainbow Six Siege', { timeout: 20_000 });
+  await expect(card.locator('#perf-live .perf-live-fps')).toHaveText(/^\d{2,3} fps$/, { timeout: 15_000 });
+  await page.screenshot({ path: path.join(ART, 'perf-live.png') });
+  // Play a little longer than the shortest kept session (5 s in test mode), then "close the game".
+  await page.waitForTimeout(6_000);
+  const enable = page.getByRole('switch', { name: 'Enable Rainbow Six Siege' });
+  await enable.uncheck({ force: true });
+  await expect(card.locator('#perf-live')).toHaveCount(0, { timeout: 15_000 });
+  const tile = card.locator('.perf-tile').first();
+  await expect(tile).toBeVisible();
+  await expect(tile).toContainText('fps avg · 1% low');
+  await page.screenshot({ path: path.join(ART, 'perf-card.png') });
+
+  await tile.click();
+  const dlg = page.locator('#dialog');
+  await expect(page.locator('#dialog-title')).toContainText('Rainbow Six Siege:');
+  await expect(dlg.locator('.perf-stat', { hasText: 'Average' })).toContainText(/\d+ fps/);
+  await expect(dlg.locator('.perf-stat', { hasText: '1% low' })).toContainText(/\d+ fps/);
+  await expect(dlg.locator('svg.perf-chart polyline.fps')).toHaveCount(1);
+  await expect(dlg.locator('.perf-tips li').first()).toBeVisible();
+  await expect(dlg.locator('.perf-stat', { hasText: 'Played' })).toContainText(/\d+ s/);
+  await page.waitForTimeout(500); // let the dialog finish fading in
+  await page.screenshot({ path: path.join(ART, 'perf-session.png') });
+  await page.locator('#dialog').getByRole('button', { name: 'Close' }).click();
+
+  // Back to playing; the game's own Settings has an FPS & stats tab with the last session.
+  await enable.check({ force: true });
+  await expect(card.locator('#perf-live')).toBeVisible({ timeout: 15_000 });
+  await page.locator('.card.profile', { hasText: 'Rainbow Six Siege' }).getByRole('button', { name: 'Settings…' }).click();
+  await dlg.locator('#gs-tab-stats').click();
+  await expect(dlg.locator('#gs-pane-stats')).toContainText('Playing now');
+  await expect(dlg.locator('#gs-pane-stats')).toContainText('Last session');
+  await page.screenshot({ path: path.join(ART, 'perf-tab.png') });
+  await dlg.getByRole('button', { name: 'Cancel' }).click();
+
+  // Home: the game being played is shown under the greeting, as a tile, and in the Performance widget.
+  await page.locator('.nav-item[data-nav="dashboard"]').click();
+  await expect(page.locator('#home-live')).toContainText('Playing Rainbow Six Siege');
+  await expect(page.locator('#home-live')).toContainText(/\d+ fps/, { timeout: 10_000 });
+  const tileHome = page.locator('#w-games-list .w-game', { hasText: 'Rainbow Six Siege' });
+  await expect(tileHome).toHaveClass(/playing/);
+  await expect(tileHome.locator('.w-game-sub')).toHaveText('Playing now');
+  await expect(page.locator('#w-perf-badge')).toHaveText('Live');
+  await expect(page.locator('#w-perf-body .big-line b')).toHaveText(/^\d+ fps$/);
+  await page.locator('#content').evaluate((c) => (c.scrollTop = 0));
+  await page.screenshot({ path: path.join(ART, 'home-playing.png') });
+  // A tile opens the game's Settings.
+  await tileHome.click();
+  await expect(page.locator('#dialog-title')).toHaveText('Rainbow Six Siege settings');
+  await page.locator('#dialog').getByRole('button', { name: 'Cancel' }).click();
+});
 test('Gaming Boost raises the running game and slows background apps (simulated)', async () => {
   test.setTimeout(90_000);
   await page.locator('.nav-item[data-nav="system"]').click();

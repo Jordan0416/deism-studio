@@ -16,6 +16,7 @@ import {
   vExportPresets,
   vFolder,
   vGameId,
+  vPerfRemove,
   vAudioMute,
   vAudioVolume,
   vFanPreset,
@@ -80,6 +81,7 @@ import type { SecurityView } from '../shared/types';
 import type { CrashService } from './system/crashes';
 import type { GraphicsService } from './system/nvidia';
 import type { AlertCenter } from './alerts';
+import type { PerfTracker } from './system/perf';
 import type { GameLibrary } from './games/library';
 import type { BoostService } from './system/boost';
 import { type IconService, exeFromCommand } from './icons';
@@ -142,6 +144,7 @@ export interface IpcHooks {
   boost: BoostService;
   icons: IconService;
   lhm: LhmManager;
+  perf: PerfTracker;
 }
 
 export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | null, rendererUrlPrefix: string, hooks: IpcHooks): void {
@@ -349,6 +352,12 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
   });
   handle(IPC.boostStatus, (a) => (vNone(a), hooks.boost.status()), true);
   // ----- notification center ----------------------------------------------------------------
+  handle(IPC.perfState, async (a) => (vNone(a), hooks.perf.refreshFps()), true);
+  handle(IPC.perfEnableFps, (a) => (vNone(a), hooks.perf.enableFps()));
+  handle(IPC.perfRemove, (a) => {
+    const r = vPerfRemove(a);
+    return hooks.perf.remove(r.id, r.profileId);
+  });
   handle(IPC.alertsState, (a) => (vNone(a), hooks.alerts.state()), true);
   handle(IPC.alertsRefresh, (a) => (vNone(a), hooks.alerts.refresh()), true);
   handle(IPC.alertsRead, (a) => hooks.alerts.markRead(vAlertIds(a)), true);

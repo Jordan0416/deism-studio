@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { exeIconIco, fileReader, findExeIn, findGameIconFile, iconPath, parseUninstall, type ReadAt } from '../src/main/games/localart';
+import { epicArtFromLauncher, epicArtUrl, epicImageUrl, exeIconIco, fileReader, findExeIn, findGameIconFile, iconPath, parseUninstall, type ReadAt } from '../src/main/games/localart';
 
 const tmp = mkdtempSync(path.join(tmpdir(), 'deism-localart-'));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
@@ -164,5 +164,45 @@ describe('.exe icon reader', () => {
     expect(ico).not.toBeNull();
     expect(ico!.readUInt16LE(2)).toBe(1);
     expect(ico![6] === 0 || ico![6]! >= 48).toBe(true); // a large image
+  });
+});
+
+describe('Epic store pictures (launcher catalog cache)', () => {
+  const item = (title: string, images: { type: string; url: string; width: number; height: number }[]) => ({ title, keyImages: images });
+  const cache = (items: unknown[]) => Buffer.from(JSON.stringify(items)).toString('base64');
+  const wide = (u: string) => ({ type: 'DieselGameBox', url: u, width: 2560, height: 1440 });
+  const sample = cache([
+    item('Fortnite Save the World Content', [{ type: 'OfferImageWide', url: 'https://cdn1.epicgames.com/item/fn/stw-wide', width: 2560, height: 1440 }]),
+    item('Fortnite', [
+      { type: 'DieselGameBoxTall', url: 'https://cdn1.epicgames.com/item/fn/tall', width: 1200, height: 1600 },
+      { type: 'AndroidIcon', url: 'https://cdn1.epicgames.com/item/fn/icon', width: 512, height: 512 },
+      wide('https://cdn1.epicgames.com/item/fn/wide?x=1'),
+    ]),
+    item('Rocket League®', [wide('https://cdn1.epicgames.com/item/rl/wide')]),
+    item('Evil Game', [wide('https://evil.example.com/wide.jpg')]),
+    item('Plain Http', [wide('http://cdn1.epicgames.com/item/x/wide')]),
+  ]);
+
+  it('picks the wide launcher picture of the exact game, scaled by Epic to 1280x720', () => {
+    expect(epicArtUrl(sample, 'Fortnite')).toBe('https://cdn1.epicgames.com/item/fn/wide?resize=1&w=1280&h=720');
+    expect(epicArtUrl(sample, 'Rocket League')).toBe('https://cdn1.epicgames.com/item/rl/wide?resize=1&w=1280&h=720');
+  });
+
+  it('never uses an add-on, a tall picture, another host or plain http', () => {
+    expect(epicArtUrl(sample, 'Fortnite')).not.toContain('stw');
+    expect(epicArtUrl(cache([item('Tall Only', [{ type: 'DieselGameBox', url: 'https://cdn1.epicgames.com/t', width: 1200, height: 1600 }])]), 'Tall Only')).toBeNull();
+    expect(epicArtUrl(sample, 'Evil Game')).toBeNull();
+    expect(epicArtUrl(sample, 'Plain Http')).toBeNull();
+    expect(epicImageUrl('https://cdn1.epicgames.com.evil.com/x')).toBeNull();
+    expect(epicImageUrl('https://cdn2.unrealengine.com/x?a=1')).toBe('https://cdn2.unrealengine.com/x');
+  });
+
+  it('survives a broken or missing cache', async () => {
+    expect(epicArtUrl('not base64 json', 'Fortnite')).toBeNull();
+    expect(epicArtUrl(Buffer.from('{"a":1}').toString('base64'), 'Fortnite')).toBeNull();
+    expect(await epicArtFromLauncher('Fortnite', path.join(tmp, 'nope', 'catcache.bin'))).toBeNull();
+    const f = path.join(tmp, 'catcache.bin');
+    writeFileSync(f, sample);
+    expect(await epicArtFromLauncher('Fortnite', f)).toContain('/item/fn/wide?resize=1');
   });
 });

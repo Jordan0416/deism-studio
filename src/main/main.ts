@@ -32,7 +32,9 @@ import { AlertCenter } from './alerts';
 import { crashAlerts } from '../shared/crash';
 import type { AlertDraft } from '../shared/types';
 import { KNOWN_GAMES, recommendations } from '../shared/system';
-import { GAME_LIBRARY } from '../shared/gamelib';
+import { GAME_LIBRARY, pcInfoFrom } from '../shared/gamelib';
+import { nvDef, nvValueLabel } from '../shared/nvidia';
+import { DryRunFps, PerfTracker, PresentMonFps, dryRunGpu, nvidiaSmiGpu, setupFingerprint } from './system/perf';
 import { GameLibrary, steamPath } from './games/library';
 import { BoostService, DryRunPriority, RealPriority } from './system/boost';
 
@@ -84,7 +86,7 @@ import { Optimizer, defaultCategories } from './optimize/optimizer';
 import { SPEED_BASE, SpeedHistory, SpeedService } from './system/speedtest';
 import { AiBridge } from './ai/bridge';
 import { GameArt, STEAM_SOURCES } from './games/art';
-import { exeIconIco, fileReader, findGameIconFile, realLocalIconDeps } from './games/localart';
+import { epicArtFromLauncher, exeIconIco, fileReader, findGameIconFile, realLocalIconDeps } from './games/localart';
 import { IconService } from './icons';
 import { WATCH_SERVICES } from '../shared/watch';
 import { DryRunMedia, WindowsMedia } from './audio/media';
@@ -110,6 +112,8 @@ const backupDir = path.join(dataDir, 'backups');
 const testOverrideDir = process.env[OVERRIDE_ENV] ? path.resolve(process.env[OVERRIDE_ENV]!) : null;
 /** Test mode never changes the PC: system changes are simulated. */
 const testMode = testOverrideDir !== null;
+/** Real game pictures and site icons: always outside test mode; in test mode only for the picture check. */
+const realArt = !testMode || process.env.DEISM_STUDIO_REAL_ART === '1';
 
 function resourcePath(name: string, devRelative: string): string {
   return app.isPackaged ? path.join(process.resourcesPath, name) : path.join(app.getAppPath(), devRelative);
@@ -381,12 +385,14 @@ if (isCleanup) {
     await system.load();
     traySystem = system;
 
+    /** Test mode only: a made-up running game for Gaming Boost, auto-switch and performance tracking. */
+    const fakeGame = testMode && process.env.DEISM_STUDIO_FAKE_GAME && /^[\w .()-]{1,80}\.exe$/i.test(process.env.DEISM_STUDIO_FAKE_GAME) ? process.env.DEISM_STUDIO_FAKE_GAME : null;
     const games = new GameManager(
       store,
       { eqState: () => ctrl.eqState(), applyPreset: (id) => ctrl.applyPreset(id), restoreEq: (c, id) => ctrl.restoreEq(c, id) },
       system,
       {
-        processes: listProcesses,
+        processes: fakeGame ? async () => [...(await listProcesses()), fakeGame] : listProcesses,
         detect: detectGames,
         onChange: () => {
           const n = games.takeNotice();
@@ -506,8 +512,7 @@ if (isCleanup) {
       },
     });
     // Gaming Boost's real work: game priority, background apps, NVIDIA power. Test mode: a made-up process list, priorities only in memory.
-    const fakeGame = testMode && process.env.DEISM_STUDIO_FAKE_GAME && /^[\w .()-]{1,80}\.exe$/i.test(process.env.DEISM_STUDIO_FAKE_GAME) ? process.env.DEISM_STUDIO_FAKE_GAME : null;
-    const boost = new BoostService(
+        const boost = new BoostService(
       testMode
         ? new DryRunPriority(async () => [{ name: 'explorer.exe', pid: 1000 }, { name: 'chrome.exe', pid: 1001 }, { name: 'OneDrive.exe', pid: 1002 }, { name: 'Discord.exe', pid: 1003 }, ...(fakeGame ? [{ name: fakeGame, pid: 1100 }] : [])])
         : new RealPriority(),
@@ -525,6 +530,51 @@ if (isCleanup) {
       },
     );
     await boost.load();
+    // Game performance: fps (PresentMon), CPU/GPU load and temperatures per play session.
+    // Test mode: simulated frames and GPU numbers; no download, no permission prompt.
+    let cpuTempC: number | null = null;
+    const perf = new PerfTracker({
+      current: () => {
+        const g = games.snapshot();
+        if (g.activeReason !== 'game' || !g.activeProfileId || !g.runningGame) return null;
+        const p = g.profiles.find((x) => x.id === g.activeProfileId);
+        return p ? { profileId: p.id, game: p.name, exe: g.runningGame } : null;
+      },
+      gpu: testMode ? dryRunGpu : nvidiaSmiGpu,
+      cpuTemp: () => cpuTempC,
+      setup: async (profileId) => {
+        const p = store.get().gameProfiles.find((x) => x.id === profileId);
+        if (!p) return { key: 'unknown', label: 'Unknown settings', capFps: null };
+        const tune = await graphics.gameView(p).catch(() => null);
+        const nv = (tune?.nvidia.values ?? []).filter((v) => v.value !== null).map((v) => [v.key, v.value] as const);
+        const boostOn = boost.status().on;
+        const words = [
+          ...nv.map(([k, v]) => `${nvDef(k).label}: ${nvValueLabel(k, v)}`),
+          tune?.cpuPriority ? `CPU priority ${tune.cpuPriority === 'high' ? 'High' : 'Above normal'}` : null,
+          p.powerPlan !== 'unchanged' ? (p.powerPlan === 'high' ? 'High performance plan' : 'Balanced plan') : null,
+          boostOn ? 'Gaming Boost on' : null,
+        ].filter((x): x is string => Boolean(x));
+        const cap = tune?.nvidia.values.find((v) => v.key === 'maxFps')?.value ?? tune?.nvidia.global.find((v) => v.key === 'maxFps')?.value ?? null;
+        return { key: setupFingerprint({ nv, cpu: tune?.cpuPriority ?? null, plan: p.powerPlan, boostOn }), label: words.length ? words.join(', ') : 'Default settings', capFps: cap && cap > 0 ? cap : null };
+      },
+      refreshHz: async () => (testMode ? 165 : pcInfoFrom(await system.getSpecs().catch(() => null)).refreshHz),
+      fps: testMode ? new DryRunFps() : new PresentMonFps(path.join(dataDir, 'tools'), (script) => runElevatedScript(script)),
+      file: path.join(dataDir, 'perf-sessions.json'),
+      onChange: () => send(IPC.perfChanged, perf.state()),
+      tickMs: testMode ? 1000 : undefined,
+      minSeconds: testMode ? 5 : undefined,
+    });
+    await perf.load();
+    perf.start();
+    // CPU temperature for the sessions, from the fan helper, only while a game is being tracked.
+    setInterval(() => {
+      if (!perf.state().live) return;
+      void fans.snapshot().then((s) => {
+        const cpu = s.temps.filter((t) => t.celsius !== null && /cpu|package|tctl|tdie|core max|core average/i.test(`${t.hardware} ${t.name}`));
+        cpuTempC = cpu.length ? Math.max(...cpu.map((t) => t.celsius!)) : null;
+      }, () => undefined);
+    }, 10_000).unref();
+    app.on('before-quit', () => void perf.flush());
     // Notification center: everything that needs attention, in one list.
     let appUpdateCache: { at: number; drafts: AlertDraft[] } | null = null;
     const alerts = new AlertCenter(path.join(dataDir, 'alerts.json'), {
@@ -630,6 +680,7 @@ if (isCleanup) {
 
     registerIpc(ctrl, () => mainWindow, rendererUrl, {
       lhm,
+      perf,
       access,
       audio,
       fans,
@@ -699,11 +750,11 @@ if (isCleanup) {
       optimizer,
       speed,
       ai,
-      // Test mode: cached/custom pictures only, no online lookups.
-      // Test mode: no downloads, and no logos read from games installed on the real PC.
-      art: new GameArt(path.join(dataDir, 'game-art'), testMode ? null : STEAM_SOURCES, testMode ? null : (name) => gameLogo(name, store.get().gameProfiles.find((p) => p.name.toLowerCase() === name.toLowerCase())?.exes ?? [])),
-      // Site icons are downloaded from each site (never in test mode); program icons come from Windows.
-      icons: new IconService(path.join(dataDir, 'icons'), testMode ? null : (url, init) => fetch(url, init), async (exe) => {
+      // Test mode: no downloads, and no logos read from games installed on the real PC, unless
+      // DEISM_STUDIO_REAL_ART=1 (the picture check; downloading and reading icons change nothing).
+      art: new GameArt(path.join(dataDir, 'game-art'), realArt ? STEAM_SOURCES : null, realArt ? (name) => gameLogo(name, store.get().gameProfiles.find((p) => p.name.toLowerCase() === name.toLowerCase())?.exes ?? []) : null, realArt ? (name) => epicArtFromLauncher(name) : null),
+      // Site icons are downloaded from each site (not in test mode, same exception); program icons come from Windows.
+      icons: new IconService(path.join(dataDir, 'icons'), realArt ? (url, init) => fetch(url, init) : null, async (exe) => {
         // The program's own icon at full size (up to 256 px); Windows' shell icon (32-48 px) only as a fallback.
         const png = await iconFilePng(exe, 48);
         if (png) return `data:image/png;base64,${png.toString('base64')}`;
