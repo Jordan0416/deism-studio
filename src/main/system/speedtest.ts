@@ -229,7 +229,7 @@ foreach ($a in @(Get-NetAdapter -Physical | Where-Object { $_.Status -eq 'Up' })
   $eee = $advAll | Where-Object { $_.DisplayName -match 'Energy[- ]Efficient|Green Ethernet|EEE' } | Select-Object -First 1
   $sd = $advAll | Where-Object { $_.DisplayName -match 'Speed.*Duplex' } | Select-Object -First 1
   $adv = @($advAll | Where-Object { $_.DisplayName -match '^(Interrupt Moderation|Flow Control|Jumbo Packet|Jumbo Frame|Receive Side Scaling|Large Send Offload V2 \(IPv4\)|Green Ethernet|Power Saving Mode|Advanced EEE|Energy[- ]Efficient Ethernet|Roaming Aggressiveness|Preferred Band|MIMO Power Save Mode|Throughput Booster|Wake on Magic Packet)$' } | ForEach-Object { @{ k = [string]$_.DisplayName; v = [string]$_.DisplayValue } })
-  $gw = ($cfg | Where-Object { $_.InterfaceIndex -eq $a.ifIndex } | Select-Object -First 1).IPv4DefaultGateway.NextHop
+  $gw = (($cfg | Where-Object { $_.InterfaceIndex -eq $a.ifIndex } | Select-Object -First 1).IPv4DefaultGateway | Select-Object -First 1).NextHop
   $ipi = Get-NetIPInterface -InterfaceIndex $a.ifIndex -AddressFamily IPv4
   $dns = @((Get-DnsClientServerAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4).ServerAddresses)
   $pm = Get-NetAdapterPowerManagement -Name $a.Name
@@ -257,12 +257,14 @@ function ps(script: string, timeoutMs: number): Promise<string> {
   });
 }
 
+/** A reply's time, in any language: "time=12ms", "temps=12 ms", "время=12мс", always just before TTL. */
+const PING_MS = /[=<]\s*(\d+)\s?[^\s=\d]*\s+TTL=/i;
 const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 
 /** ping.exe output → avg/loss (works with any Windows language: numbers only). */
 export function parsePing(out: string, sent: number): { avgMs: number | null; lossPct: number; jitterMs: number | null } {
   // Only per-reply lines (they contain TTL); the summary's min/max/avg are ignored.
-  const replies = out.split(/\r?\n/).filter((l) => /TTL=/i.test(l)).map((l) => Number(/[=<](\d+)\s?ms/i.exec(l)?.[1])).filter((n) => Number.isFinite(n));
+  const replies = out.split(/\r?\n/).filter((l) => /TTL=/i.test(l)).map((l) => Number(PING_MS.exec(l)?.[1])).filter((n) => Number.isFinite(n));
   const got = replies.length;
   return { avgMs: got ? Math.round((replies.reduce((a, b) => a + b, 0) / got) * 10) / 10 : null, lossPct: Math.round(((sent - got) / sent) * 100), jitterMs: jitterOf(replies) };
 }
@@ -274,7 +276,7 @@ export function parsePing(out: string, sent: number): { avgMs: number | null; lo
  */
 export function pingLine(line: string): number | null {
   if (!/TTL=/i.test(line)) return null;
-  const n = Number(/[=<](\d+)\s?ms/i.exec(line)?.[1]);
+  const n = Number(PING_MS.exec(line)?.[1]);
   return Number.isFinite(n) ? n : null;
 }
 
@@ -506,6 +508,7 @@ export function internetChecks(routerLoss: number | null, net: PingSummary | nul
   if (dns) {
     if (dns.ms === null) out.push({ level: 'bad', title: 'Name lookups failed', detail: 'Websites and game servers can\'t be found by name. Check the DNS servers in the adapter settings, or try 1.1.1.1.' });
     else if (dns.ms > 120) out.push({ level: 'warn', title: `Slow name lookups (${dns.ms} ms)`, detail: 'Every new site and server waits for this. A faster DNS server (1.1.1.1 or 8.8.8.8) usually helps.' });
+    else if (dns.failed) out.push({ level: 'warn', title: `Some name lookups failed (${dns.failed} of ${dns.lookups})`, detail: `The others took ${dns.ms} ms. Lookups that fail now and then make sites and game servers slow to connect; a different DNS server (1.1.1.1 or 8.8.8.8) usually helps.` });
     else out.push({ level: 'good', title: `Name lookups in ${dns.ms} ms`, detail: dns.failed ? `${dns.failed} of ${dns.lookups} failed.` : 'DNS is answering quickly.' });
   }
   return out;
@@ -521,14 +524,15 @@ export async function linkReport(lastDown: number | null, o: { internet: boolean
   report({ phase: 'adapters' });
   const json = await ps(LINK_SCRIPT, 30_000);
   const parsed = json ? (JSON.parse(json) as { adapters?: RawAdapter[] | RawAdapter; wlan?: string }) : {};
-  const list = Array.isArray(parsed.adapters) ? parsed.adapters : parsed.adapters ? [parsed.adapters] : [];
+  // Several default routes on one adapter: use the first router.
+  const list = (Array.isArray(parsed.adapters) ? parsed.adapters : parsed.adapters ? [parsed.adapters] : []).map((a) => ({ ...a, gateway: String(a.gateway ?? '').trim().split(/\s+/)[0] ?? '' }));
   const wifi = parseWlan(String(parsed.wlan ?? '').replace(/\\n/g, '\n'));
   report({ phase: 'pings', total: count, internet: o.internet && list.length > 0 });
   let routerShown = false;
   const [gws, net] = await Promise.all([
     Promise.all(
       list.map((a) => {
-        if (!a.gateway) return Promise.resolve(null);
+        if (!a.gateway || !IPV4.test(a.gateway)) return Promise.resolve(null); // no router, or not one ping.exe can be given
         const show = !routerShown; // live progress for the first router only
         routerShown = true;
         return streamPing(a.gateway, count, (i, ms) => show && report({ phase: 'pings', target: 'router', index: i, ms, total: count }));
@@ -581,6 +585,8 @@ export class SpeedService {
   /** Run the Ethernet & Wi-Fi check (one at a time; a second request gets the running one). */
   link(): Promise<LinkReport> {
     if (!this.linkRunning) {
+      // A speed test fills the line, so the pings would look bad: one at a time.
+      if (this.running) return Promise.reject(new Error('Wait for the speed test to finish, then check the connection.'));
       this.linkRunning = (async () => {
         const s = await this.state();
         return linkReport(s.last?.downMbps ?? null, this.linkOpts);
@@ -599,6 +605,7 @@ export class SpeedService {
   /** Starts in the background; progress is pushed, the result lands in state(). */
   start(): void {
     if (this.running) throw new Error('A speed test is already running.');
+    if (this.linkRunning) throw new Error('Wait for the connection check to finish, then run the speed test.');
     if (!this.base) throw new Error('Speed tests are turned off in test mode.');
     const ac = new AbortController();
     this.running = ac;

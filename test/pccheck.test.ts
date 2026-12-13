@@ -193,6 +193,36 @@ describe('PC check owner service', () => {
     return new PcCheckService({ dataDir, vault, checker: CHECKER, relayWorker: 'export default {}' });
   };
 
+  it('first use from several requests at once makes one key and keeps the checks', async () => {
+    const dataDir = mkdtempSync(path.join(tmpdir(), 'dspc-'));
+    dirs.push(dataDir);
+    const make = () => new PcCheckService({ dataDir, vault, checker: CHECKER, relayWorker: '' });
+    const a = make();
+    const [s1, , sec] = await Promise.all([a.state(), a.createCheck('One'), a.secret(), a.state()]);
+    expect(s1.keySaved).toBe(true);
+    expect((await a.state()).checks).toHaveLength(1);
+    // A fresh start reads the same key and the saved check.
+    const b = make();
+    const [st, sec2] = await Promise.all([b.state(), b.secret(), b.createCheck('Two')]);
+    expect(sec2).toBe(sec);
+    expect(st.checks.length).toBeGreaterThanOrEqual(1);
+    expect((await b.state()).checks.map((c) => c.label).sort()).toEqual(['One', 'Two']);
+  });
+
+  it('never writes over a key file it can\'t open', async () => {
+    const dataDir = mkdtempSync(path.join(tmpdir(), 'dspc-'));
+    dirs.push(dataDir);
+    writeFileSync(path.join(dataDir, 'pccheck-keys.bin'), 'not-decryptable');
+    const broken = { ...vault, decrypt: () => { throw new Error('DPAPI said no'); } };
+    const svc = new PcCheckService({ dataDir, vault: broken, checker: CHECKER, relayWorker: '' });
+    const s = await svc.state();
+    expect(s.keyNote).toMatch(/couldn't be opened/);
+    const { readdirSync } = await import('node:fs');
+    const kept = readdirSync(dataDir).filter((f) => f.startsWith('pccheck-keys.bin.unreadable-'));
+    expect(kept).toHaveLength(1);
+    expect(readFileSync(path.join(dataDir, kept[0]!), 'utf8')).toBe('not-decryptable');
+  });
+
   it('says when the relay has a different owner secret, and refuses plain http', async () => {
     const svc = service();
     const s0 = await svc.setRelay(relayUrl);

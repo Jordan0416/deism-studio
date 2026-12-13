@@ -129,6 +129,9 @@ export class GameArt {
     return path.join(this.dir, `${key}.${ext}`);
   }
 
+  /** Connections that failed outright (offline, timeout), as opposed to a picture not found. */
+  private netFailures = 0;
+
   private async readCached(key: string, missTtl = MISS_TTL): Promise<string | null | undefined> {
     for (const [ext, mime] of [['jpg', 'image/jpeg'], ['png', 'image/png'], ['webp', 'image/webp']] as const) {
       try {
@@ -149,6 +152,7 @@ export class GameArt {
 
   private async download(url: string): Promise<{ bytes: Buffer; ext: 'jpg' | 'png' | 'webp' } | null> {
     const r = await fetch(url, { signal: AbortSignal.timeout(10_000) }).catch(() => null);
+    if (!r) this.netFailures++;
     if (!r || !r.ok) return null;
     const type = r.headers.get('content-type') ?? '';
     const ext = /jpe?g/.test(type) ? 'jpg' : /png/.test(type) ? 'png' : /webp/.test(type) ? 'webp' : null;
@@ -174,6 +178,7 @@ export class GameArt {
   async findSteamId(name: string): Promise<number | null> {
     if (!this.sources) return null;
     const r = await fetch(`${this.sources.search}/?term=${encodeURIComponent(name.slice(0, 80))}&l=english&cc=US`, { signal: AbortSignal.timeout(10_000) }).catch(() => null);
+    if (!r) this.netFailures++;
     if (!r || !r.ok) return null;
     const j = (await r.json().catch(() => null)) as { items?: { id?: unknown; name?: unknown }[] } | null;
     const hit = (j?.items ?? []).find((i) => typeof i.id === 'number' && typeof i.name === 'string' && namesMatch(name, i.name));
@@ -223,23 +228,30 @@ export class GameArt {
     let id = appId;
     // "hd-" keys: pictures cached by versions before the HD capsules are fetched again once.
     const nameKey = `hd-name-${hashName(name)}`;
+    // A failed connection (offline, timeout) isn't "no picture": nothing is remembered then,
+    // so it's tried again next time instead of hiding the picture for a week.
+    const failuresBefore = this.netFailures;
     if (!id) {
       const cachedByName = await this.readCached(nameKey);
       if (cachedByName !== undefined) return cachedByName;
       if (!this.sources) return null;
       id = await this.findSteamId(name);
       if (!id) {
-        await this.store(nameKey, null);
+        if (this.netFailures === failuresBefore) await this.store(nameKey, null);
         return null;
       }
     }
     const key = `hd-steam-${id}`;
+    const legacy = `steam-${id}`;
     const cached = await this.readCached(key);
     if (cached !== undefined) return cached;
-    if (!this.sources) return null;
+    if (!this.sources) return (await this.readCached(legacy)) ?? null;
     const img = await this.steamPicture(id);
+    if (!img && this.netFailures > failuresBefore) return (await this.readCached(legacy)) ?? null;
     const url = await this.store(key, img);
     if (!appId) await this.store(nameKey, img); // remember the name lookup too
+    // The picture saved by versions before HD pictures isn't needed any more.
+    if (img) for (const ext of ['jpg', 'png', 'webp', MISS]) await fs.rm(this.file(legacy, ext), { force: true }).catch(() => undefined);
     return url;
   }
 

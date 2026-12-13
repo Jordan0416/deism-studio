@@ -96,13 +96,13 @@ class FakeRgb implements RgbProvider {
   connected = false;
   serverVersion: number | null = 4;
   sent: { device: number; colors: Rgb[]; custom: boolean }[] = [];
-  constructor(private readonly devs: { name: string; leds: number; zones: [string, number][] }[]) {}
+  constructor(public devs: { name: string; leds: number; zones: [string, number][]; own?: Rgb }[]) {}
   async connect(): Promise<void> {
     this.connected = true;
   }
   async devices() {
     const taken = new Set<string>();
-    return this.devs.map((d, i) => ({ index: i, key: deviceKey(d.name, `S${i}`, '', taken), name: d.name, type: 'Cooler', leds: d.leds, zones: d.zones.map(([name, leds]) => ({ name, leds })), colors: Array.from({ length: d.leds }, () => [1, 2, 3] as Rgb) }));
+    return this.devs.map((d, i) => ({ index: i, key: deviceKey(d.name, `S${i}`, '', taken), name: d.name, type: 'Cooler', leds: d.leds, zones: d.zones.map(([name, leds]) => ({ name, leds })), colors: Array.from({ length: d.leds }, () => d.own ?? ([1, 2, 3] as Rgb)) }));
   }
   setColors(device: number, colors: Rgb[], customMode = true): void {
     if (!this.connected) throw new Error('closed');
@@ -208,6 +208,42 @@ describe('lighting in the system service', () => {
     again.shutdown();
   });
 
+  it('devices OpenRGB finds late are picked up; edits keep custom mode; colours go back to the right device after a reorder', async () => {
+    const hub = { ...devs[0]!, own: [10, 10, 10] as Rgb };
+    const ram = { ...devs[1]!, own: [20, 20, 20] as Rgb };
+    const rgb = new FakeRgb([]); // OpenRGB still finding hardware at boot
+    let made = 0;
+    const svc = new SystemService(new DryRunBackend(), path.join(dir, 'late.json'), {
+      allow: () => true,
+      collectSpecs: async () => { throw new Error('unused'); },
+      rgbFactory: () => (made++, rgb),
+      processes: async () => [],
+      installed: async () => [],
+      network: async () => ({ adapters: [], wifi: null, collectedAt: '' }),
+      latency: async () => { throw new Error('unused'); },
+      openRgbApp: new DryRunOpenRgbApp(),
+    });
+    svc.rgbLighting(cfg({ color: '#00ff00' })); // saved while not connected
+    // Two connects at once (the 15 s watch and the button) share one client.
+    await Promise.all([svc.rgbConnect(), svc.rgbConnect()]);
+    expect(made).toBe(1);
+    expect(svc.rgbStatus().devices).toHaveLength(0);
+    rgb.devs = [hub, ram];
+    await svc.rgbWatch();
+    expect(svc.rgbStatus().devices).toHaveLength(2);
+    expect(rgb.last(0)![0]).toEqual([0, 255, 0]);
+    // An edit while it runs doesn't switch the devices into custom mode again.
+    const before = rgb.sent.length;
+    svc.rgbLighting(cfg({ color: '#0000ff' }));
+    expect(rgb.sent.slice(before).map((x) => x.custom)).toEqual([false, false]);
+    // OpenRGB restarts with the devices in another order: Restore gives each its own colours.
+    rgb.devs = [ram, hub];
+    await svc.rgbConnect();
+    svc.rgbRestore();
+    expect(rgb.last(0)![0]).toEqual([20, 20, 20]); // RAM, now first
+    expect(rgb.last(1)![0]).toEqual([10, 10, 10]); // hub
+    svc.shutdown();
+  });
   it('a game colour replaces the lighting until the game closes', async () => {
     const rgb = new FakeRgb(devs);
     const svc = make('b.json', rgb);

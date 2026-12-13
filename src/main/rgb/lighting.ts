@@ -20,7 +20,7 @@ export class LightingEngine {
   private timer: NodeJS.Timeout | null = null;
   private cfg: LightingConfig | null = null;
   private sent = new Map<number, string>();
-  private custom = new Set<number>();
+  private custom: Set<number> = new Set();
   private temp: number | null = null;
   private tempAt = 0;
   private tempBusy = false;
@@ -42,12 +42,17 @@ export class LightingEngine {
     return this.cfg !== null;
   }
 
-  /** Show `cfg` now and keep animating it if it moves. */
-  start(cfg: LightingConfig): void {
+  /**
+   * Show `cfg` now and keep animating it if it moves. `keepMode`: the devices are already in
+   * custom mode from the run being replaced (an edit), so don't switch them again (dragging a
+   * slider would otherwise re-send it to every device several times a second).
+   */
+  start(cfg: LightingConfig, keepMode = false): void {
+    const custom = keepMode ? this.custom : new Set<number>();
     this.stop();
     this.cfg = cfg;
     this.sent.clear();
-    this.custom.clear();
+    this.custom = custom;
     this.frames = 0;
     this.tick();
     if (isAnimated(cfg.effect)) {

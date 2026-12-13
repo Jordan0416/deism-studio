@@ -150,6 +150,8 @@ export interface RawAccess {
   path: string;
   sig: string;
   signer: string;
+  /** The file's own name from its version info (OriginalFilename, else InternalName). */
+  original?: string;
 }
 
 export interface RawTask {
@@ -231,6 +233,22 @@ export function cleanHost(v: unknown): string | null {
 /** Programs the sign-in screen can start without anyone signed in. */
 const ACCESS_TOOLS = /^(sethc|utilman|osk|magnify|narrator|displayswitch|atbroker)\.exe$/i;
 const SCRIPT_RUN = /\.(vbs|vbe|js|jse|wsf|hta|ps1|bat|cmd)$/i;
+/** Programs copied over an accessibility tool to get a shell at the sign-in screen (their version-info names). */
+const SWAPPED_IN = /^(cmd|powershell|pwsh|powershell_ise|explorer|task manager|taskmgr|regedit|regedt32|mmc|conhost|openconsole|windowsterminal|wt|wscript|cscript|mshta|rundll32|notepad)$/;
+
+/** The program a command line starts: the quoted part, else up to the first ".exe" (paths may hold spaces), else the first word. */
+export function firstItem(cmd: string): string {
+  const c = cmd.trim();
+  if (c.startsWith('"')) return c.slice(1).split('"')[0] ?? '';
+  return /^(.*?\.(exe|com|bat|cmd))(\s|$)/i.exec(c)?.[1] ?? c.split(/\s+/)[0] ?? '';
+}
+
+/** The script or DLL a Windows program (powershell, rundll32, ...) is told to run, if any. */
+function payloadOf(args: string): string | undefined {
+  return /-file\s+"?([a-z]:\\[^"]+?\.(ps1|vbs|vbe|js|jse|bat|cmd|hta|wsf))"?(\s|$)/i.exec(args)?.[1]
+    ?? /"([a-z]:\\[^"]+\.(ps1|vbs|vbe|js|jse|bat|cmd|hta|wsf|exe|dll))"/i.exec(args)?.[1]
+    ?? /(?:^|\s)([a-z]:\\[^\s",]+\.(ps1|vbs|vbe|js|jse|bat|cmd|hta|wsf|exe|dll))/i.exec(args)?.[1];
+}
 
 /** Registry startup entries (Run / RunOnce). */
 export function scoreRun(r: RawRun): HuntFinding | null {
@@ -239,6 +257,10 @@ export function scoreRun(r: RawRun): HuntFinding | null {
   const sig = signatureOf(r.sig);
   const reasons: string[] = [];
   let severity: HuntFinding['severity'] | null = null;
+  // What a Windows program (rundll32, powershell...) is told to run is the part worth checking.
+  const cmd = r.cmd.trim();
+  const prog = firstItem(cmd);
+  const payload = LOLBIN.test(exe) ? payloadOf(cmd.slice(cmd.startsWith('"') ? prog.length + 2 : prog.length)) : undefined;
   if (LOLBIN.test(exe) && (ENCODED.test(r.cmd) || DOWNLOAD.test(r.cmd) || HIDDEN_WINDOW.test(r.cmd))) {
     if (ENCODED.test(r.cmd)) reasons.push(`Runs a scrambled (encoded) command through ${tool} every time you sign in`);
     if (DOWNLOAD.test(r.cmd)) reasons.push(`Downloads or runs code from the internet through ${tool} every time you sign in`);
@@ -246,6 +268,9 @@ export function scoreRun(r: RawRun): HuntFinding | null {
     severity = ENCODED.test(r.cmd) || DOWNLOAD.test(r.cmd) ? 'high' : 'medium';
   } else if (/\b(wscript|cscript|mshta)(\.exe)?\b/i.test(exe) || (SCRIPT_RUN.test(exe) && USER_DIR.test(exe))) {
     reasons.push('Runs a script every time you sign in');
+    severity = 'medium';
+  } else if (LOLBIN.test(exe) && payload && !/\.exe$/i.test(payload) && USER_DIR.test(payload)) {
+    reasons.push(`Runs ${path.win32.basename(payload)} from a user folder through ${tool} every time you sign in`);
     severity = 'medium';
   } else if (USER_DIR.test(exe) && r.exists && sig !== 'valid') {
     const temp = /\\temp\\/i.test(exe);
@@ -260,12 +285,13 @@ export function scoreRun(r: RawRun): HuntFinding | null {
     id: idFor(`run:${r.key}:${r.name}`),
     kind: 'startup',
     name: r.name,
-    path: exe,
+    path: payload ?? exe,
     where: `Starts at sign-in (registry, ${hive})`,
     severity,
     reasons,
-    signature: sig,
-    signer: r.signer || null,
+    // The signature checked was the Windows program's, not the script's or DLL's it runs.
+    signature: payload ? 'unknown' : sig,
+    signer: payload ? null : r.signer || null,
     sizeBytes: null,
     modified: null,
     command: r.cmd.slice(0, 500),
@@ -278,20 +304,24 @@ export function scoreIfeo(i: RawIfeo): HuntFinding | null {
   const image = i.image.trim();
   const dbg = i.debugger.trim();
   if (!image || !dbg) return null;
-  // Process Explorer / System Informer replacing Task Manager, and Visual Studio's debugger, are normal.
-  if (/^taskmgr\.exe$/i.test(image) && /(procexp(64)?|systeminformer|processhacker)\.exe/i.test(dbg)) return null;
-  if (/vsjitdebugger\.exe/i.test(dbg)) return null;
+  const prog = firstItem(dbg);
+  const base = path.win32.basename(prog).toLowerCase();
+  const rest = dbg.slice(dbg.startsWith('"') ? prog.length + 2 : prog.length).trim();
   const access = ACCESS_TOOLS.test(image);
+  // Process Explorer / System Informer replacing Task Manager, and Visual Studio's debugger, are normal:
+  // only when it is that program itself that runs (not a command that merely mentions it).
+  if (!access && /^taskmgr\.exe$/i.test(image) && /^(procexp(64)?|systeminformer|processhacker)\.exe$/.test(base) && !/[&|<>^]/.test(rest)) return null;
+  if (!access && base === 'vsjitdebugger.exe' && /^[a-z]:\\windows\\(system32|syswow64)\\[^\\]+$/i.test(prog) && !/[&|<>^]/.test(rest)) return null;
   return {
     id: idFor(`ifeo:${image}:${dbg}`),
     kind: 'hijack',
     name: image,
-    path: dbg.replace(/^"([^"]+)".*$/, '$1'),
+    path: prog,
     where: 'Image File Execution Options (registry)',
-    severity: access || LOLBIN.test(dbg.replace(/^"|".*$/g, '').split(/\s+/)[0] ?? '') ? 'high' : 'medium',
+    severity: access || LOLBIN.test(prog) ? 'high' : 'medium',
     reasons: access
-      ? [`At the sign-in screen, ${image} opens ${path.win32.basename(dbg)} instead: a known way to get a command prompt without a password`]
-      : [`Every time ${image} starts, Windows runs ${path.win32.basename(dbg) || dbg} instead (an "image hijack")`, 'Malware uses this to stop security tools or to start itself'],
+      ? [`At the sign-in screen, ${image} opens ${path.win32.basename(prog) || prog} instead: a known way to get a command prompt without a password`]
+      : [`Every time ${image} starts, Windows runs ${path.win32.basename(prog) || prog} instead (an "image hijack")`, 'Malware uses this to stop security tools or to start itself'],
     signature: 'unknown',
     signer: null,
     sizeBytes: null,
@@ -304,6 +334,25 @@ export function scoreIfeo(i: RawIfeo): HuntFinding | null {
 /** Windows' accessibility programs must be Microsoft's own: a replaced one is a sign-in screen backdoor. */
 export function scoreAccess(a: RawAccess): HuntFinding | null {
   const sig = signatureOf(a.sig);
+  // A Microsoft-signed cmd.exe copied over sethc.exe still has a valid signature: its own name gives it away.
+  const orig = typeof a.original === 'string' ? a.original.trim().replace(/\.mui$/i, '') : '';
+  if (SWAPPED_IN.test(orig.replace(/\.exe$/i, '').toLowerCase())) {
+    return {
+      id: idFor(`access:${a.path}`),
+      kind: 'hijack',
+      name: a.name,
+      path: a.path,
+      where: 'Windows system folder',
+      severity: 'high',
+      reasons: [`Windows' ${a.name} is really ${orig}: it has been replaced, so the sign-in screen opens it without a password`],
+      signature: sig,
+      signer: a.signer || null,
+      sizeBytes: null,
+      modified: null,
+      command: null,
+      source: null,
+    };
+  }
   if (sig === 'valid' && /microsoft/i.test(a.signer)) return null;
   // A file Windows couldn't check is left alone rather than raising a false alarm.
   if (sig === 'unknown') return null;
@@ -344,6 +393,9 @@ export function scoreTask(t: RawTask): HuntFinding | null {
     if (/^\\Microsoft\\/i.test(t.folder) && severity === 'medium') return null; // Windows' own hidden helpers
   } else if (/^\\Microsoft\\/i.test(t.folder)) {
     return null; // Windows' own tasks: only the command check above applies
+  } else if (LOLBIN.test(exe) && USER_DIR.test(payloadOf(t.args) ?? '') && !/\.exe$/i.test(payloadOf(t.args)!)) {
+    reasons.push(`Runs ${path.win32.basename(payloadOf(t.args)!)} from a user folder through ${tool}`);
+    severity = 'medium';
   } else if (USER_DIR.test(exe) && t.exists && signatureOf(t.sig) !== 'valid') {
     reasons.push('Runs a program from a user folder (AppData, Temp or Public)');
     reasons.push(signatureOf(t.sig) === 'invalid' ? 'Its digital signature is broken or not trusted' : 'Not digitally signed by any publisher');
@@ -352,7 +404,7 @@ export function scoreTask(t: RawTask): HuntFinding | null {
   if (!severity) return null;
   const full = `${t.folder}${t.name}`;
   // The file worth scanning is the script it runs (powershell.exe itself is Windows').
-  const script = /-file\s+"?([a-z]:\\[^"]+?\.(ps1|vbs|vbe|js|jse|bat|cmd|hta|wsf))"?(\s|$)/i.exec(t.args)?.[1] ?? /"?([a-z]:\\[^"\s]+\.(ps1|vbs|vbe|js|jse|bat|cmd|hta|wsf|exe|dll))"?/i.exec(t.args)?.[1];
+  const script = payloadOf(t.args);
   return {
     id: idFor(`task:${full}:${exe}`),
     kind: 'task',
@@ -477,7 +529,11 @@ if ($in.tasks) {
   })
   $access = @(foreach ($n in 'sethc.exe', 'utilman.exe', 'osk.exe', 'Magnify.exe', 'Narrator.exe', 'DisplaySwitch.exe', 'AtBroker.exe') {
     $p = Join-Path $env:windir "System32\$n"
-    if (Test-Path -LiteralPath $p) { $sg = Get-Sig $p; [ordered]@{ name = $n; path = $p; sig = $sg.sig; signer = $sg.signer } }
+    if (Test-Path -LiteralPath $p) {
+      $sg = Get-Sig $p; $orig = ''
+      try { $vi = (Get-Item -LiteralPath $p).VersionInfo; $orig = [string]$vi.OriginalFilename; if (-not $orig) { $orig = [string]$vi.InternalName } } catch { }
+      [ordered]@{ name = $n; path = $p; sig = $sg.sig; signer = $sg.signer; original = $orig }
+    }
   })
 }
 $tasks = @()
@@ -556,7 +612,13 @@ export function deismTrust(o: OwnParts): (f: HuntFinding) => string | null {
     const p = f.path || '';
     if (p && lower(p) === lower(o.appExe)) return f.kind === 'startup' ? 'Deism Studio starting with Windows.' : 'Deism Studio, the app you\'re running.';
     if (f.kind === 'file' && p && lower(path.win32.dirname(p)) === lower(appDir) && /^Uninstall .*\.exe$/i.test(path.win32.basename(p))) return 'Deism Studio\'s uninstaller.';
-    if (f.kind === 'task' && f.name === o.helperTask && p && inside(p, o.helperDir)) {
+    // Exactly the command the fan setup registers (lhm.ts): a task that was changed to do more is reported.
+    const launch = path.win32.join(o.helperDir, 'launch.ps1');
+    const cmd = (f.command ?? '').toLowerCase();
+    const expected = ` -noprofile -noninteractive -executionpolicy bypass -windowstyle hidden -file "${launch.toLowerCase()}"`;
+    if (f.kind === 'task' && f.name === o.helperTask && f.severity !== 'high' && p && lower(p) === lower(launch)
+      && /^[a-z]:\\windows\\system32\\windowspowershell\\v1\.0\\powershell\.exe /.test(cmd) && cmd.endsWith(expected)
+      && cmd.length === cmd.indexOf(' ') + expected.length) {
       return 'Deism Studio\'s fan helper: starts LibreHardwareMonitor when you sign in. It runs a script from a folder only administrators can change.';
     }
     if (o.presentMon && p && lower(p) === lower(o.presentMon) && f.signature === 'valid') return 'Intel PresentMon, used by Deism Studio for FPS counting.';

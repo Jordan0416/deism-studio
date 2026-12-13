@@ -115,6 +115,7 @@ export interface FanOptions {
  * so the speeds the user picks are saved here and put back automatically.
  */
 export class FanController {
+  private ticking: Promise<number> | null = null;
   private chosen: Record<string, number> = {};
   /** Fans that follow a temperature (control id → curve). A fan has a fixed speed or a curve, never both. */
   private curves: Record<string, FanCurve> = {};
@@ -221,11 +222,12 @@ export class FanController {
   /** Set a fan control to a percentage (saved), or `null` to hand it back to automatic control (forgotten). */
   async set(controlId: string, percent: number | null): Promise<void> {
     if (!isControlId(controlId)) throw new Error('Unknown fan control');
+    // Drop the curve first, so a curve update already under way can't write after this.
+    delete this.curves[controlId];
+    this.curveOut.delete(controlId);
     await this.write(controlId, percent);
     if (percent === null) delete this.chosen[controlId];
     else this.chosen[controlId] = Math.round(Math.min(100, Math.max(0, percent)));
-    delete this.curves[controlId];
-    this.curveOut.delete(controlId);
     await this.save();
   }
 
@@ -251,6 +253,18 @@ export class FanController {
    * seconds while curves exist. Returns how many fans were changed.
    */
   async tickCurves(current?: FanSnapshot): Promise<number> {
+    // One run at a time: an overlapping run could write a curve's speed after the user picked Auto.
+    while (this.ticking) await this.ticking.catch(() => 0);
+    const run = this.runCurves(current);
+    this.ticking = run;
+    try {
+      return await run;
+    } finally {
+      if (this.ticking === run) this.ticking = null;
+    }
+  }
+
+  private async runCurves(current?: FanSnapshot): Promise<number> {
     if (!Object.keys(this.curves).length || this.opts.writes === false || (this.opts.allow && !this.opts.allow())) return 0;
     const snap = current ?? (await this.snapshot());
     if (!snap.connected) return 0;
@@ -265,6 +279,8 @@ export class FanController {
         this.curveOut.set(ctl, next);
         continue;
       }
+      // The curve may have been replaced (Auto, a fixed speed) while this run was waiting.
+      if (this.curves[ctl] !== curve) continue;
       try {
         await this.write(ctl, next.percent);
         this.curveOut.set(ctl, next);

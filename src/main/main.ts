@@ -566,6 +566,7 @@ if (isCleanup) {
     // Game performance: fps (PresentMon), CPU/GPU load and temperatures per play session.
     // Test mode: simulated frames and GPU numbers; no download, no permission prompt.
     let cpuTempC: number | null = null;
+    let perfRevSent = -1;
     const perf = new PerfTracker({
       current: () => {
         const g = games.snapshot();
@@ -593,7 +594,13 @@ if (isCleanup) {
       refreshHz: async () => (testMode ? 165 : pcInfoFrom(await system.getSpecs().catch(() => null)).refreshHz),
       fps: testMode ? new DryRunFps() : new PresentMonFps(path.join(dataDir, 'tools'), (script) => runElevatedScript(script)),
       file: path.join(dataDir, 'perf-sessions.json'),
-      onChange: () => send(IPC.perfChanged, perf.state()),
+      // The session list (large) goes only when it changed; live ticks carry just the live numbers.
+      onChange: () => {
+        const st = perf.state();
+        const full = perf.rev !== perfRevSent;
+        perfRevSent = perf.rev;
+        send(IPC.perfChanged, full ? st : { ...st, sessions: null });
+      },
       tickMs: testMode ? 1000 : undefined,
       minSeconds: testMode ? 5 : undefined,
     });
@@ -875,9 +882,8 @@ if (isCleanup) {
       cleaned = true;
       // Never hang on exit: quit for real after cleanup or after 3 s at most.
       const fallback = setTimeout(() => app.exit(0), 3000);
-      void games
-        .shutdown()
-        .catch(() => undefined)
+      // The game session being tracked is saved (and frame counting stopped) before quitting.
+      void Promise.all([games.shutdown().catch(() => undefined), perf.flush().catch(() => undefined)])
         .finally(() => {
           boost.shutdown();
           system.shutdown();

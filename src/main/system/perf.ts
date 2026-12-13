@@ -274,6 +274,9 @@ export class PerfTracker {
   private run: Running | null = null;
   private timer: NodeJS.Timeout | null = null;
   private busy = false;
+  private ending: Promise<void> | null = null;
+  /** Goes up whenever the session list changes (so live ticks needn't resend it). */
+  rev = 0;
   private readonly cpu = cpuMeter();
   private fpsState: FpsSetupState = { state: 'off', detail: '' };
   private refresh: number | null = null;
@@ -284,6 +287,7 @@ export class PerfTracker {
     try {
       const j = JSON.parse(await fs.readFile(this.d.file, 'utf8')) as { sessions?: unknown };
       if (Array.isArray(j.sessions)) this.sessions = (j.sessions as PerfSession[]).filter((s) => s && typeof s.id === 'string' && s.summary).slice(0, KEEP_SESSIONS);
+      this.rev++;
     } catch {
       /* first run */
     }
@@ -321,6 +325,7 @@ export class PerfTracker {
 
   async remove(id: string | 'all', profileId?: string): Promise<PerfState> {
     this.sessions = id === 'all' ? this.sessions.filter((s) => profileId !== undefined && s.profileId !== profileId) : this.sessions.filter((s) => s.id !== id);
+    this.rev++;
     await this.save();
     return this.state();
   }
@@ -394,14 +399,21 @@ export class PerfTracker {
         timeline: downsample(r.samples),
       };
       this.sessions = [session, ...this.sessions].slice(0, KEEP_SESSIONS);
+      this.rev++;
       await this.save();
     }
     this.d.onChange();
   }
 
-  /** Ends a session now (app closing). */
-  async flush(): Promise<void> {
-    await this.finish();
+  /** Ends a session now (app closing): stops sampling so no new session starts, and waits
+   *  for the save, even when asked twice (before-quit and will-quit). */
+  flush(): Promise<void> {
+    this.stop();
+    this.ending ??= (async () => {
+      while (this.busy) await new Promise((r) => setTimeout(r, 20));
+      await this.finish();
+    })();
+    return this.ending;
   }
 
   private async save(): Promise<void> {

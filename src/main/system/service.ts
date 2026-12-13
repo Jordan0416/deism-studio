@@ -234,7 +234,10 @@ export class SystemService {
   private rgb: RgbProvider | null = null;
   private rgbError: string | null = null;
   private rgbDevices: (RgbDevice & { colors: [number, number, number][] })[] = [];
-  private savedRgb: Map<number, [number, number, number][]> | null = null;
+  /** OpenRGB's own colours before Deism Studio changed them, by device key. */
+  private savedRgb: Map<string, [number, number, number][]> | null = null;
+  private connecting: Promise<RgbStatus> | null = null;
+  private connectedAt = 0;
   /** A game profile's colour, shown instead of the lighting while the game runs. */
   private gameColor: string | null = null;
   private appBusy: 'installing' | 'starting' | null = null;
@@ -654,13 +657,23 @@ export class SystemService {
     this.appSeen = { installed: exe !== null || running, running };
   }
 
-  async rgbConnect(): Promise<RgbStatus> {
+  /** One connect at a time: the 15 s watch and the Connect button could otherwise close each other's client. */
+  rgbConnect(): Promise<RgbStatus> {
+    this.connecting ??= this.connectOnce().finally(() => {
+      this.connecting = null;
+    });
+    return this.connecting;
+  }
+
+  private async connectOnce(): Promise<RgbStatus> {
     this.lights.stop();
     this.rgb?.close();
-    this.rgb = this.opts.rgbFactory();
+    const client = this.opts.rgbFactory();
+    this.rgb = client;
     try {
-      await this.rgb.connect();
-      this.rgbDevices = await this.rgb.devices();
+      await client.connect();
+      this.rgbDevices = await client.devices();
+      this.connectedAt = Date.now();
       this.rgbError = this.rgbDevices.length ? null : 'OpenRGB is running but reports no devices yet. It can take a few seconds after it starts: press Connect again.';
       if (!this.state.rgbAuto) {
         this.state.rgbAuto = true; // reconnect automatically next time
@@ -670,24 +683,36 @@ export class SystemService {
     } catch (e) {
       this.rgbError = e instanceof Error ? e.message : String(e);
       this.rgbDevices = [];
-      this.rgb.close();
+      client.close();
     }
     await this.refreshApp(true);
     return this.rgbStatus();
+  }
+
+  /** Remember OpenRGB's own colours for devices not seen before (by device, not position). */
+  private rememberColors(): void {
+    this.savedRgb ??= new Map();
+    for (const d of this.rgbDevices) if (!this.savedRgb.has(d.key) && d.colors.length) this.savedRgb.set(d.key, d.colors);
   }
 
   /** Show the saved lighting, unless a game's colour is showing or changes aren't allowed. */
   private resumeLighting(): void {
     const l = this.state.lighting;
     if (!this.rgb?.connected || this.gameColor || !l.active || !this.opts.allow()) return;
-    if (!this.savedRgb) this.savedRgb = new Map(this.rgbDevices.map((d) => [d.index, d.colors]));
-    this.lights.start(l);
+    this.rememberColors();
+    // Already running (an edit): keep the devices in custom mode instead of switching them again.
+    this.lights.start(l, this.lights.running);
   }
 
   /** Put back the colours OpenRGB had before Deism Studio changed them. */
   private handBack(): void {
     this.lights.stop();
-    if (this.rgb?.connected && this.savedRgb) for (const [i, colors] of this.savedRgb) if (colors.length) this.rgb.setColors(i, colors);
+    if (this.rgb?.connected && this.savedRgb) {
+      for (const d of this.rgbDevices) {
+        const colors = this.savedRgb.get(d.key);
+        if (colors?.length && colors.length === d.leds) this.rgb.setColors(d.index, colors);
+      }
+    }
     this.savedRgb = null;
   }
 
@@ -706,7 +731,7 @@ export class SystemService {
       // A device just switched off gets its own colours back instead of keeping the last frame.
       if (before.active && this.rgb?.connected && !this.gameColor) {
         for (const d of this.rgbDevices) {
-          const saved = this.savedRgb?.get(d.index);
+          const saved = this.savedRgb?.get(d.key);
           if (saved?.length && this.state.lighting.devices[d.key]?.on === false && before.devices[d.key]?.on !== false) this.rgb.setColors(d.index, saved);
         }
       }
@@ -733,7 +758,7 @@ export class SystemService {
     }
     this.lights.stop();
     this.gameColor = hex.toLowerCase();
-    if (!this.savedRgb) this.savedRgb = new Map(this.rgbDevices.map((d) => [d.index, d.colors]));
+    this.rememberColors();
     const c = hexToRgb(hex);
     for (const d of this.rgbDevices) if (d.leds > 0) this.rgb.setColors(d.index, Array.from({ length: d.leds }, () => c));
   }
@@ -755,9 +780,32 @@ export class SystemService {
     else this.handBack();
   }
 
-  /** Called every 15 s: reconnect (and start the lighting again) if OpenRGB came back. */
+  /**
+   * Called every 15 s: reconnect (and start the lighting again) if OpenRGB came back. For two
+   * minutes after connecting it also lists the devices again: at boot OpenRGB is often still
+   * finding hardware when Deism Studio connects, and would otherwise stay at the first (short) list.
+   */
   async rgbWatch(): Promise<void> {
-    if (!this.state.lighting.active || this.rgb?.connected || this.appBusy) return;
+    if (this.appBusy || this.connecting) return;
+    if (this.rgb?.connected) {
+      if (Date.now() - this.connectedAt > 120_000 && this.rgbDevices.length) return;
+      const client = this.rgb;
+      const running = this.lights.running;
+      this.lights.stop();
+      try {
+        const list = await client.devices();
+        const changed = list.map((d) => `${d.key}:${d.leds}`).join(',') !== this.rgbDevices.map((d) => `${d.key}:${d.leds}`).join(',');
+        if (changed && this.rgb === client) {
+          this.rgbDevices = list;
+          this.rgbError = list.length ? null : this.rgbError;
+        }
+      } catch {
+        /* the next tick reconnects if the connection dropped */
+      }
+      if (running || this.state.lighting.active) this.resumeLighting();
+      return;
+    }
+    if (!this.state.lighting.active) return;
     await this.rgbConnect();
   }
 

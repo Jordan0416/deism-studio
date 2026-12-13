@@ -35,7 +35,10 @@ export class PcCheckService {
   private saved: Saved = { ...EMPTY };
   private keys: Keys | null = null;
   private keySaved = false;
-  private loaded = false;
+  private keyNote = '';
+  private writes = 0;
+  private loading: Promise<void> | null = null;
+  private keysReady: Promise<Keys> | null = null;
   private readonly dir: string;
   private readonly file: string;
   private readonly keyFile: string;
@@ -48,9 +51,13 @@ export class PcCheckService {
 
   private get http(): Fetch { return this.opts.fetch ?? ((u, i) => fetch(u, i)); }
 
-  private async load(): Promise<void> {
-    if (this.loaded) return;
-    this.loaded = true;
+  /** Loads once; callers that arrive while it's loading wait for the same load. */
+  private load(): Promise<void> {
+    this.loading ??= this.readSaved();
+    return this.loading;
+  }
+
+  private async readSaved(): Promise<void> {
     try {
       const o = JSON.parse(await fs.readFile(this.file, 'utf8')) as Partial<Saved>;
       this.saved = {
@@ -62,30 +69,49 @@ export class PcCheckService {
         reports: Array.isArray(o.reports) ? o.reports.filter((r) => r && /^[0-9a-z-]+$/.test(r.id)).slice(0, 2000) : [],
       };
     } catch { /* first run */ }
-    if (this.opts.vault.available()) {
+    let raw: Buffer | null = null;
+    try { raw = await fs.readFile(this.keyFile); } catch { /* none yet */ }
+    if (raw && this.opts.vault.available()) {
       try {
-        const k = JSON.parse(this.opts.vault.decrypt(await fs.readFile(this.keyFile))) as Keys;
+        const k = JSON.parse(this.opts.vault.decrypt(raw)) as Keys;
         if (k.secret && k.priv && k.pub) { this.keys = k; this.keySaved = true; }
-      } catch { /* none yet */ }
+      } catch { /* unreadable: kept aside below, never overwritten */ }
+    }
+    if (raw && !this.keys) {
+      // Never write over a key file that couldn't be read: reports and links made with it
+      // would be lost for good. Keep it (it may open again, e.g. after a Windows sign-in fix).
+      await fs.rename(this.keyFile, `${this.keyFile}.unreadable-${Date.now()}`).catch(() => undefined);
+      this.keyNote = 'Your saved report key couldn\'t be opened, so a new one was made. The old one was kept next to it. Links made before need to be made again.';
     }
   }
 
+  /** Written to a temporary file first, so a crash mid-write can't leave a broken file. */
   private async persist(): Promise<void> {
     await fs.mkdir(this.opts.dataDir, { recursive: true });
-    await fs.writeFile(this.file, JSON.stringify(this.saved, null, 1));
+    const tmp = `${this.file}.${process.pid}.${++this.writes}.tmp`;
+    await fs.writeFile(tmp, JSON.stringify(this.saved, null, 1));
+    await fs.rename(tmp, this.file);
   }
 
-  /** The owner's keys, made on first use. Kept protected by Windows (DPAPI). */
-  private async ownerKeys(): Promise<Keys> {
+  /** The owner's keys, made on first use (once, even if asked for twice at the same time). */
+  private ownerKeys(): Promise<Keys> {
+    this.keysReady ??= this.makeKeys().catch((e) => { this.keysReady = null; throw e; });
+    return this.keysReady;
+  }
+
+  private async makeKeys(): Promise<Keys> {
     await this.load();
     if (this.keys) return this.keys;
-    this.keys = { ...makeOwnerKeys(), secret: randomBytes(24).toString('base64url') };
+    const keys: Keys = { ...makeOwnerKeys(), secret: randomBytes(24).toString('base64url') };
     if (this.opts.vault.available()) {
       await fs.mkdir(this.opts.dataDir, { recursive: true });
-      await fs.writeFile(this.keyFile, this.opts.vault.encrypt(JSON.stringify(this.keys)));
+      const tmp = `${this.keyFile}.${process.pid}.tmp`;
+      await fs.writeFile(tmp, this.opts.vault.encrypt(JSON.stringify(keys)));
+      await fs.rename(tmp, this.keyFile);
       this.keySaved = true;
     }
-    return this.keys;
+    this.keys = keys;
+    return keys;
   }
 
   private linkFor(id: string, k: Keys): string | null {
@@ -105,6 +131,7 @@ export class PcCheckService {
       relayOk: this.saved.relayOk,
       relayMsg: this.saved.relayMsg,
       keySaved: this.keySaved,
+      keyNote: this.keyNote,
       checks,
       reports: this.saved.reports.map(({ remote: _r, ...s }) => s).sort((a, b) => b.receivedAt.localeCompare(a.receivedAt)),
       lastSync: this.saved.lastSync,

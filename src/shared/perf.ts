@@ -39,6 +39,8 @@ export interface PerfSummary {
   gpuClockAvg: number | null;
   gpuPowerAvg: number | null;
   bottleneck: Bottleneck | null;
+  /** The frame-rate cap set for the game during the session (older sessions: missing). */
+  capFps?: number | null;
 }
 
 export interface PerfSession {
@@ -129,7 +131,12 @@ export function bottleneckOf(s: { fpsAvg: number | null; gpuAvg: number | null; 
   if (s.fpsAvg !== null && s.capFps && s.capFps > 0 && s.fpsAvg >= s.capFps * 0.95) return 'capped';
   if (s.gpuAvg === null) return null;
   if (s.gpuAvg >= 93) return 'gpu';
-  if (s.gpuAvg < 80) return 'cpu';
+  if (s.gpuAvg < 80) {
+    // At the screen's refresh rate with the graphics card not busy: V-Sync or the game's own
+    // cap held it there, not the CPU.
+    if (s.fpsAvg !== null && s.refreshHz && s.fpsAvg >= s.refreshHz * 0.95 && s.fpsAvg <= s.refreshHz * 1.03) return 'capped';
+    return 'cpu';
+  }
   return 'balanced';
 }
 
@@ -163,6 +170,7 @@ export function summarize(samples: PerfSample[], frames: FrameHistogram | null, 
     bottleneck: null,
   };
   summary.bottleneck = bottleneckOf({ fpsAvg: summary.fpsAvg, gpuAvg: summary.gpuAvg, cpuMax: summary.cpuMax, capFps, refreshHz });
+  summary.capFps = capFps && capFps > 0 ? capFps : null;
   return summary;
 }
 
@@ -191,7 +199,7 @@ export function perfTips(s: PerfSummary, ctx: { refreshHz: number | null; capFps
   } else if (s.bottleneck === 'cpu') {
     tips.push(`Your CPU (or the game engine) was the limit: the graphics card was only ${s.gpuAvg}% busy. Close browsers and launchers, turn on Gaming Boost, and lower CPU-heavy settings like view distance and crowd density. Raising graphics quality is almost free here.`);
   } else if (s.bottleneck === 'capped') {
-    tips.push(`The frame rate sat at your ${ctx.capFps} fps cap, so the PC had headroom.${ctx.refreshHz && ctx.capFps && ctx.capFps < ctx.refreshHz - 5 ? ` Your screen does ${Math.round(ctx.refreshHz)} Hz: a cap of ${Math.round(ctx.refreshHz) - 3} fps would use all of it.` : ''}`);
+    tips.push(`${ctx.capFps ? `The frame rate sat at your ${ctx.capFps} fps cap` : 'The frame rate sat at a limit (your screen\'s refresh rate with V-Sync, or the game\'s own cap)'}, so the PC had headroom.${ctx.refreshHz && ctx.capFps && ctx.capFps < ctx.refreshHz - 5 ? ` Your screen does ${Math.round(ctx.refreshHz)} Hz: a cap of ${Math.round(ctx.refreshHz) - 3} fps would use all of it.` : ''}`);
   }
   if (ctx.fpsTracked && s.fpsAvg && s.fps1Low && s.fps1Low < s.fpsAvg * 0.5) {
     tips.push(`Stutter: the slowest 1% of frames ran at ${Math.round(s.fps1Low)} fps against ${Math.round(s.fpsAvg)} on average. Usual causes are shaders compiling (better after a few matches), background apps, or memory running out.`);

@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { diagnose, dnsName, internetChecks, linkDiagnostics, linkScore, parsePing, parseWlan, pingLine, runSpeedTest, scoreSpeed, SpeedHistory, streamPing, summarizePings } from '../src/main/system/speedtest';
+import { diagnose, dnsName, internetChecks, linkDiagnostics, linkScore, parsePing, parseWlan, pingLine, runSpeedTest, scoreSpeed, SpeedHistory, streamPing, SpeedService, summarizePings } from '../src/main/system/speedtest';
 import { AiBridge, TOOLS } from '../src/main/ai/bridge';
 import type { BrowserManager } from '../src/main/browser';
 
@@ -124,6 +124,10 @@ describe('connection check details', () => {
   it('reads each ping line in any language, and sums a series up', () => {
     expect(pingLine('Reply from 192.168.1.1: bytes=32 time<1ms TTL=64')).toBe(1);
     expect(pingLine('Antwort von 1.1.1.1: Bytes=32 Zeit=14ms TTL=57')).toBe(14);
+    expect(pingLine('Réponse de 1.1.1.1 : octets=32 temps=18 ms TTL=57')).toBe(18);
+    expect(pingLine('Ответ от 1.1.1.1: число байт=32 время=9мс TTL=57')).toBe(9);
+    expect(pingLine(Buffer.from('Ответ от 1.1.1.1: число байт=32 время<1мс TTL=57', 'utf8').toString('latin1'))).toBe(1); // as streamPing decodes it
+    expect(pingLine('Respuesta desde 1.1.1.1: bytes=32 tiempo=7ms TTL=57')).toBe(7);
     expect(pingLine('Request timed out.')).toBeNull();
     expect(pingLine('Reply from 192.168.1.10: Destination host unreachable.')).toBeNull();
     expect(summarizePings([10, 12, null, 14])).toEqual({ avgMs: 12, lossPct: 25, jitterMs: 2, minMs: 10, maxMs: 14, series: [10, 12, null, 14] });
@@ -153,6 +157,15 @@ describe('connection check details', () => {
     const home = internetChecks(5, { avgMs: 80, lossPct: 5, jitterMs: 12 }, { ms: 300, lookups: 5, failed: 1 });
     expect(home.map((c) => c.title)).toEqual(['5% packet loss to the internet', 'Internet ping 80 ms', 'Internet ping jumps around (12 ms jitter)', 'Slow name lookups (300 ms)']);
     expect(internetChecks(0, { avgMs: null, lossPct: 100, jitterMs: null }, { ms: null, lookups: 5, failed: 5 }).map((c) => c.level)).toEqual(['bad', 'bad']);
+    // Some lookups failing is a warning, not a green tick.
+    expect(internetChecks(0, null, { ms: 30, lookups: 5, failed: 2 })).toEqual([expect.objectContaining({ level: 'warn', title: 'Some name lookups failed (2 of 5)' })]);
+  });
+
+  it('never runs the connection check during a speed test (the pings would look bad)', async () => {
+    const svc = new SpeedService(new SpeedHistory(path.join(tmp, 'speed-busy.json')), 'http://127.0.0.1:9', () => undefined, { pings: 1 }, { internet: false });
+    svc.start();
+    await expect(svc.link()).rejects.toThrow(/Wait for the speed test/);
+    svc.cancel();
   });
 
   it.skipIf(process.platform !== 'win32')('pings live, one reply at a time (this PC, 127.0.0.1)', async () => {

@@ -98,6 +98,26 @@ describe('controller with a fake LibreHardwareMonitor', () => {
     expect(sets.at(-1)).toBe('/lpc/fake/0/control/0=null');
   });
 
+  it('runs one curve update at a time, and Auto during an update wins', async () => {
+    const ctl = '/lpc/fake/0/control/0';
+    const fc = new FanController(port, {});
+    temp = 48;
+    await fc.setCurve(ctl, { sensorId: SENSOR, points: CURVE_PRESETS.balanced.map((p) => [p[0], p[1]]) });
+    expect(pct[ctl]).toBe(39);
+    temp = 75;
+    const before = sets.length;
+    const [a, b] = await Promise.all([fc.tickCurves(), fc.tickCurves()]);
+    expect(a + b).toBe(1); // the second run waited and found nothing to change
+    expect(sets.slice(before)).toEqual([`${ctl}=80`]);
+    // Auto picked while an update is under way: the update doesn't write over it.
+    temp = 48;
+    const tick = fc.tickCurves();
+    await fc.set(ctl, null);
+    await tick;
+    expect(pct[ctl]).toBeNull();
+    expect(sets.at(-1)).toBe(`${ctl}=null`);
+  });
+
   it('never drives fans when changes aren\'t allowed', async () => {
     const fc = new FanController(port, { allow: () => false });
     await fc.setCurve('/lpc/fake/0/control/0', { sensorId: SENSOR, points: [[30, 10], [40, 11]] });

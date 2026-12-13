@@ -50,6 +50,18 @@ describe('frame maths', () => {
     expect(bottleneckOf({ fpsAvg: 160, gpuAvg: 97, cpuMax: 50, capFps: null, refreshHz: 165 })).toBe('gpu');
     expect(bottleneckOf({ fpsAvg: 160, gpuAvg: 85, cpuMax: 50, capFps: null, refreshHz: 165 })).toBe('balanced');
     expect(bottleneckOf({ fpsAvg: null, gpuAvg: null, cpuMax: 50, capFps: null, refreshHz: null })).toBeNull();
+    // V-Sync / an in-game cap at the refresh rate, graphics card half busy: capped, not CPU limited.
+    expect(bottleneckOf({ fpsAvg: 143.8, gpuAvg: 50, cpuMax: 40, capFps: null, refreshHz: 144 })).toBe('capped');
+    expect(bottleneckOf({ fpsAvg: 90, gpuAvg: 50, cpuMax: 95, capFps: null, refreshHz: 144 })).toBe('cpu');
+  });
+
+  it('a capped tip without a known cap says what the limit likely was', () => {
+    const s = summarize([{ t: 0, fps: 144, cpu: 30, gpu: 50, gpuTemp: null, cpuTemp: null, gpuClock: null, gpuPower: null }], null, 60, null, 144);
+    expect(s.bottleneck).toBe('capped');
+    expect(s.capFps).toBeNull();
+    const tip = perfTips(s, { refreshHz: 144, capFps: s.capFps ?? null, fpsTracked: true }).join(' ');
+    expect(tip).toContain('refresh rate with V-Sync');
+    expect(tip).not.toContain('null');
   });
 
   it('downsampling keeps the shape and the length bound', () => {

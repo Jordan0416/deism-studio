@@ -150,8 +150,12 @@ Write-Host 'Checking...' -ForegroundColor Cyan
 Write-Step 'Downloads and folders'
 $files = New-Object System.Collections.Generic.List[object]
 foreach ($ar in $areas) {
-  $list = Get-FilesIn $ar.d $ar.depth $ar.m $ar.max
-  foreach ($f in ($list | Sort-Object LastWriteTime -Descending)) {
+  # Look at many more than are listed, then keep the newest: a big Downloads folder
+  # would otherwise give the first files found (by name), not the recent ones.
+  $all = Get-FilesIn $ar.d $ar.depth $ar.m ($ar.max * 10)
+  $list = @($all | Sort-Object LastWriteTime -Descending | Select-Object -First $ar.max)
+  if ($all.Count -gt $ar.max) { $notes.Add("$($ar.a): $(if ($all.Count -ge $ar.max * 10) { 'over ' })$($all.Count) files; the newest $($ar.max) are listed.") }
+  foreach ($f in $list) {
     $from = $null
     try {
       $z = Get-Content -LiteralPath $f.FullName -Stream Zone.Identifier -ErrorAction Stop

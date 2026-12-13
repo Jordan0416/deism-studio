@@ -248,7 +248,8 @@ interface Api {
     state(): R<PerfState>;
     enableFps(): R<PerfState>;
     remove(q: { id: string; profileId?: string }): R<PerfState>;
-    onChanged(cb: (s: PerfState) => void): () => void;
+    /** sessions is null when only the live numbers changed. */
+    onChanged(cb: (s: Omit<PerfState, 'sessions'> & { sessions: PerfSession[] | null }) => void): () => void;
   };
   alerts: {
     state(): R<AlertsState>;
@@ -2601,6 +2602,7 @@ function renderPcRelay(s: PcCheckState): void {
     ),
     form,
     status,
+    s.keyNote ? el('p', { class: 'dry-note', text: s.keyNote }) : '',
     el('p', { class: 'muted small', text: s.keySaved ? 'Your report key and owner secret are kept on this PC, protected by Windows. Reports can only be opened here.' : 'Windows couldn\'t protect the report key, so it lasts until Deism Studio closes.' }),
   );
 }
@@ -3335,6 +3337,7 @@ async function openGameSettings(p: GameProfile, opts: { preset?: ResolvedSetup; 
     const url = await run(api.games.pickArt(p.id));
     if (!url) return;
     artCache.clear();
+    backdropShown = ''; // the greeting backdrop shows the new picture next time
     for (const box of document.querySelectorAll<HTMLElement>('#dialog .gs-pic, #dialog .pic-row .game-art')) {
       box.querySelector('img')?.remove();
       box.classList.remove('logo-art', 'fit-whole', 'has-art');
@@ -3871,6 +3874,11 @@ function lightChanged(rebuild: boolean): void {
 }
 /** Non-zero while edits are on their way: the saved lighting mustn't overwrite them. */
 let lightSeq = 0;
+/** Lighting turned off or restored: drop an edit still waiting to be sent, or it would turn it back on. */
+function cancelLightSave(): void {
+  window.clearTimeout(lightSaveTimer);
+  lightSeq = 0;
+}
 
 function renderLighting(s: SystemSnapshot): void {
   const rgb = s.rgb;
@@ -3908,7 +3916,10 @@ function renderLightConnect(s: SystemSnapshot): void {
   };
   if (rgb.connected) {
     const leds = rgb.devices.reduce((n, d) => n + d.leds, 0);
-    const restore = button('Restore OpenRGB colours', 'small', () => void run(api.system.rgbRestore(), 'OpenRGB\'s own colours are back').then(applySys), 'light-restore');
+    const restore = button('Restore OpenRGB colours', 'small', () => {
+      cancelLightSave();
+      void run(api.system.rgbRestore(), 'OpenRGB\'s own colours are back').then(applySys);
+    }, 'light-restore');
     restore.disabled = !rgb.lighting.active && !rgb.gameColor;
     nodes.push(
       el(
@@ -3988,7 +3999,10 @@ function renderLightControls(s: SystemSnapshot): void {
   master.disabled = !can;
   master.onchange = () => {
     if (master.checked) lightChanged(false);
-    else void run(api.system.rgbRestore(), 'OpenRGB\'s own colours are back').then(applySys);
+    else {
+      cancelLightSave();
+      void run(api.system.rgbRestore(), 'OpenRGB\'s own colours are back').then(applySys);
+    }
   };
 
   // Effect picker
@@ -4233,6 +4247,7 @@ function spinFor(rpm: number | null): string {
 
 function setFan(id: string, percent: number | null): void {
   fanBusyUntil = Date.now() + 2500;
+  curveCancel.get(id)?.();
   window.clearTimeout(fanTimers.get(id));
   fanTimers.set(
     id,
@@ -4250,6 +4265,8 @@ type FanMode = 'auto' | 'fixed' | 'curve';
 const fanModeOf = (f: FanSnapshot['fans'][number], s: FanSnapshot | null): FanMode => (f.controlId && s?.curves?.[f.controlId] ? 'curve' : f.percent === null ? 'auto' : 'fixed');
 /** Live parts of open curve editors (current temperature marker), keyed by control id. */
 const curveLive = new Map<string, (s: FanSnapshot) => void>();
+/** Cancels a curve edit still waiting to be sent (a new mode or speed replaces the curve). */
+const curveCancel = new Map<string, () => void>();
 
 /** The temperature a new curve follows: the CPU package if there is one, else the hottest sensor. */
 function defaultCurveSensor(s: FanSnapshot): string | null {
@@ -4259,6 +4276,7 @@ function defaultCurveSensor(s: FanSnapshot): string | null {
 
 async function setFanMode(f: FanSnapshot['fans'][number], mode: FanMode): Promise<void> {
   const ctl = f.controlId!;
+  curveCancel.get(ctl)?.();
   fanBusyUntil = Date.now() + 2500;
   let r: Awaited<ReturnType<typeof api.fans.set>>;
   if (mode === 'curve') {
@@ -4310,6 +4328,7 @@ function curveEditor(f: FanSnapshot['fans'][number], curve: FanCurve, allow: boo
   svg.append(handles);
   const readout = el('span', { class: 'curve-readout muted small' });
   let saveTimer: number | undefined;
+  curveCancel.set(ctl, () => window.clearTimeout(saveTimer));
   const save = () => {
     window.clearTimeout(saveTimer);
     saveTimer = window.setTimeout(async () => {
@@ -4337,11 +4356,25 @@ function curveEditor(f: FanSnapshot['fans'][number], curve: FanCurve, allow: boo
     nowDot.setAttribute('cy', String(Y(pc)));
     readout.textContent = `Now ${Math.round(t)}°C → ${pc}%${fan?.rpm ? ` · ${Math.round(fan.rpm)} RPM` : ''}`;
   };
-  const draw = () => {
+  /** The line and area only (handles stay: one may be holding the pointer or the focus). */
+  const shape = () => {
     const xy = pts.map(([t, p]) => `${X(t).toFixed(1)},${Y(p).toFixed(1)}`);
     const full = [`${X(T0)},${Y(pts[0]![1])}`, ...xy, `${X(T1)},${Y(pts[pts.length - 1]![1])}`];
     line.setAttribute('points', full.join(' '));
     area.setAttribute('points', [...full, `${X(T1)},${Y(0)}`, `${X(T0)},${Y(0)}`].join(' '));
+    if (fanSnap) live(fanSnap);
+  };
+  /** Move one handle to its point, in place. */
+  const place = (c: SVGElement, i: number) => {
+    const [t, p] = pts[i]!;
+    c.setAttribute('cx', String(X(t)));
+    c.setAttribute('cy', String(Y(p)));
+    c.setAttribute('aria-label', `Point ${i + 1}: ${t}°C at ${p}%`);
+    c.setAttribute('aria-valuenow', String(p));
+    c.setAttribute('aria-valuetext', `${t}°C, ${p}%`);
+  };
+  const draw = () => {
+    shape();
     handles.replaceChildren(
       ...pts.map(([t, p], i) => {
         const c = svgEl('circle', { cx: X(t), cy: Y(p), r: 7, class: 'curve-pt', tabindex: allow ? 0 : -1, role: 'slider', 'aria-label': `Point ${i + 1}: ${t}°C at ${p}%`, 'aria-valuenow': p, 'aria-valuetext': `${t}°C, ${p}%`, 'aria-valuemin': 0, 'aria-valuemax': 100, 'data-pt': i });
@@ -4349,7 +4382,6 @@ function curveEditor(f: FanSnapshot['fans'][number], curve: FanCurve, allow: boo
         return c;
       }),
     );
-    if (fanSnap) live(fanSnap);
   };
   const clampPoint = (i: number, t: number, p: number): CurvePoint => {
     const lo = i > 0 ? pts[i - 1]![0] + 1 : T0;
@@ -4368,11 +4400,14 @@ function curveEditor(f: FanSnapshot['fans'][number], curve: FanCurve, allow: boo
       const move = (ev: Event) => {
         const q = toSvg(ev as PointerEvent);
         pts[i] = clampPoint(i, fromX(q.x), fromY(q.y));
-        draw();
-        (handles.children[i] as SVGElement | undefined)?.classList.add('drag');
+        // Not draw(): replacing this circle would drop the pointer capture after one step.
+        shape();
+        place(c, i);
+        c.classList.add('drag');
       };
       const up = () => {
         c.removeEventListener('pointermove', move);
+        c.classList.remove('drag');
         fanBusyUntil = Date.now() + 1500;
         save();
         draw();
@@ -4388,6 +4423,7 @@ function curveEditor(f: FanSnapshot['fans'][number], curve: FanCurve, allow: boo
         if (pts.length > CURVE_LIMITS.minPoints) {
           pts.splice(i, 1);
           draw();
+          (handles.children[Math.min(i, pts.length - 1)] as SVGElement | undefined)?.focus();
           save();
         }
         return;
@@ -4397,8 +4433,8 @@ function curveEditor(f: FanSnapshot['fans'][number], curve: FanCurve, allow: boo
       e.preventDefault();
       const step = (e as KeyboardEvent).shiftKey ? 5 : 1;
       pts[i] = clampPoint(i, pts[i]![0] + m[0] * step, pts[i]![1] + m[1] * step);
-      draw();
-      (handles.children[i] as SVGElement | undefined)?.focus();
+      shape();
+      place(c, i);
       save();
     });
     c.addEventListener('dblclick', () => {
@@ -4628,6 +4664,7 @@ function wireFans(): void {
     const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-preset]');
     if (!b) return;
     fanBusyUntil = Date.now() + 2500;
+    for (const cancel of curveCancel.values()) cancel();
     const r = await run(api.fans.preset(b.dataset.preset!), `Fans set to ${b.textContent}`);
     if (r) renderFanLive(r);
   });
@@ -4943,7 +4980,7 @@ function perfCompareEl(profileId: string): HTMLElement | null {
 }
 
 function perfTipsEl(s: PerfSession): HTMLElement | null {
-  const tips = perfTips(s.summary, { refreshHz: perfSt?.refreshHz ?? null, capFps: null, fpsTracked: s.fpsTracked });
+  const tips = perfTips(s.summary, { refreshHz: perfSt?.refreshHz ?? null, capFps: s.summary.capFps ?? null, fpsTracked: s.fpsTracked });
   return tips.length ? el('ul', { class: 'perf-tips' }, ...tips.map((t) => el('li', { text: t }))) : null;
 }
 
@@ -5015,6 +5052,32 @@ function fpsSetupEl(): HTMLElement | null {
   return row;
 }
 
+function perfLiveEl(live: NonNullable<PerfState['live']>): HTMLElement {
+  const l = live.last;
+  return el(
+    'div',
+    { class: 'perf-live', id: 'perf-live' },
+    el('span', { class: 'dot', 'aria-hidden': 'true' }),
+    el('strong', { text: `Playing ${live.game}` }),
+    el('span', { class: 'perf-live-fps', text: live.fpsTracked && l?.fps ? `${Math.round(l.fps)} fps` : '' }),
+    el('span', { class: 'muted', text: [l?.gpu !== null && l?.gpu !== undefined ? `GPU ${Math.round(l.gpu)}%` : null, l?.gpuTemp ? `${Math.round(l.gpuTemp)}°C` : null, l ? `CPU ${Math.round(l.cpu)}%` : null].filter(Boolean).join(' · ') }),
+  );
+}
+
+/** A live tick while a game runs: only the live numbers change, so only they are redrawn
+ *  (rebuilding the lists every 2 s cost CPU during the game and moved keyboard focus). */
+function applyPerfLive(s: PerfState): void {
+  const prev = perfSt;
+  if (!prev || (prev.live?.profileId ?? null) !== (s.live?.profileId ?? null) || prev.fps.state !== s.fps.state || prev.live?.fpsTracked !== s.live?.fpsTracked) return applyPerf(s);
+  perfSt = s;
+  const box = document.getElementById('perf-live');
+  if (box && s.live) box.replaceWith(perfLiveEl(s.live));
+  if (page === 'dashboard') {
+    renderPerfWidget();
+    renderHeroLive();
+  }
+}
+
 function renderPerf(): void {
   const box = document.getElementById('games-perf');
   if (!box || !perfSt) return;
@@ -5022,19 +5085,7 @@ function renderPerf(): void {
   const live = s.live;
   const head = el('div', { class: 'card-head' }, el('h2', { id: 'games-perf-h', text: 'Performance' }), el('span', { class: `badge${s.fps.state === 'ready' ? ' ok' : ''}`, text: s.fps.state === 'ready' ? 'FPS counting on' : 'FPS counting off' }));
   const parts: (HTMLElement | null)[] = [head, el('p', { class: 'muted small', text: 'Every time you play a game with a profile: frame rate, 1% lows, CPU and GPU load and temperatures, what held it back, and whether your last change helped.' }), fpsSetupEl()];
-  if (live) {
-    const l = live.last;
-    parts.push(
-      el(
-        'div',
-        { class: 'perf-live', id: 'perf-live' },
-        el('span', { class: 'dot', 'aria-hidden': 'true' }),
-        el('strong', { text: `Playing ${live.game}` }),
-        el('span', { class: 'perf-live-fps', text: live.fpsTracked && l?.fps ? `${Math.round(l.fps)} fps` : '' }),
-        el('span', { class: 'muted', text: [l?.gpu !== null && l?.gpu !== undefined ? `GPU ${Math.round(l.gpu)}%` : null, l?.gpuTemp ? `${Math.round(l.gpuTemp)}°C` : null, l ? `CPU ${Math.round(l.cpu)}%` : null].filter(Boolean).join(' · ') }),
-      ),
-    );
-  }
+  if (live) parts.push(perfLiveEl(live));
   const latest = new Map<string, PerfSession>();
   for (const x of s.sessions) if (!latest.has(x.profileId)) latest.set(x.profileId, x);
   if (!latest.size) {
@@ -5051,7 +5102,7 @@ function renderPerf(): void {
           const tile = el(
             'button',
             { type: 'button', class: 'perf-tile', 'data-session': x.id, 'aria-label': `${x.game} performance details` },
-            artBox({ profileId: x.profileId, name: x.game }, 'thumb'),
+            artBox({ profileId: x.profileId, steamAppId: gamesSnap?.profiles.find((g) => g.id === x.profileId)?.steamAppId ?? null, name: x.game }, 'thumb'),
             el(
               'span',
               { class: 'perf-tile-main' },
@@ -5095,8 +5146,11 @@ function perfPaneFor(p: GameProfile): HTMLElement {
       const tips = perfTipsEl(last);
       if (tips) parts.push(el('strong', { text: 'What would help' }), tips);
       parts.push(button('Last session details…', 'small', () => {
-        $<HTMLDialogElement>('dialog').close('cancel');
-        void openPerfSession(last);
+        // Open the session only after this dialog has finished closing: its "close" event comes
+        // later, and would otherwise be taken as the session dialog closing (dead buttons).
+        const d = $<HTMLDialogElement>('dialog');
+        d.addEventListener('close', () => window.setTimeout(() => void openPerfSession(last), 0), { once: true });
+        d.close('cancel');
       }));
     }
     pane.replaceChildren(...parts.filter((x): x is HTMLElement => x !== null));
@@ -5107,7 +5161,7 @@ function perfPaneFor(p: GameProfile): HTMLElement {
 }
 
 function wirePerf(): void {
-  api.perf.onChanged((s) => applyPerf(s));
+  api.perf.onChanged((s) => (s.sessions === null ? applyPerfLive({ ...s, sessions: perfSt?.sessions ?? [] }) : applyPerf(s as PerfState)));
   void api.perf.state().then((r) => r.ok && applyPerf(r.data));
 }
 
@@ -6358,7 +6412,7 @@ function renderBackdrop(): void {
   box.replaceChildren();
   box.closest('.home-hero')!.classList.remove('has-backdrop');
   if (!p) return;
-  void artFor({ profileId: p.id, name: p.name }).then((art) => {
+  void artFor({ profileId: p.id, steamAppId: p.steamAppId, name: p.name }).then((art) => {
     // Only real key art: a logo stretched behind the greeting looks wrong.
     if (!art || art.kind !== 'banner' || backdropShown !== key) return;
     const img = el('img', { src: art.url, alt: '', draggable: 'false' });
@@ -6407,7 +6461,7 @@ function renderGamesWidget(): void {
       const b = el(
         'button',
         { type: 'button', class: `w-game${p.id === playing ? ' playing' : ''}`, 'aria-label': `${p.name} settings` },
-        artBox({ profileId: p.id, name: p.name }, 'w-game-art'),
+        artBox({ profileId: p.id, steamAppId: p.steamAppId, name: p.name }, 'w-game-art'),
         el('span', { class: 'w-game-name', text: p.name }),
         el('span', { class: 'w-game-sub', text: sub }),
       );

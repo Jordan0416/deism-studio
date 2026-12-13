@@ -222,6 +222,8 @@ export interface PcCheckState {
   relayMsg: string;
   /** Keys are protected by Windows (DPAPI); false = kept in memory only. */
   keySaved: boolean;
+  /** Set when a saved key couldn't be opened and a new one was made. */
+  keyNote: string;
   checks: PcCheckEntry[];
   reports: PcReportSummary[];
   lastSync: string | null;
