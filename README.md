@@ -111,8 +111,10 @@ Notes:
   - **Easier to read:** settings are grouped (Frame rate and input lag, Performance, DLSS, Picture). Each one says what it is and, under it, what the current choice does in plain words. As soon as you change something, the row is marked Changed and a **Your changes** list shows each one as old → new, before anything is applied. The button says how many changes it will apply. The per-game Settings dialog works the same way, and its list also covers colour, CPU priority and power plan.
 - **Your PC.** CPU (with microcode revision), GPUs (VRAM, driver), memory (modules, running vs. rated speed), motherboard/BIOS, displays (current vs. maximum refresh), storage, Windows build, WHEA count. Read-only.
 - **Screen colour.** Brightness, contrast, gamma and warm↔cool for all monitors via the Windows gamma ramp, plus **NVIDIA digital vibrance and hue** (NVAPI) on NVIDIA GPUs. The previous ramps, vibrance and hue are captured first. Reset, and quitting the app, restore them.
-- **RGB lighting.** Through **OpenRGB**: install it, open it, enable its SDK server (port 6742), then click Connect. Set every LED (fans, strips, RAM, …) to a colour; **Restore previous colours** puts back what OpenRGB reported before. Close L-Connect 3 while OpenRGB runs, since both talk to the same Lian Li hub.
-- **Fans.** Shows every fan with its live RPM, a status (Running, Running fast, Stopped, or "Stopped: check the fan" when it's being driven but not turning), and temperatures. Each adjustable fan has a 0–100% slider and an **Auto** button that hands it back to the BIOS curve, plus Quiet (35%), Balanced (55%), Performance (85%) and Auto presets for all fans at once. The panel updates every 2 seconds while the System page is open.
+- **RGB lighting.** A summary of the lighting with a button to the **Lighting** page (see below).
+- **Fans.** Shows every fan with its live RPM, a status (Running, Running fast, Stopped, or "Stopped: check the fan" when it's being driven but not turning), and temperatures. Each adjustable fan has three modes: **Auto** (hands it back to the BIOS curve), **Fixed** (a 0–100% slider) and **Curve**. There are also Quiet (35%), Balanced (55%), Performance (85%) and Auto presets for all fans at once. The panel updates every 2 seconds while the System page is open.
+  - **Fan curves:** in Curve mode the fan follows a temperature you pick (CPU by default; any temperature sensor LibreHardwareMonitor reports). The curve is a graph of 2–8 points from 20 °C to 100 °C: drag a point, or select it and use the arrow keys (Shift moves 5 at a time); double-click to add or remove a point, or press Delete. Silent, Balanced and Performance buttons load a starting curve. A dashed line shows the current temperature and the readout shows "Now 48°C → 39% · 780 RPM". Between points the speed is a straight line, and below the first or above the last point it stays flat.
+  - **How curves run:** the app checks every 2 seconds, in the background too (not only while the page is open). A fan speeds up as soon as the temperature rises but only slows down after it has dropped 3 °C, so it doesn't keep revving up and down around a point. Curves are saved in `fans.json` with the fixed speeds; setting a fixed speed or Auto removes the fan's curve. Nothing is sent with "Allow changes to this PC" off.
   - **How:** through [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)'s built-in web server (`http://127.0.0.1:8085`: `/data.json` to read, `/Sensor?action=Set` to write, `value=null` to hand a fan back; older versions' `action=ResetToDefault` is tried if that fails). LibreHardwareMonitor does the hardware access, so Deism Studio installs no driver of its own.
   - **Connects on its own:** nothing to click. A few seconds after Deism Studio's window first appears, if fans aren't connected and fan control isn't set up yet, it sets it up by itself, after a notice and one Windows permission prompt (LibreHardwareMonitor reads the fan chip through a kernel driver, which needs administrator rights). The setup:
     - gets LibreHardwareMonitor: the copy already on the PC if it's in its own folder; otherwise winget (`LibreHardwareMonitor.LibreHardwareMonitor`); otherwise the pinned v0.9.6 release zip from GitHub, used only if its SHA-256 matches the one in winget's manifest;
@@ -137,6 +139,24 @@ Notes:
 
   Each item is marked Good, Worth changing, Optional or Unknown, with the menu path for MSI, ASUS, GIGABYTE or ASRock BIOSes (generic hints for other brands). **Restart into BIOS** runs Windows' `shutdown /r /fw /t 5` after an administrator prompt; **Advanced startup** (`shutdown /r /o`) is the fallback. Back in Windows, the card compares the new reading with the last one and lists what changed (for example "Memory now runs at 6000 MT/s (was 4800)").
   - **What it can't do:** consumer motherboards don't let Windows apps change BIOS settings, so Deism Studio never writes to the firmware. You make the change in the BIOS yourself; the card shows where.
+
+## Lighting
+
+Every RGB device in the PC on one page (sidebar: **Lighting**), through [OpenRGB](https://openrgb.org/), a free, open-source program that supports most RGB hardware: motherboards, RAM, graphics cards, fans and fan hubs (including Lian Li), strips, keyboards and mice.
+
+- **Setting up, in three steps on the page:**
+  1. **Install OpenRGB:** runs `winget install --id OpenRGB.OpenRGB --exact --silent` (the official MSI; Windows asks for permission once). **openrgb.org** opens the download page instead.
+  2. **Start it:** starts `OpenRGB.exe --server --startminimized`, so it sits in the tray with its SDK server on (port 6742). Deism Studio then tries to connect for up to 30 seconds, because OpenRGB looks for devices before its server answers.
+  3. **Connect:** for an OpenRGB you started yourself, with its SDK server on.
+
+  Deism Studio finds OpenRGB in `Program Files\OpenRGB`, `%LOCALAPPDATA%\Programs\OpenRGB`, or where its uninstall entry points. After the first connect it reconnects by itself on every start, and every 15 seconds if OpenRGB was closed while the lighting is on. If the lighting is on and OpenRGB is installed but not running, Deism Studio starts it when it starts.
+- **Effects:** Static, Breathing, Colour cycle, Rainbow wave, Temperature (cool colour at 40 °C and below, hot colour from 85 °C, following the CPU temperature from the fan helper) and Off, with speed and brightness sliders. A live preview bar shows the effect, also before anything is connected.
+- **Devices:** each device has a card with a live preview of its LEDs (big devices show a sample of 48), its type, LED and zone count, and a switch. A device switched off gets its own colours back and is left alone. For Static and Breathing, a device can have its own colour, and each zone its own colour (Zones list on the card).
+- **How effects run:** Deism Studio works out each LED's colour (the same code draws the preview) and sends it to OpenRGB: static colours once, animated effects about 20–25 times a second (twice a second for Temperature), and only to devices whose colours changed. Each device is switched to its custom (direct) mode once when the lighting starts, not on every frame. Effects keep running while Deism Studio is open or in the tray; if it quits, the lights keep their last colour.
+- **Restore OpenRGB colours** stops the lighting and puts back the colours OpenRGB reported when Deism Studio first changed them. The switch at the top of the Effect card does the same, and turns the lighting back on.
+- **Game profiles** with an RGB colour show that colour while the game runs; the lighting comes back when the game closes. Lighting changes made during the game are saved and shown afterwards.
+- **Needs** "Allow Deism Studio to make changes to this PC" (the page has a button for it). Lighting is saved in `system-state.json`; an older saved single colour becomes a Static lighting.
+- **Other RGB apps** (L-Connect, iCUE, Armoury Crate lighting, Mystic Light) should be closed while OpenRGB runs: two programs talking to the same hardware fight over it.
 
 ## Game profiles
 
@@ -312,12 +332,14 @@ The first page is a personal home screen:
   - Download runs over parallel streams and skips the TCP ramp-up. Ping under load is probed during the download.
   - **Score** 0–100 with a grade (A+ to F), built from download 35 %, upload 20 %, ping 20 %, jitter 10 % and bufferbloat 15 %, plus "good for" badges (online gaming, 4K streaming, HD calls, Twitch streaming, big downloads).
   - The last 20 results are kept on this PC. They include the ISP and server city, but never your IP address.
-- **Ethernet & Wi-Fi check** (read-only):
-  - link speed (warns at 100 Mbps, usually a bad cable or port), duplex, forced speed settings;
-  - error and discard counters, Energy-Efficient Ethernet;
-  - Wi-Fi signal and band;
-  - 20 pings to your router (latency and loss);
-  - whether your link, rather than your internet plan, is the bottleneck.
+- **Ethernet & Wi-Fi check** (read-only, about 20 seconds):
+  - **While it runs:** a progress bar with the elapsed time, the steps (adapters, pings, DNS) ticking off, and each ping drawn as a bar the moment it comes back, for your router and for the internet side by side. Lost pings show as red bars.
+  - **Adapters:** link speed (warns at 100 Mbps, usually a bad cable or port), duplex, forced speed settings, error and discard counters, Energy-Efficient Ethernet, driver version, maker and date (an old driver is pointed out), MTU, automatic or manual IP, DNS servers (named: your router, Cloudflare, Google, Quad9, OpenDNS, AdGuard, or probably your provider), whether Windows may switch the adapter off to save power, and the adapter settings that matter for games (Interrupt Moderation, Flow Control, Jumbo Packet, Receive Side Scaling, power saving modes, roaming and preferred band, …).
+  - **Wi-Fi:** signal (with bars), band, channel, Wi-Fi standard (an older one is pointed out), receive and send rate, and security type.
+  - **Pings:** 20 to your router and, at the same time, 20 to Cloudflare (1.1.1.1), each with average, jitter, loss, lowest and highest. Comparing the two tells a problem in your home network (the router loses pings too) from one at your provider (only the internet does).
+  - **DNS:** the median time of five name lookups through your DNS servers; slow or failing lookups are pointed out with a fix.
+  - **Report:** a health score (100, minus 25 for each problem and 8 for each "could be better"), tiles for link, router, internet and DNS, the ping charts, a "Beyond your router" list, then a card per adapter with its details and checks. Whether your link, rather than your internet plan, is the bottleneck is still checked against the last speed test.
+  - Public IP addresses are never read or shown. The check only reads settings; it changes nothing.
 - **Game server latency.** The TCP latency test moved here from the System page.
 
 ## Connect your AI (browser control)
@@ -443,7 +465,7 @@ These priority changes are for the running processes only. They are separate fro
 ## Settings that stay
 
 - **Screen colour and vibrance** chosen on the System page are saved and re-applied on every start. Reset forgets them.
-- **RGB** reconnects to OpenRGB automatically and re-applies your colour once you've connected.
+- **Lighting** reconnects to OpenRGB automatically and shows your effect again once you've connected (and starts OpenRGB if it's installed but not running).
 - **Game profiles** still apply temporarily and return to *your saved* colour/RGB when the game closes, not to neutral.
 - **Quick switches** you set (Game Mode, Game DVR, mouse acceleration, power plan) are remembered and re-applied on start if a Windows update put them back. Restore originals stops that.
 - **Fan speeds** are saved and re-applied (see Fans above).
@@ -467,7 +489,7 @@ These priority changes are for the running processes only. They are separate fro
 
 ## Sidebar
 
-Pages are grouped under small labels: **Home**; **Sound** (Equalizer, Presets, Audio); **PC** (Optimize, Security, System, Network); **Play** (Games, Watch, Browser); then **Settings**. The arrow next to a page opens a list of its sections. A group stays open only if you pin it, so the sidebar stays short.
+Pages are grouped under small labels: **Home**; **Sound** (Equalizer, Presets, Audio); **PC** (Optimize, Security, System, Lighting, Network); **Play** (Games, Watch, Browser); then **Settings**. The arrow next to a page opens a list of its sections. A group stays open only if you pin it, so the sidebar stays short.
 
 ## Window
 
@@ -655,6 +677,7 @@ If nothing changes audibly while the badge says *Connected*:
 | `DEISM_STUDIO_AI_PORT` | Test mode only: port for the AI bridge (default 47822 in test mode, 47821 normally). |
 | `DEISM_STUDIO_FORCE_TITLE` | Test mode only: show the "press any key" start screen (normally skipped in test mode). |
 | `DEISM_STUDIO_LHM_PORT` | Test mode only: reads and writes fans through a fake LibreHardwareMonitor server on this port. In test mode without this variable, fan speed changes are never sent. **Set up fans** is always simulated in test mode (no winget, downloads, scheduled task or permission prompt). |
+| `DEISM_STUDIO_OPENRGB_PORT` | Test mode only: connects to a fake OpenRGB SDK server on this port. In test mode without it, nothing answers, so tests never change the PC's real lights. Installing and starting OpenRGB are always simulated in test mode. |
 | `DEISM_STUDIO_LHM_AUTOSETUP` | Test mode only: `1` turns on automatic fan setup (simulated). Off by default in test mode so tests can check the first-time card; always on in normal use. |
 | `DEISM_STUDIO_HUNT_ROOT` | Test mode only: the threat hunt searches this fixture folder (sub-folders `Temp`, `Roaming`, `Local`, `ProgramData`, `Public`, `Downloads`, `Startup`) and skips scheduled tasks. In test mode without it, the hunt searches nothing. |
 | `DEISM_STUDIO_FILES_ROOT` | Test mode only: Big files looks only in this folder, and Remove deletes the fixture file instead of using the real Recycle Bin. App updates are always simulated in test mode (winget is never run). |
@@ -671,8 +694,8 @@ What was run on the development PC (Windows 10 Pro 19045, Node 24.15, Electron 4
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | passes |
-| `npm test`: 412 Vitest tests in 27 files | all pass |
-| `npm run test:e2e` (test mode, fixtures) | 26 passed, 1 skipped (the opt-in picture check); layout audit: no problems |
+| `npm test`: 439 Vitest tests in 29 files | all pass |
+| `npm run test:e2e` (test mode, fixtures) | 27 passed, 1 skipped (the opt-in picture check); layout audit: no problems |
 | Performance tracking (unit) | 1% low is the average of the slowest 1% of frames; bottleneck rules; tips (frame cap 3 fps under the refresh rate, stutter, heat); "did my change help" weighted by play time and only with 60 s+ sessions on both sides; `nvidia-smi` and PresentMon 1.x/2.x output parsed; a tracker with fake frames recorded a 250 fps, GPU-limited session and kept it on disk |
 | Performance tracking e2e (simulated frames and GPU) | the Games page showed the live game with its fps; after the game closed, a session tile opened a dialog with stats, a chart and tips; the game's FPS & stats tab showed the last session; Home showed "Playing Rainbow Six Siege · N fps", the game tile marked Playing now and the live Performance widget |
 | Home e2e | empty Your games state, Temperatures from the fake fan helper (CPU 48 °C, Cool), a widget made full width and back (saved in settings), the picture picker |
@@ -719,6 +742,11 @@ What was run on the development PC (Windows 10 Pro 19045, Node 24.15, Electron 4
 | Security status and deep check, read-only on the development PC | Defender on, Tamper Protection on, firewall on, UAC default, 0 threats; deep check reviewed 60 programs and 14 startup entries |
 | Junk measurement, read-only on the development PC | about 28 GB found (16 GB temp, 8 GB shader caches, 2.4 GB browser caches); admin-only folders that can't be listed show as unknown, not 0 |
 | Home / Optimize / Security e2e (test mode) | name shown in the welcome; widgets hidden and added; cleanup deleted the fixture junk while keeping a fresh temp file and the browser's Login Data; firewall switch and its Fix were simulated, and the real firewall state was identical before and after |
+| Ethernet & Wi-Fi check (unit) | per-ping lines read in English and German, unreachable counted as lost; a series summed (average, loss, jitter, lowest, highest); DNS servers named; power saving, a 2018 driver, MTU 1300, DNS servers and adapter settings reported, score 92 for one warning; loss only after the router blamed on the provider, loss at home blamed on the home network, high internet ping and jitter, slow and failed DNS; a real 3-ping run to 127.0.0.1 reported each reply as it came (read-only) |
+| Ethernet & Wi-Fi check (e2e, real adapters on the development PC, read-only; test mode never pings the internet) | live view with progress bar and steps; router pings drawn as they came back (only the router chart, since the internet isn't pinged in test mode); then a health score, four tiles (internet and DNS "skipped in test mode"), the ping chart, and the adapter card with driver details. On this PC: Intel I225-V at 1 Gbps full duplex, router 1 ms with 0% loss over 20 pings, driver from 2021 pointed out, health 92 |
+| Lighting (unit, in-memory OpenRGB) | Static/device/zone colours and brightness, a device switched off left alone, breathing levels, colour cycle and wave hues, Temperature at 30/62.5/95 °C; settings checked (bad effect, colours, keys and speeds fixed or dropped); zones, serial and location read from a controller blob (with a zone matrix skipped); engine: static written once, custom mode once per device, unchanged devices skipped, stops when OpenRGB goes; service: nothing sent on connect alone, lighting shown and kept after a restart, a switched-off device gets its colours back, Restore, game colour replaces the lighting and the lighting comes back after, nothing without "Allow changes", an old single colour becomes Static, simulated install + start + connect |
+| Lighting page (e2e, fake OpenRGB SDK server with a 3-zone fan hub and RAM) | install and start simulated, connected with 2 devices / 34 LEDs, nothing sent on connect; Static sent (94, 225, 255) to all 34 LEDs, 50% brightness (47, 113, 128), RAM own colour, second fan zone green on LEDs 8–15 only, the device preview matched; Rainbow wave sent more than 10 frames a second with different colours along the hub (about 20–23 measured); RAM switched off got (10, 20, 30) back and got no more frames while the hub did; custom mode under 40 times in total; Restore put (10, 20, 30) back and stopped the frames; System page summary and its button |
+| Fan curves (unit + e2e, fake LibreHardwareMonitor) | curve checks (rising temperatures, 2–8 points, temperature sensors only), interpolation and flat ends, 3 °C hysteresis; the controller sets 39% at 48 °C on Balanced and 80% at 75 °C, keeps the curve after a restart, and a fixed speed or Auto replaces it; in the app: Curve mode sent 39%, the Performance button 59%, five arrow-key presses on the 50 °C point 63%, Auto handed the fan back |
 | Fans against a fake LibreHardwareMonitor server (unit + e2e) | readings parsed (comma and dot locales, older trees without `Type`), fans paired with their controls, slider/preset/Auto sent the right requests, non-control IDs refused without a request |
 | Audio page e2e (test mode: real device list, simulated changes) | mute flips on screen within 250 ms of the click; mic filter; a turned-off device can be turned on (simulated) |
 | `npm run test:e2e`: 25 Playwright tests (including the layout audit, now with the Guides page and a no-glow check on every page) driving the real Electron app against a temp fixture and a local HTTP test server (no internet) | all pass (dev build, 0.1.14 look) |
@@ -803,7 +831,7 @@ The main e2e tests cover:
 - **The new Windows tweaks** (accessibility shortcuts, fullscreen optimizations, Game Bar button, file extensions, tips and ads, web search, background apps, transparency, startup delay) were tested with the dry-run backend only, like the original switches.
 - **Restart into BIOS** was only simulated (test mode), because a real run restarts the PC. The menu paths are written from each brand's current BIOS layout and can differ slightly between BIOS versions.
 - **Turning audio devices on/off** uses Windows' undocumented `IPolicyConfig` interface (the same one Sound settings and common tools use). It was exercised in test mode only, never on the real devices.
-- **OpenRGB** is verified against a fake SDK server built from the protocol (version 0), not a real OpenRGB install. Effects other than a static colour aren't supported.
+- **OpenRGB and the Lighting page** are verified against a fake SDK server built from the protocol (version 0) and an in-memory fake, not a real OpenRGB install or real RGB hardware: none is on the development PC, and OpenRGB wasn't installed there (installing and starting it are simulated in tests). Which devices OpenRGB finds, and whether they accept direct mode, depends on OpenRGB's support for them. Effects use OpenRGB's direct mode; OpenRGB's own hardware effects (and plugins) aren't used.
 - **Gamma ramps:** Windows rejects extreme ramps (the app reports which monitor refused), and some games in exclusive fullscreen reset them.
 - **Hue** was never set on the real screens during development (only read); setting it was tested with the dry-run backend.
 - **Gaming Boost not run live:** process priorities and the NVIDIA power setting were only changed in memory (unit tests and test mode). Reading priorities was verified on the real PC. Windows lets a normal user lower their own processes and raise them to High, but some games' anti-cheat (for example Vanguard or BattlEye) can refuse the priority change. Boost then just leaves that game alone.

@@ -62,6 +62,9 @@ const api = {
     rgbConnect: () => call(IPC.systemRgbConnect),
     rgbSet: (color: string) => call(IPC.systemRgbSet, { color }),
     rgbRestore: () => call(IPC.systemRgbRestore),
+    rgbLighting: (cfg: unknown) => call(IPC.systemRgbLighting, cfg),
+    rgbInstall: () => call(IPC.systemRgbInstall),
+    rgbStart: () => call(IPC.systemRgbStart),
     open: (target: string) => call(IPC.systemOpen, target),
     network: (refresh: boolean) => call(IPC.systemNetwork, refresh),
     boost: (on: boolean) => call(IPC.systemBoost, on),
@@ -98,6 +101,7 @@ const api = {
     cancel: () => call(IPC.speedCancel),
     link: () => call(IPC.linkDiag),
     onProgress: (cb: (p: unknown) => void) => on(IPC.speedProgress, cb),
+    onLink: (cb: (p: unknown) => void) => on(IPC.linkProgress, cb),
   },
   optimize: {
     state: () => call(IPC.optimizeState),
@@ -118,6 +122,7 @@ const api = {
   fans: {
     state: () => call(IPC.fansState),
     set: (id: string, percent: number | null) => call(IPC.fansSet, { id, percent }),
+    curve: (id: string, curve: unknown) => call(IPC.fansCurve, { id, curve }),
     preset: (name: string) => call(IPC.fansPreset, name),
     setup: () => call(IPC.fansSetup),
     onHelper: (cb: (s: unknown) => void) => on(IPC.fansHelper, cb),

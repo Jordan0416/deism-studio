@@ -102,9 +102,9 @@ export interface AppUpdater {
   upgrade(id: string): Promise<void>;
 }
 
-const WINGET_ARGS = ['--accept-source-agreements', '--disable-interactivity'];
+export const WINGET_ARGS = ['--accept-source-agreements', '--disable-interactivity'];
 
-function winget(args: string[], timeout: number): Promise<{ code: number; out: string }> {
+export function winget(args: string[], timeout: number): Promise<{ code: number; out: string }> {
   return new Promise((resolve, reject) => {
     execFile('winget.exe', args, { windowsHide: true, timeout, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' }, (err, stdout) => {
       if (err && (err as NodeJS.ErrnoException).code === 'ENOENT') return reject(new Error('Windows Package Manager (winget) isn\'t installed. Get "App Installer" from the Microsoft Store.'));

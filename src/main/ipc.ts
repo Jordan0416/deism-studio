@@ -21,6 +21,7 @@ import {
   vAudioVolume,
   vFanPreset,
   vFanSet,
+  vFanCurve,
   vProtectionSet,
   vFix,
   vScanKind,
@@ -45,6 +46,7 @@ import {
   type SECURITY_PAGES,
   vEndpoint,
   vHexColor,
+  vLighting,
   vLatency,
   vMeasure,
   vNone,
@@ -73,7 +75,7 @@ import { type AppUpdates, type BigFile, type BigFileRoot, findBigFiles } from '.
 import type { Updater } from './updater';
 import type { SecurityService } from './security/security';
 import type { Optimizer } from './optimize/optimizer';
-import { type SpeedService, linkDiagnostics } from './system/speedtest';
+import type { SpeedService } from './system/speedtest';
 import type { AiBridge } from './ai/bridge';
 import type { GameArt } from './games/art';
 import type { MediaBackend } from './audio/media';
@@ -239,6 +241,12 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
     const r = vFanSet(a);
     requireAllow('adjust fans');
     await hooks.fans.set(r.id, r.percent); // saved, and re-applied after restarts
+    return hooks.fans.snapshot();
+  });
+  handle(IPC.fansCurve, async (a) => {
+    const r = vFanCurve(a);
+    requireAllow('adjust fans');
+    await hooks.fans.setCurve(r.id, r.curve); // saved; driven every 2 seconds from the temperature
     return hooks.fans.snapshot();
   });
   handle(IPC.fansPreset, async (a) => {
@@ -496,8 +504,7 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
   }, true);
   handle(IPC.linkDiag, async (a) => {
     vNone(a);
-    const s = await hooks.speed.state();
-    return linkDiagnostics(s.last?.downMbps ?? null);
+    return hooks.speed.link();
   });
 
   handle(IPC.audioState, (a) => hooks.audio.snapshot(a === true));
@@ -550,6 +557,20 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
   handle(IPC.systemRgbRestore, async (a) => {
     vNone(a);
     sys.rgbRestore();
+    return sys.snapshot();
+  });
+  handle(IPC.systemRgbLighting, async (a) => {
+    sys.rgbLighting(vLighting(a));
+    return sys.quickSnapshot();
+  });
+  handle(IPC.systemRgbInstall, async (a) => {
+    vNone(a);
+    await sys.rgbInstallApp();
+    return sys.snapshot();
+  });
+  handle(IPC.systemRgbStart, async (a) => {
+    vNone(a);
+    await sys.rgbStartApp();
     return sys.snapshot();
   });
   handle(IPC.systemNetwork, (a) => sys.network(vBool(a, 'refresh')));

@@ -50,6 +50,7 @@ import {
   NEUTRAL_COLOR,
   type NetworkSnapshot,
   type SystemSnapshot,
+  type RgbDevice,
   type TweakId,
   type UpdateStatus,
   type FanSnapshot,
@@ -73,6 +74,8 @@ import {
   type SpeedResult,
   type SpeedProgress,
   type LinkDiag,
+  type LinkProgress,
+  type LinkReport,
   type AiState,
   type AiActivity,
   type MediaState,
@@ -90,6 +93,8 @@ import { GUIDES, GUIDE_CATEGORIES, type Guide, type GuideCategory, guideText, se
 import { NV_SETTINGS, type NvChange, type NvKey, type NvValue, type NvidiaState, type GameTuneView, type CpuPriority, nvDef, nvValueLabel } from '../shared/nvidia';
 import type { GameLibraryView, ResolvedSetup, SharePreview } from '../shared/gamelib';
 import { type Bottleneck, type PerfSample, type PerfSession, type PerfState, compareSetups, perfTips } from '../shared/perf';
+import { CURVE_LIMITS, CURVE_PRESETS, type CurvePoint, type CurvePreset, type FanCurve, curvePercent } from '../shared/fancurve';
+import { EFFECT_INFO, LIGHT_EFFECTS, type LightDevice, type LightTarget, type LightingConfig, TEMP_RANGE, frameFor } from '../shared/lighting';
 
 type R<T> = Promise<IpcResult<T>>;
 interface Api {
@@ -133,6 +138,9 @@ interface Api {
     rgbConnect(): R<SystemSnapshot>;
     rgbSet(color: string): R<SystemSnapshot>;
     rgbRestore(): R<SystemSnapshot>;
+    rgbLighting(cfg: LightingConfig): R<SystemSnapshot>;
+    rgbInstall(): R<SystemSnapshot>;
+    rgbStart(): R<SystemSnapshot>;
     open(target: string): R<boolean>;
     network(refresh: boolean): R<NetworkSnapshot>;
     boost(on: boolean): R<{ system: SystemSnapshot; state: AppSnapshot }>;
@@ -149,7 +157,7 @@ interface Api {
     deep(force: boolean): R<DeepCheck>;
     open(page: 'threats' | 'virus' | 'firewall' | 'apps' | 'update'): R<boolean>;
   };
-  speed: { state(): R<SpeedState>; start(): R<SpeedState>; cancel(): R<SpeedState>; link(): R<LinkDiag[]>; onProgress(cb: (p: SpeedProgress) => void): () => void };
+  speed: { state(): R<SpeedState>; start(): R<SpeedState>; cancel(): R<SpeedState>; link(): R<LinkReport>; onProgress(cb: (p: SpeedProgress) => void): () => void; onLink(cb: (p: LinkProgress) => void): () => void };
   copy(text: string): R<boolean>;
   media: { state(thumb: boolean): R<MediaState>; command(op: string): R<MediaState>; volume(v: number): R<boolean>; search(q: string): R<boolean> };
   ai: { state(): R<AiState>; reveal(): R<string>; regenerate(): R<AiState>; copy(kind: string): R<boolean>; onActivity(cb: (a: unknown) => void): () => void };
@@ -169,7 +177,7 @@ interface Api {
     setMute(id: string, muted: boolean): R<AudioSnapshot>;
     setDefault(id: string): R<AudioSnapshot>;
   };
-  fans: { state(): R<FanSnapshot>; set(id: string, percent: number | null): R<FanSnapshot>; preset(name: string): R<FanSnapshot>; setup(): R<FanSnapshot>; onHelper(cb: (s: NonNullable<FanSnapshot['helper']>) => void): () => void };
+  fans: { state(): R<FanSnapshot>; set(id: string, percent: number | null): R<FanSnapshot>; curve(id: string, curve: FanCurve | null): R<FanSnapshot>; preset(name: string): R<FanSnapshot>; setup(): R<FanSnapshot>; onHelper(cb: (s: NonNullable<FanSnapshot['helper']>) => void): () => void };
   firmware: { state(refresh: boolean): R<FirmwareSnapshot>; restart(target: 'firmware' | 'advanced'): R<'restarting' | 'cancelled'> };
   hunt: {
     state(): R<HuntState>;
@@ -463,6 +471,10 @@ function navigate(to: string): void {
     void loadNetwork(false);
     void loadSpeed();
   }
+  if (to === 'lighting') {
+    void loadLightingPage();
+    startLightPreview();
+  }
   if (to === 'watch') renderWatch();
   if (to === 'guides') renderGuides();
   if (to === 'games') {
@@ -495,6 +507,7 @@ const NAV_SECTIONS: Record<string, [string, string][]> = {
   audio: [['Music', 'aud-music-h'], ['Devices', 'aud-devices'], ['Mixer', 'aud-mixer'], ['Off & unplugged', 'aud-other'], ['Mixer apps', 'aud-apps']],
   games: [['Profiles', 'games-list'], ['Find my games', 'games-detect']],
   system: [['Gaming Boost', 'sys-boost'], ['Performance', 'sys-performance'], ['PC tweaks', 'sys-tweaks-h'], ['Crashes & blue screens', 'sys-crash'], ['Overview', 'sys-overview'], ['BIOS', 'sys-bios'], ['Display', 'sys-display'], ['Lighting', 'sys-lighting'], ['NVIDIA', 'sys-nvidia'], ['Fans', 'sys-fans'], ['Fan & RGB apps', 'sys-apps']],
+  lighting: [['OpenRGB', 'light-connect-h'], ['Effect', 'light-effect-h'], ['Devices', 'light-devices-h']],
   network: [['Speed test', 'net-speed'], ['Ethernet & Wi-Fi', 'net-link'], ['History', 'net-history'], ['Game servers', 'sys-network']],
   settings: [['Sound', 'sec-sound'], ['Appearance', 'sec-appearance'], ['Integration', 'sec-integration'], ['Browser', 'sec-browser'], ['Updates', 'sec-updates'], ['About', 'sec-about']],
 };
@@ -1793,7 +1806,7 @@ interface Command {
   run: () => void;
 }
 
-const PAGES = ['dashboard', 'equalizer', 'presets', 'audio', 'games', 'optimize', 'security', 'network', 'system', 'watch', 'browser', 'guides', 'settings'] as const;
+const PAGES = ['dashboard', 'equalizer', 'presets', 'audio', 'games', 'optimize', 'security', 'network', 'system', 'lighting', 'watch', 'browser', 'guides', 'settings'] as const;
 let paletteItems: Command[] = [];
 let paletteIndex = 0;
 
@@ -3511,35 +3524,368 @@ function renderColorControls(s: SystemSnapshot): void {
 
 const RGB_SWATCHES = ['#ff2d55', '#ff9f0a', '#ffd60a', '#30d158', '#5ee1ff', '#0a84ff', '#bf5af2', '#ffffff'];
 
+/** System page: a short summary; the controls are on the Lighting page. */
 function renderRgb(s: SystemSnapshot): void {
   const rgb = s.rgb;
   const badge = $('rgb-badge');
   badge.className = `badge ${rgb.connected ? 'ok' : ''}`;
   badge.textContent = rgb.connected ? `OpenRGB · ${rgb.devices.length} device${rgb.devices.length === 1 ? '' : 's'}` : 'Not connected';
-  const body: HTMLElement[] = [];
-  if (!rgb.connected) {
-    body.push(
-      el('p', { class: 'muted small', text: 'Deism Studio controls RGB (including Lian Li fan lighting) through OpenRGB, a free open-source app. Install it, open it, and enable "SDK Server" (port 6742). Close L-Connect 3 while using OpenRGB, since both talk to the same fan hub.' }),
-      el('div', { class: 'actions' }, button('Connect to OpenRGB', 'primary', () => void run(api.system.rgbConnect()).then(applySys), 'rgb-connect'), button('Get OpenRGB', '', () => void run(api.system.open('openrgb-site')))),
+  const l = rgb.lighting;
+  const what = !rgb.connected
+    ? 'Set the colours and effects of every RGB device in your PC, through OpenRGB (free and open source).'
+    : l.active
+      ? `${EFFECT_INFO[l.effect].name} on ${rgb.devices.length} device${rgb.devices.length === 1 ? '' : 's'}, ${l.brightness}% brightness.`
+      : 'Connected. OpenRGB\'s own colours are showing.';
+  $('rgb-body').replaceChildren(el('p', { class: 'muted small', text: what }), el('div', { class: 'actions' }, button('Open Lighting', 'primary', () => navigate('lighting'), 'rgb-open')));
+  renderLighting(s);
+}
+
+// ----- Lighting page ------------------------------------------------------------------
+
+let lightDraft: LightingConfig | null = null;
+let lightSaveTimer: number | undefined;
+let lightRaf = 0;
+let lightTempTimer: number | undefined;
+let lightTemp: number | null = null;
+let lightBusy: 'install' | 'start' | 'connect' | null = null;
+let lightShape = '';
+/** LED previews on the page: each dot shows one LED (or a sample of them on big devices). */
+const lightStrips: { target: LightTarget; dots: HTMLElement[] }[] = [];
+const PREVIEW_TARGET: LightTarget = { key: '__preview', leds: 40, zones: [{ name: 'Preview', leds: 40 }] };
+const MAX_DOTS = 48;
+
+async function loadLightingPage(): Promise<void> {
+  const r = await api.system.state();
+  if (r.ok) applySys(r.data);
+  else toast(r.error.message, 'error');
+}
+
+function lightDevConf(key: string): LightDevice {
+  const d = lightDraft!;
+  return (d.devices[key] ??= { on: true, color: null, zones: {} });
+}
+
+/** Something changed: send it (debounced). `rebuild` redraws the controls, for changes that alter them. */
+function lightChanged(rebuild: boolean): void {
+  const s = sysSnap;
+  if (!s || !lightDraft) return;
+  lightDraft.active = true;
+  if (rebuild) renderLightControls(s);
+  window.clearTimeout(lightSaveTimer);
+  const seq = ++lightSeq;
+  lightSaveTimer = window.setTimeout(async () => {
+    if (!lightDraft) return;
+    const r = await api.system.rgbLighting(structuredClone(lightDraft));
+    if (seq === lightSeq) lightSeq = 0; // nothing newer: the saved lighting is the page's again
+    if (!r.ok) toast(r.error.message, 'error');
+    else {
+      sysSnap = r.data;
+      renderRgb(r.data); // only the lighting parts: this runs many times while dragging
+    }
+  }, 140);
+}
+/** Non-zero while edits are on their way: the saved lighting mustn't overwrite them. */
+let lightSeq = 0;
+
+function renderLighting(s: SystemSnapshot): void {
+  const rgb = s.rgb;
+  // One settings object for the page's whole life (the controls hold on to it); refreshed from
+  // the saved lighting unless edits are still on their way.
+  if (!lightDraft) lightDraft = structuredClone(rgb.lighting);
+  else if (!lightSeq) Object.assign(lightDraft, structuredClone(rgb.lighting));
+  const shape = `${rgb.connected}|${rgb.devices.map((d) => `${d.key}:${d.leds}:${d.zones.length}`).join(',')}|${s.allowChanges}|${rgb.app.busy}|${lightBusy}|${rgb.lighting.active}|${rgb.gameColor}`;
+  const changedShape = shape !== lightShape;
+  lightShape = shape;
+  const badge = $('light-badge');
+  badge.className = `badge ${rgb.connected ? 'ok' : rgb.app.busy || lightBusy ? 'accent' : ''}`;
+  badge.textContent = rgb.connected ? `Connected · ${rgb.devices.length} device${rgb.devices.length === 1 ? '' : 's'}` : rgb.app.busy === 'installing' || lightBusy === 'install' ? 'Installing…' : rgb.app.busy === 'starting' || lightBusy === 'start' ? 'Starting…' : 'Not connected';
+  renderLightConnect(s);
+  if (changedShape || !$('light-effects').childElementCount) renderLightControls(s);
+}
+
+function renderLightConnect(s: SystemSnapshot): void {
+  const rgb = s.rgb;
+  const app = rgb.app;
+  const host = $('light-connect');
+  const busy = lightBusy !== null || app.busy !== null;
+  const nodes: (HTMLElement | null)[] = [];
+  if (!s.allowChanges) {
+    const allowBtn = button('Allow changes', 'small primary', () => void act(api.updateSettings({ allowSystemChanges: true })).then(loadLightingPage), 'light-allow');
+    nodes.push(el('div', { class: 'light-allow' }, el('span', { text: 'Lighting needs "Allow Deism Studio to make changes to this PC" (on the System page).' }), allowBtn));
+  }
+  const connect = async () => {
+    lightBusy = 'connect';
+    renderLighting(s);
+    const r = await api.system.rgbConnect();
+    lightBusy = null;
+    if (r.ok) applySys(r.data);
+    else toast(r.error.message, 'error');
+  };
+  if (rgb.connected) {
+    const leds = rgb.devices.reduce((n, d) => n + d.leds, 0);
+    const restore = button('Restore OpenRGB colours', 'small', () => void run(api.system.rgbRestore(), 'OpenRGB\'s own colours are back').then(applySys), 'light-restore');
+    restore.disabled = !rgb.lighting.active && !rgb.gameColor;
+    nodes.push(
+      el(
+        'div',
+        { class: 'light-conn-row' },
+        el('span', { class: 'ok-mark light-ok', 'aria-hidden': 'true', text: '✓' }),
+        el('div', { class: 'light-conn-text' }, el('strong', { text: 'Connected to OpenRGB' }), el('span', { class: 'muted small', text: `${rgb.devices.length} device${rgb.devices.length === 1 ? '' : 's'} · ${leds} LEDs` })),
+        el('div', { class: 'row-actions' }, restore, button('Reconnect', 'small', () => void connect(), 'light-reconnect')),
+      ),
     );
-    if (rgb.error) body.push(el('p', { class: 'dry-note', text: rgb.error }));
+    if (rgb.gameColor) nodes.push(el('p', { class: 'muted small', text: `A game profile's colour is showing while the game runs. Your lighting comes back when it closes.` }));
+    if (rgb.error) nodes.push(el('p', { class: 'dry-note', text: rgb.error }));
   } else {
-    body.push(el('div', { class: 'chips' }, ...rgb.devices.map((d) => el('span', { class: 'chip', text: `${d.name} · ${d.type} · ${d.leds} LEDs` }))));
-    const picker = el('input', { type: 'color', value: '#5ee1ff', 'aria-label': 'RGB colour' });
-    picker.value = '#5ee1ff';
-    const apply = (hex: string) => void run(api.system.rgbSet(hex), `Lighting set to ${hex}`).then(applySys);
+    const installBtn = button(app.busy === 'installing' || lightBusy === 'install' ? 'Installing…' : 'Install OpenRGB', app.installed ? '' : 'primary', () => void (async () => {
+      lightBusy = 'install';
+      renderLighting(s);
+      const r = await api.system.rgbInstall();
+      lightBusy = null;
+      if (r.ok) applySys(r.data);
+      else toast(r.error.message, 'error');
+    })(), 'light-install');
+    const startBtn = button(app.busy === 'starting' || lightBusy === 'start' ? 'Starting…' : app.running ? 'Connect to it' : 'Start OpenRGB', app.installed ? 'primary' : '', () => void (async () => {
+      lightBusy = 'start';
+      renderLighting(s);
+      const r = await api.system.rgbStart();
+      lightBusy = null;
+      if (r.ok) applySys(r.data);
+      else toast(r.error.message, 'error');
+    })(), 'light-start');
+    const connectBtn = button(lightBusy === 'connect' ? 'Connecting…' : 'Connect', '', () => void connect(), 'light-connect-btn');
+    for (const b of [installBtn, startBtn, connectBtn]) b.disabled = busy;
+    installBtn.hidden = app.installed;
+    startBtn.disabled ||= !app.installed;
+    const step = (n: number, title: string, text: string, done: boolean, current: boolean, ...actions: HTMLElement[]) =>
+      el('li', { class: `light-step${done ? ' done' : ''}${current ? ' current' : ''}` }, el('span', { class: 'light-step-n', text: done ? '✓' : String(n) }), el('div', {}, el('strong', { text: title }), el('span', { class: 'muted small', text })), actions.length ? el('div', { class: 'row-actions' }, ...actions) : null);
+    nodes.push(
+      el('p', { class: 'muted', text: 'Deism Studio talks to your RGB through OpenRGB, a free, open-source program that supports most RGB hardware (ASUS, MSI, Gigabyte, Corsair, Lian Li, NZXT, Razer, Logitech and more). It runs in the tray; Deism Studio starts it for you.' }),
+      el(
+        'ol',
+        { class: 'light-steps' },
+        step(1, 'Install OpenRGB', app.installed ? 'Installed.' : 'Installs the official OpenRGB with winget. Windows asks for permission once.', app.installed, !app.installed, installBtn, button('openrgb.org', 'small', () => void run(api.system.open('openrgb-site')))),
+        step(2, 'Start it', app.running ? 'OpenRGB is running.' : 'Starts OpenRGB in the tray with its SDK server on, so Deism Studio can reach it. It takes a few seconds to find your devices.', app.running, app.installed && !app.running, startBtn),
+        step(3, 'Connect', 'Already running OpenRGB yourself? Turn on its SDK server (SDK Server tab, Start Server) and press Connect.', false, app.running, connectBtn),
+      ),
+      el('p', { class: 'muted small', text: 'Close other RGB apps (L-Connect, iCUE, Armoury Crate lighting, Mystic Light) while OpenRGB runs: two programs talking to the same hardware fight over it.' }),
+    );
+    const err = app.error ?? rgb.error;
+    if (err && !busy) nodes.push(el('p', { class: 'dry-note', text: err }));
+    if (app.dryRun) nodes.push(el('p', { class: 'muted small', text: 'Test mode: installing and starting OpenRGB are simulated.' }));
+  }
+  host.replaceChildren(...nodes.filter((n): n is HTMLElement => n !== null));
+}
+
+function lightDots(target: LightTarget, cls = ''): HTMLElement {
+  const n = Math.min(MAX_DOTS, Math.max(1, target.leds));
+  const dots = Array.from({ length: n }, () => el('span', { class: 'light-dot' }));
+  lightStrips.push({ target, dots });
+  return el('div', { class: `light-strip ${cls}`, 'aria-hidden': 'true' }, ...dots);
+}
+
+function colorInput(value: string, label: string, onInput: (v: string) => void, disabled: boolean): HTMLInputElement {
+  const i = el('input', { type: 'color', 'aria-label': label });
+  i.value = value;
+  i.disabled = disabled;
+  i.addEventListener('input', () => onInput(i.value));
+  return i;
+}
+
+function renderLightControls(s: SystemSnapshot): void {
+  const d = lightDraft;
+  if (!d) return;
+  const rgb = s.rgb;
+  const can = s.allowChanges;
+  lightStrips.length = 0;
+  const master = $<HTMLInputElement>('light-active');
+  master.checked = rgb.lighting.active;
+  master.disabled = !can;
+  master.onchange = () => {
+    if (master.checked) lightChanged(false);
+    else void run(api.system.rgbRestore(), 'OpenRGB\'s own colours are back').then(applySys);
+  };
+
+  // Effect picker
+  const effBtns = LIGHT_EFFECTS.map((k) => {
+    const b = el('button', { type: 'button', class: 'light-eff', 'data-effect': k, 'aria-pressed': String(d.effect === k) }, el('span', { class: `light-eff-sw fx-${k}`, 'aria-hidden': 'true' }), el('span', { text: EFFECT_INFO[k].name }));
+    b.disabled = !can;
+    b.addEventListener('click', () => {
+      d.effect = k;
+      lightChanged(true);
+    });
+    return b;
+  });
+  const rows: (HTMLElement | null)[] = [el('div', { class: 'light-effs', role: 'group', 'aria-label': 'Effect' }, ...effBtns), el('p', { class: 'muted small light-help', text: EFFECT_INFO[d.effect].help })];
+
+  if (d.effect === 'static' || d.effect === 'breathing') {
+    const main = colorInput(d.color, 'Main colour', (v) => {
+      d.color = v;
+      lightChanged(false);
+    }, !can);
+    main.id = 'light-color';
     const sw = el('div', { class: 'swatches' }, ...RGB_SWATCHES.map((hex) => {
-      const b = el('button', { type: 'button', 'aria-label': `Set lighting to ${hex}`, title: hex });
+      const b = el('button', { type: 'button', 'aria-label': `Main colour ${hex}`, title: hex });
       b.style.background = hex;
-      b.disabled = !s.allowChanges;
-      b.addEventListener('click', () => apply(hex));
+      b.disabled = !can;
+      b.addEventListener('click', () => {
+        d.color = hex;
+        main.value = hex;
+        lightChanged(false);
+      });
       return b;
     }));
-    const applyBtn = button('Apply colour', 'primary small', () => apply(picker.value));
-    applyBtn.disabled = !s.allowChanges;
-    body.push(el('div', { class: 'rgb-row' }, picker, applyBtn, button('Restore previous colours', 'small', () => void run(api.system.rgbRestore()).then(applySys))), sw);
+    rows.push(el('div', { class: 'light-row' }, el('span', { class: 'light-label', text: 'Colour' }), main, sw));
   }
-  $('rgb-body').replaceChildren(...body);
+  if (d.effect === 'temperature') {
+    const cool = colorInput(d.color, 'Cool colour', (v) => {
+      d.color = v;
+      lightChanged(false);
+    }, !can);
+    const hot = colorInput(d.color2, 'Hot colour', (v) => {
+      d.color2 = v;
+      lightChanged(false);
+    }, !can);
+    rows.push(
+      el('div', { class: 'light-row' }, el('span', { class: 'light-label', text: 'Cool' }), cool, el('span', { class: 'muted small', text: `${TEMP_RANGE.cool}°C and below` }), el('span', { class: 'light-label', text: 'Hot' }), hot, el('span', { class: 'muted small', text: `${TEMP_RANGE.hot}°C and up` })),
+      el('p', { class: 'muted small', id: 'light-temp-now', text: lightTemp === null ? 'CPU temperature: waiting for the fan helper (System > Fans).' : `CPU now: ${Math.round(lightTemp)}°C` }),
+    );
+  }
+  const slider = (label: string, id: string, min: number, max: number, value: number, unit: string, set: (v: number) => void) => {
+    const r = el('input', { type: 'range', min, max, step: 1, id, 'aria-label': label });
+    r.value = String(value);
+    r.disabled = !can;
+    const out = el('output', { class: 'light-val', text: `${value}${unit}` });
+    r.style.setProperty('--hi', `${((value - min) / (max - min)) * 100}%`);
+    r.addEventListener('input', () => {
+      const v = Number(r.value);
+      out.textContent = `${v}${unit}`;
+      r.style.setProperty('--hi', `${((v - min) / (max - min)) * 100}%`);
+      set(v);
+      lightChanged(false);
+    });
+    return el('div', { class: 'light-row' }, el('span', { class: 'light-label', text: label }), r, out);
+  };
+  if (d.effect === 'breathing' || d.effect === 'spectrum' || d.effect === 'wave') rows.push(slider('Speed', 'light-speed', 1, 10, d.speed, '', (v) => (d.speed = v)));
+  if (d.effect !== 'off') rows.push(slider('Brightness', 'light-bright', 0, 100, d.brightness, '%', (v) => (d.brightness = v)));
+  rows.push(lightDots(PREVIEW_TARGET, 'light-bar'));
+  rows.push(el('p', { class: 'muted small', text: 'Effects are run by Deism Studio, so they keep going while it is open or in the tray. If it quits, the lights keep their last colour; OpenRGB\'s own colours come back with "Restore OpenRGB colours".' }));
+  $('light-effects').replaceChildren(...rows.filter((n): n is HTMLElement => n !== null));
+
+  // Devices
+  const cnt = $('light-dev-count');
+  cnt.textContent = rgb.connected ? `${rgb.devices.length} found` : '';
+  cnt.hidden = !rgb.connected;
+  if (!rgb.connected) {
+    $('light-devices').replaceChildren(el('p', { class: 'muted', text: 'Your devices show up here once OpenRGB is connected, each with a live preview, its own on/off switch, and a colour for every zone.' }));
+  } else if (!rgb.devices.length) {
+    $('light-devices').replaceChildren(el('p', { class: 'muted', text: 'OpenRGB is running but hasn\'t found any devices yet. It can take a few seconds after it starts; press Reconnect. If it never finds one, your hardware may need OpenRGB to run as administrator once.' }));
+  } else {
+    $('light-devices').replaceChildren(el('div', { class: 'light-devs' }, ...rgb.devices.map((dev) => lightDeviceCard(dev, d, can))));
+  }
+  startLightPreview();
+}
+
+const DEVICE_GLYPH: Record<string, string> = {
+  Cooler: '<circle cx="12" cy="12" r="2"/><path d="M12 10c0-3 1-6 4-6 2 0 2 3 0 4.5M14 12c3 0 6 1 6 4 0 2-3 2-4.5 0M12 14c0 3-1 6-4 6-2 0-2-3 0-4.5M10 12c-3 0-6-1-6-4 0-2 3-2 4.5 0"/>',
+  RAM: '<rect x="3" y="7" width="18" height="9" rx="1"/><path d="M7 16v3M11 16v3M15 16v3M7 10v3M11 10v3M15 10v3"/>',
+  GPU: '<rect x="3" y="6" width="18" height="11" rx="2"/><circle cx="9" cy="11.5" r="3"/><path d="M15 9h3M15 12h3M6 17v2"/>',
+  'LED strip': '<path d="M3 15c3-6 6-6 9 0s6 6 9 0"/><circle cx="6" cy="11.6" r=".9"/><circle cx="12" cy="15" r=".9"/><circle cx="18" cy="18.4" r=".9"/>',
+  Keyboard: '<rect x="2.5" y="7" width="19" height="10" rx="2"/><path d="M6 10.5h.01M9 10.5h.01M12 10.5h.01M15 10.5h.01M18 10.5h.01M7 14h10"/>',
+  Mouse: '<rect x="7" y="3.5" width="10" height="17" rx="5"/><path d="M12 7v3"/>',
+  Motherboard: '<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="8" y="8" width="5" height="5"/><path d="M16 8v8M8 16h5"/>',
+};
+
+function lightDeviceCard(dev: RgbDevice, d: LightingConfig, can: boolean): HTMLElement {
+  const conf = d.devices[dev.key] ?? { on: true, color: null, zones: {} };
+  const icon = el('span', { class: 'light-dev-icon', 'aria-hidden': 'true' });
+  icon.innerHTML = `<svg viewBox="0 0 24 24">${DEVICE_GLYPH[dev.type] ?? '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/>'}</svg>`; // fixed markup
+  const on = el('input', { type: 'checkbox', role: 'switch', class: 'switch', 'aria-label': `Deism Studio controls ${dev.name}` });
+  on.checked = conf.on;
+  on.disabled = !can;
+  on.addEventListener('change', () => {
+    lightDevConf(dev.key).on = on.checked;
+    lightChanged(true);
+  });
+  const parts: (HTMLElement | null)[] = [
+    el('div', { class: 'light-dev-head' }, icon, el('div', { class: 'light-dev-name' }, el('strong', { text: dev.name }), el('span', { class: 'muted small', text: `${dev.type} · ${dev.leds} LED${dev.leds === 1 ? '' : 's'}${dev.zones.length > 1 ? ` · ${dev.zones.length} zones` : ''}` })), on),
+    lightDots({ key: dev.key, leds: dev.leds, zones: dev.zones }),
+  ];
+  if (!conf.on) parts.push(el('p', { class: 'muted small', text: 'Left as it is: Deism Studio doesn\'t change this device.' }));
+  else if (d.effect === 'static' || d.effect === 'breathing') {
+    const devColor = colorInput(conf.color ?? d.color, `${dev.name} colour`, (v) => {
+      lightDevConf(dev.key).color = v;
+      lightChanged(false);
+    }, !can);
+    devColor.classList.add('light-dev-color');
+    const reset = conf.color ? button('Use main colour', 'small', () => {
+      lightDevConf(dev.key).color = null;
+      lightChanged(true);
+    }) : null;
+    parts.push(el('div', { class: 'light-row' }, el('span', { class: 'light-label', text: 'Colour' }), devColor, reset ?? el('span', { class: 'muted small', text: 'Main colour' })));
+    if (dev.zones.length > 1) {
+      parts.push(
+        el(
+          'details',
+          { class: 'light-zones' },
+          el('summary', { text: `Zones (${dev.zones.length})` }),
+          ...dev.zones.map((z) => {
+            const zc = colorInput(conf.zones[z.name] ?? conf.color ?? d.color, `${dev.name}: ${z.name} colour`, (v) => {
+              lightDevConf(dev.key).zones[z.name] = v;
+              lightChanged(false);
+            }, !can);
+            const zr = conf.zones[z.name] ? button('Reset', 'small', () => {
+              delete lightDevConf(dev.key).zones[z.name];
+              lightChanged(true);
+            }) : null;
+            return el('div', { class: 'light-zone' }, el('span', { class: 'light-zone-name', text: z.name }), el('span', { class: 'muted small', text: `${z.leds} LED${z.leds === 1 ? '' : 's'}` }), zc, zr);
+          }),
+        ),
+      );
+    }
+  } else parts.push(el('p', { class: 'muted small', text: d.effect === 'off' ? 'Off.' : `Follows the ${EFFECT_INFO[d.effect].name.toLowerCase()} effect.` }));
+  return el('article', { class: `light-dev${conf.on ? '' : ' off'}`, 'data-dev': dev.key }, ...parts.filter((n): n is HTMLElement => n !== null));
+}
+
+/** Animate the LED previews with the same maths the real LEDs use, about 30 times a second, while the page is open. */
+function startLightPreview(): void {
+  if (lightRaf) return;
+  let last = 0;
+  const step = (now: number) => {
+    if (page !== 'lighting' || document.hidden) {
+      lightRaf = 0;
+      return;
+    }
+    lightRaf = requestAnimationFrame(step);
+    if (now - last < 33) return;
+    last = now;
+    const d = lightDraft;
+    if (!d) return;
+    const t = Date.now();
+    for (const st of lightStrips) {
+      const cols = frameFor(d, st.target, t, lightTemp ?? 50);
+      const n = st.dots.length;
+      st.dots.forEach((dot, i) => {
+        const c = cols?.[Math.floor((i * st.target.leds) / n)];
+        dot.style.backgroundColor = c ? `rgb(${c[0]} ${c[1]} ${c[2]})` : '';
+        dot.classList.toggle('idle', !c);
+      });
+    }
+  };
+  lightRaf = requestAnimationFrame(step);
+  window.clearInterval(lightTempTimer);
+  const readTemp = async () => {
+    if (page !== 'lighting') return window.clearInterval(lightTempTimer);
+    if (lightDraft?.effect !== 'temperature') return;
+    const r = await api.fans.state();
+    if (!r.ok) return;
+    const cpu = r.data.temps.filter((x) => x.celsius !== null && /cpu|package|tctl|tdie|core max|core average/i.test(`${x.hardware} ${x.name}`));
+    lightTemp = cpu.length ? Math.max(...cpu.map((x) => x.celsius!)) : null;
+    const line = document.getElementById('light-temp-now');
+    if (line) line.textContent = lightTemp === null ? 'CPU temperature: waiting for the fan helper (System > Fans).' : `CPU now: ${Math.round(lightTemp)}°C`;
+  };
+  void readTemp();
+  lightTempTimer = window.setInterval(() => void readTemp(), 4000);
 }
 
 function renderFans(s: SystemSnapshot): void {
@@ -3615,6 +3961,212 @@ function setFan(id: string, percent: number | null): void {
   );
 }
 
+type FanMode = 'auto' | 'fixed' | 'curve';
+const fanModeOf = (f: FanSnapshot['fans'][number], s: FanSnapshot | null): FanMode => (f.controlId && s?.curves?.[f.controlId] ? 'curve' : f.percent === null ? 'auto' : 'fixed');
+/** Live parts of open curve editors (current temperature marker), keyed by control id. */
+const curveLive = new Map<string, (s: FanSnapshot) => void>();
+
+/** The temperature a new curve follows: the CPU package if there is one, else the hottest sensor. */
+function defaultCurveSensor(s: FanSnapshot): string | null {
+  const t = s.temps.filter((x) => x.celsius !== null && /\/temperature\/\d+$/.test(x.id));
+  return (t.find((x) => /cpu package|package|tctl|tdie/i.test(x.name)) ?? t.find((x) => /cpu/i.test(`${x.hardware} ${x.name}`)) ?? [...t].sort((a, b) => b.celsius! - a.celsius!)[0])?.id ?? null;
+}
+
+async function setFanMode(f: FanSnapshot['fans'][number], mode: FanMode): Promise<void> {
+  const ctl = f.controlId!;
+  fanBusyUntil = Date.now() + 2500;
+  let r: Awaited<ReturnType<typeof api.fans.set>>;
+  if (mode === 'curve') {
+    const sensorId = fanSnap ? defaultCurveSensor(fanSnap) : null;
+    if (!sensorId) return toast('No temperature sensor to follow: LibreHardwareMonitor reports none.', 'error');
+    r = await api.fans.curve(ctl, { sensorId, points: CURVE_PRESETS.balanced.map((p) => [p[0], p[1]] as CurvePoint) });
+  } else {
+    r = await api.fans.set(ctl, mode === 'auto' ? null : Math.round(f.percent ?? 50));
+  }
+  fanBusyUntil = Date.now() + 800;
+  if (!r.ok) return toast(r.error.message, 'error');
+  fanIds = '';
+  renderFanLive(r.data);
+}
+
+/** Drag the points to shape the curve. The dashed line and dot show the temperature now. */
+function curveEditor(f: FanSnapshot['fans'][number], curve: FanCurve, allow: boolean): HTMLElement {
+  const ctl = f.controlId!;
+  const W = 320;
+  const H = 170;
+  const pad = { l: 34, r: 10, t: 10, b: 24 };
+  const T0 = CURVE_LIMITS.minTemp;
+  const T1 = CURVE_LIMITS.maxTemp;
+  const X = (t: number) => pad.l + ((t - T0) / (T1 - T0)) * (W - pad.l - pad.r);
+  const Y = (p: number) => pad.t + (1 - p / 100) * (H - pad.t - pad.b);
+  const fromX = (x: number) => Math.round(T0 + ((x - pad.l) / (W - pad.l - pad.r)) * (T1 - T0));
+  const fromY = (y: number) => Math.round((1 - (y - pad.t) / (H - pad.t - pad.b)) * 100);
+  let pts: CurvePoint[] = curve.points.map((p) => [p[0], p[1]]);
+  let sensorId = curve.sensorId;
+  const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, class: 'curve-svg', role: 'group', 'aria-label': `${f.name || 'Fan'} curve: fan speed by temperature` });
+  for (let i = 0; i <= 4; i++) {
+    const y = Y(i * 25);
+    svg.append(svgEl('line', { x1: pad.l, x2: W - pad.r, y1: y, y2: y, class: 'grid' }));
+    const tx = svgEl('text', { x: pad.l - 6, y: y + 4, class: 'axis', 'text-anchor': 'end' });
+    tx.textContent = `${i * 25}%`;
+    svg.append(tx);
+  }
+  for (let t = 20; t <= 100; t += 20) {
+    const tx = svgEl('text', { x: X(t), y: H - 6, class: 'axis', 'text-anchor': 'middle' });
+    tx.textContent = `${t}°`;
+    svg.append(tx);
+  }
+  const area = svgEl('polygon', { class: 'curve-area' });
+  const line = svgEl('polyline', { class: 'curve-line', fill: 'none' });
+  const nowLine = svgEl('line', { class: 'curve-now', y1: pad.t, y2: H - pad.b });
+  const nowDot = svgEl('circle', { class: 'curve-now-dot', r: 4 });
+  svg.append(area, line, nowLine, nowDot);
+  const handles = svgEl('g', {});
+  svg.append(handles);
+  const readout = el('span', { class: 'curve-readout muted small' });
+  let saveTimer: number | undefined;
+  const save = () => {
+    window.clearTimeout(saveTimer);
+    saveTimer = window.setTimeout(async () => {
+      const r = await api.fans.curve(ctl, { sensorId, points: pts });
+      if (!r.ok) toast(r.error.message, 'error');
+      else renderFanLive(r.data); // same mode, so this updates the card in place (RPM, readout)
+    }, 350);
+  };
+  const live = (s: FanSnapshot) => {
+    const t = s.temps.find((x) => x.id === sensorId)?.celsius ?? null;
+    const fan = s.fans.find((x) => x.controlId === ctl);
+    if (t === null) {
+      nowLine.setAttribute('visibility', 'hidden');
+      nowDot.setAttribute('visibility', 'hidden');
+      readout.textContent = 'The chosen temperature sensor has no reading.';
+      return;
+    }
+    const tc = Math.min(T1, Math.max(T0, t));
+    const pc = curvePercent(pts, t);
+    nowLine.setAttribute('visibility', 'visible');
+    nowDot.setAttribute('visibility', 'visible');
+    nowLine.setAttribute('x1', String(X(tc)));
+    nowLine.setAttribute('x2', String(X(tc)));
+    nowDot.setAttribute('cx', String(X(tc)));
+    nowDot.setAttribute('cy', String(Y(pc)));
+    readout.textContent = `Now ${Math.round(t)}°C → ${pc}%${fan?.rpm ? ` · ${Math.round(fan.rpm)} RPM` : ''}`;
+  };
+  const draw = () => {
+    const xy = pts.map(([t, p]) => `${X(t).toFixed(1)},${Y(p).toFixed(1)}`);
+    const full = [`${X(T0)},${Y(pts[0]![1])}`, ...xy, `${X(T1)},${Y(pts[pts.length - 1]![1])}`];
+    line.setAttribute('points', full.join(' '));
+    area.setAttribute('points', [...full, `${X(T1)},${Y(0)}`, `${X(T0)},${Y(0)}`].join(' '));
+    handles.replaceChildren(
+      ...pts.map(([t, p], i) => {
+        const c = svgEl('circle', { cx: X(t), cy: Y(p), r: 7, class: 'curve-pt', tabindex: allow ? 0 : -1, role: 'slider', 'aria-label': `Point ${i + 1}: ${t}°C at ${p}%`, 'aria-valuenow': p, 'aria-valuetext': `${t}°C, ${p}%`, 'aria-valuemin': 0, 'aria-valuemax': 100, 'data-pt': i });
+        if (allow) wirePoint(c, i);
+        return c;
+      }),
+    );
+    if (fanSnap) live(fanSnap);
+  };
+  const clampPoint = (i: number, t: number, p: number): CurvePoint => {
+    const lo = i > 0 ? pts[i - 1]![0] + 1 : T0;
+    const hi = i < pts.length - 1 ? pts[i + 1]![0] - 1 : T1;
+    return [Math.min(hi, Math.max(lo, t)), Math.min(100, Math.max(0, p))];
+  };
+  const toSvg = (e: PointerEvent) => {
+    const r = svg.getBoundingClientRect();
+    return { x: ((e.clientX - r.left) / r.width) * W, y: ((e.clientY - r.top) / r.height) * H };
+  };
+  function wirePoint(c: SVGElement, i: number): void {
+    c.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      (c as unknown as Element).setPointerCapture((e as PointerEvent).pointerId);
+      fanBusyUntil = Date.now() + 60_000;
+      const move = (ev: Event) => {
+        const q = toSvg(ev as PointerEvent);
+        pts[i] = clampPoint(i, fromX(q.x), fromY(q.y));
+        draw();
+        (handles.children[i] as SVGElement | undefined)?.classList.add('drag');
+      };
+      const up = () => {
+        c.removeEventListener('pointermove', move);
+        fanBusyUntil = Date.now() + 1500;
+        save();
+        draw();
+      };
+      c.addEventListener('pointermove', move);
+      c.addEventListener('pointerup', up, { once: true });
+      c.addEventListener('pointercancel', up, { once: true });
+    });
+    c.addEventListener('keydown', (e) => {
+      const k = (e as KeyboardEvent).key;
+      const d: Record<string, [number, number]> = { ArrowUp: [0, 1], ArrowDown: [0, -1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
+      if (k === 'Delete' || k === 'Backspace') {
+        if (pts.length > CURVE_LIMITS.minPoints) {
+          pts.splice(i, 1);
+          draw();
+          save();
+        }
+        return;
+      }
+      const m = d[k];
+      if (!m) return;
+      e.preventDefault();
+      const step = (e as KeyboardEvent).shiftKey ? 5 : 1;
+      pts[i] = clampPoint(i, pts[i]![0] + m[0] * step, pts[i]![1] + m[1] * step);
+      draw();
+      (handles.children[i] as SVGElement | undefined)?.focus();
+      save();
+    });
+    c.addEventListener('dblclick', () => {
+      if (pts.length <= CURVE_LIMITS.minPoints) return;
+      pts.splice(i, 1);
+      draw();
+      save();
+    });
+  }
+  // Double-click on empty space adds a point there.
+  svg.addEventListener('dblclick', (e) => {
+    if (!allow || (e.target as Element).classList.contains('curve-pt') || pts.length >= CURVE_LIMITS.maxPoints) return;
+    const q = toSvg(e as PointerEvent);
+    const t = fromX(q.x);
+    if (t <= T0 || t >= T1 || pts.some((p) => p[0] === t)) return;
+    pts.push([t, Math.min(100, Math.max(0, fromY(q.y)))]);
+    pts.sort((a, b) => a[0] - b[0]);
+    draw();
+    save();
+  });
+  const src = el('select', { 'aria-label': `Temperature ${f.name || 'the fan'} follows`, class: 'curve-src' });
+  for (const t of fanSnap?.temps ?? []) {
+    if (!/\/temperature\/\d+$/.test(t.id)) continue;
+    src.append(el('option', { value: t.id, text: `${t.hardware ? `${t.hardware}: ` : ''}${t.name}` }));
+  }
+  src.value = sensorId;
+  src.disabled = !allow;
+  src.addEventListener('change', () => {
+    sensorId = src.value;
+    draw();
+    save();
+  });
+  const presetBtns = (Object.keys(CURVE_PRESETS) as CurvePreset[]).map((k) => {
+    const b = button(k[0]!.toUpperCase() + k.slice(1), 'small', () => {
+      pts = CURVE_PRESETS[k].map((p) => [p[0], p[1]]);
+      draw();
+      save();
+    });
+    b.disabled = !allow;
+    return b;
+  });
+  draw();
+  curveLive.set(ctl, live);
+  return el(
+    'div',
+    { class: 'curve-box' },
+    el('label', { class: 'curve-src-row' }, el('span', { class: 'muted small', text: 'Follows' }), src),
+    svg,
+    el('div', { class: 'curve-foot' }, readout, el('div', { class: 'curve-presets' }, ...presetBtns)),
+    el('p', { class: 'muted small curve-help', text: 'Drag a point, or select it and use the arrow keys (Shift for 5 at a time). Double-click to add a point; double-click a point or press Delete to remove it.' }),
+  );
+}
+
 function fanCard(f: FanSnapshot['fans'][number], allow: boolean): HTMLElement {
   const icon = el('span', { class: 'fan-icon', 'aria-hidden': 'true' });
   icon.innerHTML = FAN_ICON;
@@ -3623,7 +4175,24 @@ function fanCard(f: FanSnapshot['fans'][number], allow: boolean): HTMLElement {
     el('div', { class: 'fan-head' }, icon, el('div', { class: 'body' }, el('strong', { class: 'fan-name', text: f.name || 'Fan' }), el('span', { class: 'muted small', text: f.hardware })), el('span', { class: `fan-status ${st.cls}`, text: st.text })),
     el('div', { class: 'fan-rpm' }, el('b', { text: f.rpm === null ? '—' : `${Math.round(f.rpm)}` }), el('span', { text: 'RPM' })),
   ];
+  const mode = fanModeOf(f, fanSnap);
   if (f.controlId) {
+    const modes = el('div', { class: 'fan-modes', role: 'group', 'aria-label': `${f.name || 'Fan'} control` });
+    for (const [m, label, tip] of [['auto', 'Auto', 'The motherboard / BIOS decides'], ['fixed', 'Fixed', 'One speed you choose'], ['curve', 'Curve', 'Speed follows a temperature']] as const) {
+      const b = button(label, 'small', () => {
+        if (m !== mode) void setFanMode(f, m);
+      });
+      b.setAttribute('aria-pressed', String(m === mode));
+      b.setAttribute('data-mode', m);
+      b.title = tip;
+      b.disabled = !allow;
+      modes.append(b);
+    }
+    kids.push(modes);
+  }
+  if (f.controlId && mode === 'curve' && fanSnap?.curves?.[f.controlId]) {
+    kids.push(curveEditor(f, fanSnap.curves[f.controlId]!, allow));
+  } else if (f.controlId) {
     const ctl = f.controlId;
     const out = el('output', { class: 'fan-pct', text: f.percent === null ? 'Auto' : `${Math.round(f.percent)}%` });
     const range = el('input', { type: 'range', min: 0, max: 100, step: 1, 'aria-label': `${f.name || 'Fan'} speed`, 'data-fan-range': ctl });
@@ -3634,23 +4203,13 @@ function fanCard(f: FanSnapshot['fans'][number], allow: boolean): HTMLElement {
       out.textContent = `${range.value}%`;
       range.style.setProperty('--hi', `${range.value}%`);
       range.parentElement?.classList.remove('auto');
-      auto.setAttribute('aria-pressed', 'false');
       setFan(ctl, Number(range.value));
     });
-    const auto = button('Auto', 'small', () => {
-      out.textContent = 'Auto';
-      auto.setAttribute('aria-pressed', 'true');
-      auto.parentElement?.classList.add('auto');
-      setFan(ctl, null);
-    });
-    auto.disabled = !allow;
-    auto.title = 'Hand this fan back to the motherboard / BIOS curve';
-    auto.setAttribute('aria-pressed', String(f.percent === null));
-    kids.push(el('div', { class: `fan-ctl${f.percent === null ? ' auto' : ''}` }, range, out, auto));
+    kids.push(el('div', { class: `fan-ctl${f.percent === null ? ' auto' : ''}` }, range, out));
   } else {
     kids.push(el('p', { class: 'muted small', text: 'Speed shown only: this fan has no controllable header (it may be on a hub or the PSU).' }));
   }
-  const card = el('div', { class: `fan-card ${st.cls}`, 'data-fan': f.id }, ...kids);
+  const card = el('div', { class: `fan-card ${st.cls}${mode === 'curve' ? ' has-curve' : ''}`, 'data-fan': f.id }, ...kids);
   card.style.setProperty('--spin', spinFor(f.rpm));
   return card;
 }
@@ -3704,13 +4263,14 @@ function renderFanLive(s: FanSnapshot): void {
   const spinning = s.fans.filter((f) => (f.rpm ?? 0) > 0).length;
   badge.className = `badge ${s.fans.length ? 'ok' : 'warn'}`;
   badge.textContent = s.fans.length ? `${spinning}/${s.fans.length} spinning · ${controllable} adjustable` : 'No fans reported';
-  const ids = s.fans.map((f) => f.id).join('|') + `#${allow}`;
+  const ids = s.fans.map((f) => `${f.id}:${fanModeOf(f, s)}`).join('|') + `#${allow}`;
   if (ids === fanIds && body.querySelector('.fan-grid')) {
     for (const f of s.fans) {
       const card = body.querySelector<HTMLElement>(`.fan-card[data-fan="${CSS.escape(f.id)}"]`);
       if (!card) continue;
       const st = fanStatus(f);
-      card.className = `fan-card ${st.cls}`;
+      card.className = `fan-card ${st.cls}${fanModeOf(f, s) === 'curve' ? ' has-curve' : ''}`;
+      if (f.controlId) curveLive.get(f.controlId)?.(s);
       card.style.setProperty('--spin', spinFor(f.rpm));
       card.querySelector('.fan-rpm b')!.textContent = f.rpm === null ? '—' : `${Math.round(f.rpm)}`;
       const stEl = card.querySelector('.fan-status')!;
@@ -3724,10 +4284,12 @@ function renderFanLive(s: FanSnapshot): void {
       const out = card.querySelector('.fan-pct');
       if (out && document.activeElement !== range) out.textContent = f.percent === null ? 'Auto' : `${Math.round(f.percent)}%`;
       card.querySelector('.fan-ctl')?.classList.toggle('auto', f.percent === null);
-      card.querySelector('.fan-ctl .btn')?.setAttribute('aria-pressed', String(f.percent === null));
+      card.querySelector('.fan-modes [data-mode="auto"]')?.setAttribute('aria-pressed', String(fanModeOf(f, s) === 'auto'));
+      card.querySelector('.fan-modes [data-mode="fixed"]')?.setAttribute('aria-pressed', String(fanModeOf(f, s) === 'fixed'));
     }
   } else {
     fanIds = ids;
+    curveLive.clear();
     body.replaceChildren(...[
       s.fans.length
         ? el('div', { class: 'fan-grid' }, ...s.fans.map((f) => fanCard(f, allow)))
@@ -6872,7 +7434,7 @@ function wireExtras(): void {
 // ------------------------------------------------------------ speed test ---
 
 let speedState: SpeedState | null = null;
-let linkRes: LinkDiag[] | null = null;
+let linkRes: LinkReport | null = null;
 const GAUGE_LEN = 80 * 1.5 * Math.PI; // 270° arc, r = 80
 const live: { down: number | null; up: number | null; ping: number | null } = { down: null, up: null, ping: null };
 
@@ -6994,55 +7556,198 @@ async function startSpeed(): Promise<void> {
   if (!r) setSpeedRunning(false);
 }
 
+// ----- Ethernet & Wi-Fi check: live view while it runs, then the report -----
+
+/** While the check runs: elapsed time, steps, and each ping drawn as it comes back. */
+let linkLive: { started: number; phase: LinkProgress['phase']; total: number; net: boolean; router: (number | null)[]; internet: (number | null)[]; timer: number } | null = null;
+const LINK_SECONDS = 21;
+
+function pingBars(series: (number | null)[], total: number, label: string, cls = ''): HTMLElement {
+  const got = series.filter((v): v is number => v !== null);
+  const top = Math.max(5, ...got) * 1.15;
+  const bars = Array.from({ length: total }, (_, i) => {
+    const v = series[i];
+    if (i >= series.length) return el('span', { class: 'pb wait' });
+    if (v === null || v === undefined) return el('span', { class: 'pb lost', title: `Ping ${i + 1}: no reply` });
+    const b = el('span', { class: 'pb', title: `Ping ${i + 1}: ${v} ms` });
+    b.style.height = `${Math.max(6, (v / top) * 100)}%`;
+    return b;
+  });
+  const avg = got.length ? Math.round((got.reduce((a, b) => a + b, 0) / got.length) * 10) / 10 : null;
+  const lost = series.filter((v) => v === null).length;
+  return el(
+    'div',
+    { class: `ping-chart ${cls}`, role: 'img', 'aria-label': `${label}: ${series.length} of ${total} pings, ${avg === null ? 'no replies' : `average ${avg} ms`}, ${lost} lost` },
+    el('div', { class: 'ping-chart-head' }, el('strong', { text: label }), el('span', { class: 'muted small', text: series.length ? `${avg === null ? '—' : `${avg} ms`} · ${lost} lost · ${series.length}/${total}` : 'Waiting…' })),
+    el('div', { class: 'ping-bars', 'aria-hidden': 'true' }, ...bars),
+  );
+}
+
+function renderLinkLive(): void {
+  const L = linkLive;
+  if (!L) return;
+  const elapsed = (Date.now() - L.started) / 1000;
+  const pingFrac = L.total ? (L.router.length + L.internet.length) / (L.total * (L.net ? 2 : 1)) : 0;
+  const frac = L.phase === 'adapters' ? Math.min(0.08, elapsed / LINK_SECONDS) : L.phase === 'dns' ? 0.95 : L.phase === 'done' ? 1 : Math.max(0.08, Math.min(0.94, Math.max(pingFrac, elapsed / LINK_SECONDS)));
+  const step = (key: string, title: string, state: 'done' | 'now' | 'wait', note: string) =>
+    el('li', { class: `lk-step ${state}`, 'data-step': key }, el('span', { class: 'lk-step-dot', 'aria-hidden': 'true' }), el('span', { text: title }), el('span', { class: 'muted small', text: note }));
+  const order: LinkProgress['phase'][] = ['adapters', 'pings', 'dns', 'done'];
+  const at = order.indexOf(L.phase);
+  const st = (p: LinkProgress['phase']) => (order.indexOf(p) < at ? 'done' : order.indexOf(p) === at ? 'now' : 'wait');
+  const bar = el('div', { class: 'lk-progress', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': Math.round(frac * 100), 'aria-label': 'Connection check progress' }, el('i'));
+  (bar.firstElementChild as HTMLElement).style.width = `${(frac * 100).toFixed(1)}%`;
+  $('lk-body').replaceChildren(
+    el(
+      'div',
+      { class: 'lk-live', 'aria-live': 'polite' },
+      el('div', { class: 'lk-live-head' }, el('span', { class: 'lk-pulse', 'aria-hidden': 'true' }), el('strong', { text: 'Checking your connection' }), el('span', { class: 'muted small lk-elapsed', text: `${Math.floor(elapsed)} s of about ${LINK_SECONDS} s` })),
+      bar,
+      el(
+        'ol',
+        { class: 'lk-steps' },
+        step('adapters', 'Reading your network adapters', st('adapters'), 'link speed, duplex, errors, driver, power saving'),
+        step('pings', L.net ? 'Pinging your router and the internet' : 'Pinging your router', st('pings'), L.net ? `${L.router.length}/${L.total} router · ${L.internet.length}/${L.total} internet` : `${L.router.length}/${L.total}`),
+        L.net ? step('dns', 'Timing name lookups (DNS)', st('dns'), 'five well-known sites') : null,
+      ),
+      el('div', { class: 'lk-charts' }, pingBars(L.router, L.total, 'Your router'), L.net ? pingBars(L.internet, L.total, 'Internet (Cloudflare)', 'net') : null),
+    ),
+  );
+}
+
+function onLinkProgress(p: LinkProgress): void {
+  const L = linkLive;
+  if (!L) return;
+  L.phase = p.phase;
+  if (p.total) L.total = p.total;
+  if (p.internet !== undefined) L.net = p.internet;
+  if (p.phase === 'pings' && p.target && p.index !== undefined) {
+    const arr = p.target === 'router' ? L.router : L.internet;
+    arr[p.index] = p.ms ?? null;
+  }
+  renderLinkLive();
+}
+
+function wifiBars(pct: number | null): HTMLElement {
+  const n = pct === null ? 0 : pct >= 80 ? 4 : pct >= 60 ? 3 : pct >= 40 ? 2 : 1;
+  return el('span', { class: 'wifi-bars', 'aria-label': `Signal ${pct ?? '—'}%` }, ...[1, 2, 3, 4].map((i) => el('i', { class: i <= n ? 'on' : '' })));
+}
+
 function renderLink(): void {
-  const list = linkRes;
+  const rep = linkRes;
   const body = $('lk-body');
   const badge = $('lk-badge');
-  if (!list) return;
+  if (!rep) return;
+  const list = rep.adapters;
   if (!list.length) {
     badge.className = 'badge warn';
     badge.textContent = 'No connection';
     body.replaceChildren(el('p', { class: 'muted', text: 'No connected network adapter was found.' }));
     return;
   }
-  const worst = list.flatMap((a) => a.checks).reduce((w, c) => (c.level === 'bad' ? 'bad' : c.level === 'warn' && w !== 'bad' ? 'warn' : w), 'good' as string);
+  const all = [...list.flatMap((a) => a.checks), ...rep.checks];
+  const worst = all.reduce((w, c) => (c.level === 'bad' ? 'bad' : c.level === 'warn' && w !== 'bad' ? 'warn' : w), 'good' as string);
   badge.className = `badge ${worst === 'bad' ? 'bad' : worst === 'warn' ? 'warn' : 'ok'}`;
   badge.textContent = worst === 'bad' ? 'Problems found' : worst === 'warn' ? 'Could be better' : 'Healthy';
-  body.replaceChildren(
-    ...list.map((a) =>
+  const main = list.find((a) => a.gatewayPing) ?? list[0]!;
+  const gp = main.gatewayPing;
+  const net = rep.internet;
+  const ring = el('div', { class: 'score-ring sm' });
+  scoreRing(ring, rep.score, 'health');
+  const verdict = worst === 'bad' ? 'Something is hurting your connection. See the red items below.' : worst === 'warn' ? 'Works, with a few things that could be better.' : 'Your connection looks healthy for gaming.';
+  const tile = (k: string, v: string, u: string, sub: string, cls = '') => el('div', { class: `lk-tile ${cls}` }, el('span', { class: 'k', text: k }), el('div', { class: 'v' }, el('b', { text: v }), el('span', { class: 'u', text: u })), el('span', { class: 'muted small', text: sub }));
+  const speedOf = (a: LinkDiag) => (a.kind === 'wifi' && a.wifi?.rxMbps ? a.wifi.rxMbps : a.linkMbps);
+  const sp = speedOf(main);
+  const tiles = el(
+    'div',
+    { class: 'lk-tiles' },
+    tile(main.kind === 'wifi' ? 'Wi-Fi rate' : 'Link', sp === null ? '—' : sp >= 1000 ? String(sp / 1000) : String(sp), sp !== null && sp >= 1000 ? 'Gbps' : 'Mbps', main.kind === 'wifi' ? `${main.wifi?.band ?? ''}${main.wifi?.signalPct != null ? ` · signal ${main.wifi.signalPct}%` : ''}` : main.fullDuplex === false ? 'half duplex' : 'full duplex'),
+    tile('Router', gp?.avgMs != null ? String(gp.avgMs) : '—', 'ms', gp ? `${gp.jitterMs ?? 0} ms jitter · ${gp.lossPct}% loss` : 'no gateway', gp && gp.lossPct > 0 ? 'warn' : ''),
+    tile('Internet', net?.avgMs != null ? String(net.avgMs) : '—', 'ms', net ? `${net.jitterMs ?? 0} ms jitter · ${net.lossPct}% loss` : rep.skipped ? 'skipped in test mode' : 'not checked', net && net.lossPct > 0 ? 'warn' : ''),
+    tile('DNS', rep.dns?.ms != null ? String(rep.dns.ms) : '—', 'ms', rep.dns ? `median of ${rep.dns.lookups} lookups` : rep.skipped ? 'skipped in test mode' : 'not checked', rep.dns && rep.dns.ms !== null && rep.dns.ms > 120 ? 'warn' : ''),
+  );
+  const charts = el('div', { class: 'lk-charts' }, gp?.series ? pingBars(gp.series, Math.max(gp.series.length, 1), 'Your router') : null, net?.series ? pingBars(net.series, Math.max(net.series.length, 1), 'Internet (Cloudflare)', 'net') : null);
+  const checkList = (checks: LinkDiag['checks']) => el('ul', { class: 'check-list' }, ...checks.map((c) => el('li', { class: c.level }, el('span', { class: 'dot', 'aria-hidden': 'true' }), el('div', {}, el('strong', { text: c.title }), el('span', { class: 'muted small', text: c.detail })))));
+  const cards = list.map((a) => {
+    const d = a.details;
+    const row = (k: string, v: string | Node | null) => (v === null || v === '' ? null : el('div', { class: 'lk-dl-row' }, el('dt', { text: k }), el('dd', {}, v)));
+    const dl = el(
+      'dl',
+      { class: 'lk-dl' },
+      ...([
+        row('Adapter', a.description),
+        row('Driver', [a.driver, d?.driverProvider, d?.driverDate].filter(Boolean).join(' · ')),
+        a.kind === 'wifi' && a.wifi ? row('Signal', el('span', { class: 'lk-sig' }, wifiBars(a.wifi.signalPct), ` ${a.wifi.signalPct ?? '—'}%`)) : null,
+        a.kind === 'wifi' && a.wifi ? row('Band', [a.wifi.band, a.wifi.channel ? `channel ${a.wifi.channel}` : null, a.wifi.radio].filter(Boolean).join(' · ')) : null,
+        a.kind === 'wifi' && a.wifi ? row('Rate', `${a.wifi.rxMbps ?? '—'} down / ${a.wifi.txMbps ?? '—'} up Mbps`) : null,
+        a.kind === 'wifi' && a.wifi?.security ? row('Security', a.wifi.security) : null,
+        a.kind === 'ethernet' ? row('Duplex', a.fullDuplex === null ? '—' : a.fullDuplex ? 'Full' : 'Half') : null,
+        d ? row('MTU', d.mtu === null ? '—' : String(d.mtu)) : null,
+        d ? row('IP address', d.dhcp === null ? '—' : d.dhcp ? 'Automatic (DHCP)' : 'Set by hand') : null,
+        d?.dns.length ? row('DNS servers', d.dns.map((s) => `${s.name} (${s.ip})`).join(', ')) : null,
+        d ? row('Power saving', d.powerSaving === null ? 'Not reported' : d.powerSaving ? 'Windows may turn it off' : 'Off') : null,
+        d ? row('Traffic', `${d.packets.toLocaleString()} packets · ${d.errors} error${d.errors === 1 ? '' : 's'} · ${d.discarded} dropped`) : null,
+      ] as (HTMLElement | null)[]).filter((n): n is HTMLElement => n !== null),
+    );
+    const settings = d?.settings.length
+      ? el('details', { class: 'lk-settings' }, el('summary', { text: `Adapter settings (${d.settings.length})` }), el('dl', { class: 'lk-dl' }, ...d.settings.map((s) => el('div', { class: 'lk-dl-row' }, el('dt', { text: s.name }), el('dd', { text: s.value || '—' })))))
+      : null;
+    return el(
+      'div',
+      { class: 'link-card' },
       el(
         'div',
-        { class: 'link-card' },
-        el(
-          'div',
-          { class: 'link-top' },
-          el('span', { class: `link-kind ${a.kind}`, text: a.kind === 'wifi' ? 'Wi-Fi' : 'Ethernet' }),
-          el('div', { class: 'body' }, el('strong', { text: a.wifi?.ssid ?? a.name }), el('span', { class: 'muted small', text: a.description })),
-          el('div', { class: 'link-nums' }, el('b', { text: a.kind === 'wifi' && a.wifi?.rxMbps ? `${a.wifi.rxMbps} Mbps` : a.linkMbps ? (a.linkMbps >= 1000 ? `${a.linkMbps / 1000} Gbps` : `${a.linkMbps} Mbps`) : '—' }), el('span', { class: 'muted small', text: a.gatewayPing?.avgMs != null ? `router ${a.gatewayPing.avgMs} ms · ${a.gatewayPing.lossPct}% loss` : 'link' })),
-        ),
-        el('ul', { class: 'check-list' }, ...a.checks.map((c) => el('li', { class: c.level }, el('span', { class: 'dot', 'aria-hidden': 'true' }), el('div', {}, el('strong', { text: c.title }), el('span', { class: 'muted small', text: c.detail }))))),
+        { class: 'link-top' },
+        el('span', { class: `link-kind ${a.kind}`, text: a.kind === 'wifi' ? 'Wi-Fi' : 'Ethernet' }),
+        el('div', { class: 'body' }, el('strong', { text: a.wifi?.ssid ?? a.name }), el('span', { class: 'muted small', text: a.description })),
+        el('div', { class: 'link-nums' }, el('b', { text: speedOf(a) ? (speedOf(a)! >= 1000 ? `${speedOf(a)! / 1000} Gbps` : `${speedOf(a)} Mbps`) : '—' }), el('span', { class: 'muted small', text: a.score !== undefined ? `health ${a.score}` : 'link' })),
       ),
-    ),
+      dl,
+      settings,
+      checkList(a.checks),
+    );
+  });
+  body.replaceChildren(
+    ...([
+      el('div', { class: 'lk-summary' }, ring, el('div', {}, el('strong', { text: verdict }), el('span', { class: 'muted small', text: `Checked ${new Date(rep.checkedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` }))),
+      tiles,
+      charts,
+      rep.checks.length ? el('div', { class: 'lk-net-checks' }, el('h3', { text: 'Beyond your router' }), checkList(rep.checks)) : null,
+      ...cards,
+      rep.skipped ? el('p', { class: 'muted small', text: rep.skipped }) : null,
+    ] as (HTMLElement | null)[]).filter((n): n is HTMLElement => n !== null),
   );
+}
+
+async function runLinkCheck(): Promise<void> {
+  const b = $<HTMLButtonElement>('lk-run');
+  if (linkLive) return;
+  b.disabled = true;
+  b.textContent = 'Checking…';
+  $('lk-badge').className = 'badge accent';
+  $('lk-badge').textContent = 'Checking…';
+  linkLive = { started: Date.now(), phase: 'adapters', total: 20, net: true, router: [], internet: [], timer: 0 };
+  linkLive.timer = window.setInterval(renderLinkLive, 500);
+  renderLinkLive();
+  const r = await run(api.speed.link());
+  window.clearInterval(linkLive.timer);
+  linkLive = null;
+  b.disabled = false;
+  b.textContent = 'Check again';
+  if (r) linkRes = r;
+  if (linkRes) renderLink();
+  else {
+    $('lk-badge').className = 'badge';
+    $('lk-badge').textContent = 'Not checked';
+    $('lk-body').replaceChildren(el('p', { class: 'muted small', text: 'The check didn\'t finish. Try again.' }));
+  }
 }
 
 function wireNetworkPage(): void {
   $('sp-start').addEventListener('click', () => void startSpeed());
   $('sp-cancel').addEventListener('click', () => void run(api.speed.cancel()));
   api.speed.onProgress(onSpeedProgress);
-  $('lk-run').addEventListener('click', async () => {
-    const b = $<HTMLButtonElement>('lk-run');
-    b.disabled = true;
-    b.classList.add('working');
-    b.textContent = 'Checking… (about 20 s)';
-    $('lk-badge').textContent = 'Checking…';
-    const r = await run(api.speed.link());
-    b.disabled = false;
-    b.classList.remove('working');
-    b.textContent = 'Check again';
-    if (r) linkRes = r;
-    renderLink();
-  });
+  api.speed.onLink(onLinkProgress);
+  $('lk-run').addEventListener('click', () => void runLinkCheck());
 }
 
 // ------------------------------------------------------- browser + AI ---

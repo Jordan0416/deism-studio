@@ -209,9 +209,24 @@ export const NEUTRAL_COLOR: DisplayColor = Object.freeze({ brightness: 0, contra
 
 export interface RgbDevice {
   index: number;
+  /** Stable across restarts (name + serial or location, hashed); keys the device's lighting settings. */
+  key: string;
   name: string;
   type: string;
   leds: number;
+  /** Zones in LED order (zones with no LEDs left out). */
+  zones: { name: string; leds: number }[];
+}
+
+/** OpenRGB on this PC: found, running, being installed or started. */
+export interface OpenRgbApp {
+  installed: boolean;
+  running: boolean;
+  busy: 'installing' | 'starting' | null;
+  /** Last install/start problem. */
+  error: string | null;
+  /** Test mode: install and start are simulated. */
+  dryRun: boolean;
 }
 
 export interface RgbStatus {
@@ -219,6 +234,10 @@ export interface RgbStatus {
   error: string | null;
   devices: RgbDevice[];
   serverVersion: number | null;
+  lighting: import('./lighting').LightingConfig;
+  app: OpenRgbApp;
+  /** A game profile's colour is showing (the lighting comes back when the game closes). */
+  gameColor: string | null;
 }
 
 /** A Windows playback or recording device (Core Audio endpoint). */
@@ -270,6 +289,8 @@ export interface FanSnapshot {
   temps: { id: string; name: string; hardware: string; celsius: number | null }[];
   /** Speeds the user chose (control id → percent); re-applied after restarts. */
   saved: Record<string, number>;
+  /** Fans following a temperature curve (control id → curve). */
+  curves?: Record<string, import('./fancurve').FanCurve>;
   /** LibreHardwareMonitor set up by Deism Studio (installed, starts with Windows). */
   helper?: FanHelperState;
 }
@@ -798,6 +819,18 @@ export interface SpeedResult {
   goodFor: string[];
 }
 
+export interface PingSummary {
+  avgMs: number | null;
+  lossPct: number;
+  jitterMs: number | null;
+  minMs?: number | null;
+  maxMs?: number | null;
+  /** Each ping in order: milliseconds, or null when it got no reply. */
+  series?: (number | null)[];
+}
+
+export type LinkCheck = { level: 'good' | 'warn' | 'bad' | 'info'; title: string; detail: string };
+
 export interface LinkDiag {
   name: string;
   description: string;
@@ -806,9 +839,50 @@ export interface LinkDiag {
   fullDuplex: boolean | null;
   driver: string | null;
   gateway: string | null;
-  gatewayPing: { avgMs: number | null; lossPct: number; jitterMs: number | null } | null;
-  wifi: { ssid: string | null; signalPct: number | null; band: string | null; rxMbps: number | null } | null;
-  checks: { level: 'good' | 'warn' | 'bad' | 'info'; title: string; detail: string }[];
+  gatewayPing: PingSummary | null;
+  wifi: { ssid: string | null; signalPct: number | null; band: string | null; rxMbps: number | null; txMbps?: number | null; channel?: number | null; radio?: string | null; security?: string | null } | null;
+  checks: LinkCheck[];
+  /** 0–100 from the checks (a problem costs 25, a "could be better" 8). */
+  score?: number;
+  details?: {
+    driverDate: string | null;
+    driverProvider: string | null;
+    mtu: number | null;
+    dhcp: boolean | null;
+    /** "Allow the computer to turn off this device to save power". */
+    powerSaving: boolean | null;
+    dns: { ip: string; name: string }[];
+    /** Adapter settings that matter for games (Interrupt Moderation, Flow Control, …). */
+    settings: { name: string; value: string }[];
+    packets: number;
+    errors: number;
+    discarded: number;
+  };
+}
+
+/** Ethernet & Wi-Fi check: every connected adapter, plus the internet and DNS beyond the router. */
+export interface LinkReport {
+  checkedAt: string;
+  adapters: LinkDiag[];
+  /** Pings to a public server (Cloudflare 1.1.1.1), to tell home-network problems from provider ones. */
+  internet: (PingSummary & { target: string; name: string }) | null;
+  /** How long name lookups (DNS) take, median of a few well-known names. */
+  dns: { ms: number | null; lookups: number; failed: number } | null;
+  checks: LinkCheck[];
+  score: number;
+  /** Why parts were left out (test mode). */
+  skipped: string | null;
+}
+
+/** Live progress while the check runs (about 20 seconds). */
+export interface LinkProgress {
+  phase: 'adapters' | 'pings' | 'dns' | 'done';
+  /** Sent with the first 'pings' progress: whether the internet is pinged too. */
+  internet?: boolean;
+  target?: 'router' | 'internet';
+  index?: number;
+  total?: number;
+  ms?: number | null;
 }
 
 export interface SpeedState {

@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { diagnose, linkDiagnostics, parsePing, parseWlan, runSpeedTest, scoreSpeed, SpeedHistory } from '../src/main/system/speedtest';
+import { diagnose, dnsName, internetChecks, linkDiagnostics, linkScore, parsePing, parseWlan, pingLine, runSpeedTest, scoreSpeed, SpeedHistory, streamPing, summarizePings } from '../src/main/system/speedtest';
 import { AiBridge, TOOLS } from '../src/main/ai/bridge';
 import type { BrowserManager } from '../src/main/browser';
 
@@ -111,11 +111,58 @@ describe('link diagnostics', () => {
 
   it('reads Wi-Fi details and warns about weak 2.4 GHz', () => {
     const w = parseWlan('    SSID                   : HomeNet\n    Channel                : 6\n    Receive rate (Mbps)    : 144.4\n    Signal                 : 48%\n');
-    expect(w).toEqual({ ssid: 'HomeNet', signalPct: 48, band: '2.4 GHz', rxMbps: 144.4 });
+    expect(w).toEqual({ ssid: 'HomeNet', signalPct: 48, band: '2.4 GHz', rxMbps: 144.4, txMbps: null, channel: 6, radio: null, security: null });
     const d = diagnose({ ...eth, media: 'Native 802.11', desc: 'Intel Wi-Fi 6' }, { avgMs: 25, lossPct: 0, jitterMs: 8 }, w, null);
     expect(d.kind).toBe('wifi');
     expect(d.checks.map((c) => c.title)).toEqual(expect.arrayContaining(['Signal 48%', 'Connected on 2.4 GHz', 'Router replies in 25 ms']));
   });
+});
+
+describe('connection check details', () => {
+  const eth = { name: 'Ethernet', desc: 'Realtek PCIe 2.5GbE', media: '802.3', linkBps: 1e9, fullDuplex: true, driver: '1.0', gateway: '192.168.1.1', rx: 1e6, rxErr: 0, rxDisc: 0, tx: 1e6, txErr: 0, txDisc: 0, eee: 'Disabled', speedDuplex: 'Auto Negotiation' };
+
+  it('reads each ping line in any language, and sums a series up', () => {
+    expect(pingLine('Reply from 192.168.1.1: bytes=32 time<1ms TTL=64')).toBe(1);
+    expect(pingLine('Antwort von 1.1.1.1: Bytes=32 Zeit=14ms TTL=57')).toBe(14);
+    expect(pingLine('Request timed out.')).toBeNull();
+    expect(pingLine('Reply from 192.168.1.10: Destination host unreachable.')).toBeNull();
+    expect(summarizePings([10, 12, null, 14])).toEqual({ avgMs: 12, lossPct: 25, jitterMs: 2, minMs: 10, maxMs: 14, series: [10, 12, null, 14] });
+    expect(summarizePings([null, null], 2)).toMatchObject({ avgMs: null, lossPct: 100, jitterMs: null });
+  });
+
+  it('names DNS servers', () => {
+    expect(dnsName('1.1.1.1', null)).toBe('Cloudflare');
+    expect(dnsName('8.8.4.4', null)).toBe('Google');
+    expect(dnsName('192.168.1.1', '192.168.1.1')).toBe('Your router');
+    expect(dnsName('192.168.1.5', '192.168.1.1')).toBe('A device on your network');
+    expect(dnsName('80.10.246.2', '192.168.1.1')).toBe('Probably your internet provider');
+  });
+
+  it('adds details: power saving, old driver, low MTU, DNS servers, adapter settings, score', () => {
+    const d = diagnose({ ...eth, driverDate: '2018-03-01', driverProvider: 'Realtek', mtu: 1300, dhcp: 'Enabled', powerSave: 'Enabled', dns: ['192.168.1.1', '1.1.1.1'], adv: [{ k: 'Interrupt Moderation', v: 'Enabled' }] }, { avgMs: 0.5, lossPct: 0, jitterMs: 0.1 }, null, null, new Date('2026-12-01'));
+    const t = d.checks.map((c) => `${c.level}:${c.title}`);
+    expect(t).toEqual(expect.arrayContaining(['info:Windows may switch this adapter off to save power', 'info:Driver from 2018', 'warn:MTU is 1300']));
+    expect(d.details).toMatchObject({ driverDate: '2018-03-01', driverProvider: 'Realtek', mtu: 1300, dhcp: true, powerSaving: true, dns: [{ ip: '192.168.1.1', name: 'Your router' }, { ip: '1.1.1.1', name: 'Cloudflare' }], settings: [{ name: 'Interrupt Moderation', value: 'Enabled' }], packets: 2000000, errors: 0 });
+    expect(d.score).toBe(92); // one warning
+    expect(linkScore([{ level: 'bad' }, { level: 'warn' }, { level: 'good' }])).toBe(67);
+  });
+
+  it('tells home-network problems from provider ones, and checks DNS', () => {
+    const after = internetChecks(0, { avgMs: 20, lossPct: 10, jitterMs: 2 }, { ms: 30, lookups: 5, failed: 0 });
+    expect(after.map((c) => `${c.level}:${c.title}`)).toEqual(['bad:10% packet loss after your router', 'good:Internet ping 20 ms', 'good:Name lookups in 30 ms']);
+    const home = internetChecks(5, { avgMs: 80, lossPct: 5, jitterMs: 12 }, { ms: 300, lookups: 5, failed: 1 });
+    expect(home.map((c) => c.title)).toEqual(['5% packet loss to the internet', 'Internet ping 80 ms', 'Internet ping jumps around (12 ms jitter)', 'Slow name lookups (300 ms)']);
+    expect(internetChecks(0, { avgMs: null, lossPct: 100, jitterMs: null }, { ms: null, lookups: 5, failed: 5 }).map((c) => c.level)).toEqual(['bad', 'bad']);
+  });
+
+  it.skipIf(process.platform !== 'win32')('pings live, one reply at a time (this PC, 127.0.0.1)', async () => {
+    const seen: number[] = [];
+    const r = await streamPing('127.0.0.1', 3, (i) => seen.push(i));
+    expect(seen).toEqual([0, 1, 2]);
+    expect(r.series).toHaveLength(3);
+    expect(r.lossPct).toBe(0);
+    expect(await streamPing('not an ip', 3, () => undefined)).toMatchObject({ lossPct: 100, series: [] });
+  }, 20_000);
 });
 
 describe('AI bridge (HTTP + MCP)', () => {

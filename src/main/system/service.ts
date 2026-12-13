@@ -25,13 +25,16 @@ import {
 import { AppError } from '../errors';
 import { POWER_BALANCED, POWER_HIGH, type SystemBackend } from './backend';
 import { type InstalledEntry, matchVendors } from './vendors';
+import { DEFAULT_LIGHTING, type LightingConfig, cleanLighting } from '../../shared/lighting';
+import { LightingEngine } from '../rgb/lighting';
+import type { OpenRgbAppControl } from '../rgb/openrgb-app';
 
 export interface RgbProvider {
   readonly connected: boolean;
   serverVersion: number | null;
   connect(): Promise<void>;
   devices(): Promise<(RgbDevice & { colors: [number, number, number][] })[]>;
-  setColors(device: number, colors: [number, number, number][]): void;
+  setColors(device: number, colors: [number, number, number][], customMode?: boolean): void;
   close(): void;
 }
 
@@ -196,21 +199,29 @@ interface PersistedSystem {
   origVibrance: number[] | null;
   /** NVIDIA hue angles before Deism Studio first changed them. */
   origHue: number[] | null;
-  /** RGB colour chosen on the System page; re-applied when OpenRGB connects. */
-  rgbColor: string | null;
+  /** Lighting chosen on the Lighting page; started again when OpenRGB connects. */
+  lighting: LightingConfig;
   /** Reconnect to OpenRGB automatically on start. */
   rgbAuto: boolean;
   /** What the user switched each tweak to; re-applied on start if Windows reset it. */
   chosen: Partial<Record<TweakId, boolean>>;
 }
 
-const EMPTY_STATE = (): PersistedSystem => ({ originals: {}, originalPlan: null, baseColor: null, origVibrance: null, origHue: null, rgbColor: null, rgbAuto: false, chosen: {} });
+const EMPTY_STATE = (): PersistedSystem => ({ originals: {}, originalPlan: null, baseColor: null, origVibrance: null, origHue: null, lighting: { ...DEFAULT_LIGHTING, devices: {} }, rgbAuto: false, chosen: {} });
 const TWEAK_ID_LIST: readonly TweakId[] = TWEAKS.map((t) => t.id);
 const boolMap = (v: unknown): Partial<Record<TweakId, boolean>> => {
   const out: Partial<Record<TweakId, boolean>> = {};
   if (typeof v === 'object' && v) for (const id of TWEAK_ID_LIST) if (typeof (v as Record<string, unknown>)[id] === 'boolean') out[id] = (v as Record<TweakId, boolean>)[id];
   return out;
 };
+
+/** Lighting from the state file; an older file's single RGB colour becomes a Static lighting. */
+function loadLighting(o: Record<string, unknown>): LightingConfig {
+  const l = cleanLighting(o.lighting);
+  if (l) return l;
+  const old = typeof o.rgbColor === 'string' && /^#[0-9a-f]{6}$/i.test(o.rgbColor) ? o.rgbColor.toLowerCase() : null;
+  return { ...DEFAULT_LIGHTING, devices: {}, ...(old ? { active: true, color: old } : {}) };
+}
 
 export class SystemService {
   private specs: PcSpecs | null = null;
@@ -224,6 +235,16 @@ export class SystemService {
   private rgbError: string | null = null;
   private rgbDevices: (RgbDevice & { colors: [number, number, number][] })[] = [];
   private savedRgb: Map<number, [number, number, number][]> | null = null;
+  /** A game profile's colour, shown instead of the lighting while the game runs. */
+  private gameColor: string | null = null;
+  private appBusy: 'installing' | 'starting' | null = null;
+  private appError: string | null = null;
+  private appSeen = { installed: false, running: false };
+  private readonly lights = new LightingEngine({
+    client: () => this.rgb,
+    devices: () => this.rgbDevices,
+    cpuTemp: () => this.opts.cpuTemp?.() ?? Promise.resolve(null),
+  });
 
   constructor(
     readonly backend: SystemBackend,
@@ -236,6 +257,10 @@ export class SystemService {
       installed: () => Promise<InstalledEntry[]>;
       network: () => Promise<NetworkInfo>;
       latency: (host: string, label: string, count: number, port: number) => Promise<PingResult>;
+      /** OpenRGB the program (find, start, install). Without it those buttons say it isn't available. */
+      openRgbApp?: OpenRgbAppControl;
+      /** CPU temperature for the Temperature lighting effect. */
+      cpuTemp?: () => Promise<number | null>;
     },
   ) {}
 
@@ -254,7 +279,7 @@ export class SystemService {
         baseColor: base,
         origVibrance: Array.isArray(o.origVibrance) && o.origVibrance.every((n) => Number.isInteger(n)) ? o.origVibrance : null,
         origHue: Array.isArray(o.origHue) && o.origHue.every((n) => Number.isInteger(n) && n >= 0 && n < 360) ? o.origHue : null,
-        rgbColor: typeof o.rgbColor === 'string' && /^#[0-9a-f]{6}$/i.test(o.rgbColor) ? o.rgbColor : null,
+        lighting: loadLighting(o as Record<string, unknown>),
         rgbAuto: o.rgbAuto === true,
         chosen: boolMap(o.chosen),
       };
@@ -496,15 +521,10 @@ export class SystemService {
         /* display unavailable */
       }
     }
-    if (this.state.rgbAuto) {
+    if (this.state.rgbAuto || this.state.lighting.active) {
       await this.rgbConnect();
-      if (this.rgb?.connected && this.state.rgbColor) {
-        try {
-          this.rgbSetAll(this.state.rgbColor);
-        } catch {
-          /* ignore */
-        }
-      }
+      // OpenRGB not running yet: start it (installed, lighting in use) and connect when it's ready.
+      if (!this.rgb?.connected && this.state.lighting.active && this.appSeen.installed && !this.appSeen.running) void this.rgbStartApp().catch(() => undefined);
     }
   }
 
@@ -618,59 +638,176 @@ export class SystemService {
       error: this.rgbError,
       devices: this.rgbDevices.map(({ colors: _c, ...d }) => d),
       serverVersion: this.rgb?.serverVersion ?? null,
+      lighting: structuredClone(this.state.lighting),
+      app: { installed: this.appSeen.installed, running: this.appSeen.running, busy: this.appBusy, error: this.appError, dryRun: this.opts.openRgbApp?.dryRun ?? false },
+      gameColor: this.gameColor,
     };
   }
 
+  private appCheckedAt = 0;
+  /** Is OpenRGB installed and running? Checked at most every 10 s unless forced. */
+  private async refreshApp(force = false): Promise<void> {
+    const a = this.opts.openRgbApp;
+    if (!a || (!force && Date.now() - this.appCheckedAt < 10_000)) return;
+    this.appCheckedAt = Date.now();
+    const [exe, running] = await Promise.all([a.find().catch(() => null), a.running().catch(() => false)]);
+    this.appSeen = { installed: exe !== null || running, running };
+  }
+
   async rgbConnect(): Promise<RgbStatus> {
+    this.lights.stop();
     this.rgb?.close();
     this.rgb = this.opts.rgbFactory();
     try {
       await this.rgb.connect();
       this.rgbDevices = await this.rgb.devices();
-      this.rgbError = this.rgbDevices.length ? null : 'OpenRGB is running but reports no devices.';
+      this.rgbError = this.rgbDevices.length ? null : 'OpenRGB is running but reports no devices yet. It can take a few seconds after it starts: press Connect again.';
       if (!this.state.rgbAuto) {
         this.state.rgbAuto = true; // reconnect automatically next time
         this.saveSoon();
       }
+      this.resumeLighting();
     } catch (e) {
       this.rgbError = e instanceof Error ? e.message : String(e);
       this.rgbDevices = [];
       this.rgb.close();
     }
+    await this.refreshApp(true);
     return this.rgbStatus();
   }
 
-  /** Set every LED on every OpenRGB device to one colour (current colours saved for restore). */
+  /** Show the saved lighting, unless a game's colour is showing or changes aren't allowed. */
+  private resumeLighting(): void {
+    const l = this.state.lighting;
+    if (!this.rgb?.connected || this.gameColor || !l.active || !this.opts.allow()) return;
+    if (!this.savedRgb) this.savedRgb = new Map(this.rgbDevices.map((d) => [d.index, d.colors]));
+    this.lights.start(l);
+  }
+
+  /** Put back the colours OpenRGB had before Deism Studio changed them. */
+  private handBack(): void {
+    this.lights.stop();
+    if (this.rgb?.connected && this.savedRgb) for (const [i, colors] of this.savedRgb) if (colors.length) this.rgb.setColors(i, colors);
+    this.savedRgb = null;
+  }
+
+  /**
+   * Lighting page: save the lighting and show it (`active`), or stop and put
+   * OpenRGB's own colours back. Settings of devices that aren't connected now are kept.
+   * A game profile's colour stays on screen until the game closes.
+   */
+  rgbLighting(cfg: LightingConfig): RgbStatus {
+    this.requireAllow();
+    // Not connected: saved now, shown when OpenRGB connects.
+    const before = this.state.lighting;
+    this.state.lighting = { ...cfg, devices: { ...before.devices, ...cfg.devices } };
+    this.saveSoon();
+    if (cfg.active) {
+      // A device just switched off gets its own colours back instead of keeping the last frame.
+      if (before.active && this.rgb?.connected && !this.gameColor) {
+        for (const d of this.rgbDevices) {
+          const saved = this.savedRgb?.get(d.index);
+          if (saved?.length && this.state.lighting.devices[d.key]?.on === false && before.devices[d.key]?.on !== false) this.rgb.setColors(d.index, saved);
+        }
+      }
+      this.resumeLighting();
+    } else if (before.active) this.handBack();
+    return this.rgbStatus();
+  }
+
+  /** How many frames the lighting has written since it last started (tests, status). */
+  get lightingFrames(): number {
+    return this.lights.frames;
+  }
+
+  /**
+   * One colour on every LED. Game profiles use it while a game runs; with
+   * `persist` it becomes the Static lighting instead.
+   */
   rgbSetAll(hex: string, persist = false): void {
     this.requireAllow();
     if (!this.rgb?.connected) throw new AppError('VALIDATION', 'Not connected to OpenRGB.');
     if (persist) {
-      this.state.rgbColor = hex;
-      this.saveSoon();
+      this.rgbLighting({ ...this.state.lighting, active: true, effect: 'static', color: hex.toLowerCase() });
+      return;
     }
+    this.lights.stop();
+    this.gameColor = hex.toLowerCase();
     if (!this.savedRgb) this.savedRgb = new Map(this.rgbDevices.map((d) => [d.index, d.colors]));
     const c = hexToRgb(hex);
     for (const d of this.rgbDevices) if (d.leds > 0) this.rgb.setColors(d.index, Array.from({ length: d.leds }, () => c));
   }
 
-  /** "Restore previous colours": put back what OpenRGB had and stop re-applying a saved colour. */
+  /** "Restore previous colours": stop the lighting and put back what OpenRGB had. */
   rgbRestore(): void {
-    if (this.state.rgbColor) {
-      this.state.rgbColor = null;
+    if (this.state.lighting.active) {
+      this.state.lighting = { ...this.state.lighting, active: false };
       this.saveSoon();
     }
-    if (!this.rgb?.connected || !this.savedRgb) return;
-    for (const [i, colors] of this.savedRgb) if (colors.length) this.rgb.setColors(i, colors);
-    this.savedRgb = null;
+    this.gameColor = null;
+    this.handBack();
   }
 
-  /** After a game profile ends: back to the saved RGB colour, or the original colours. */
+  /** After a game profile ends: back to the lighting, or the original colours. */
   rgbRestoreBase(): void {
-    if (this.state.rgbColor && this.rgb?.connected && this.opts.allow()) this.rgbSetAll(this.state.rgbColor);
-    else if (this.rgb?.connected && this.savedRgb) {
-      for (const [i, colors] of this.savedRgb) if (colors.length) this.rgb.setColors(i, colors);
-      this.savedRgb = null;
+    this.gameColor = null;
+    if (this.state.lighting.active && this.rgb?.connected && this.opts.allow()) this.resumeLighting();
+    else this.handBack();
+  }
+
+  /** Called every 15 s: reconnect (and start the lighting again) if OpenRGB came back. */
+  async rgbWatch(): Promise<void> {
+    if (!this.state.lighting.active || this.rgb?.connected || this.appBusy) return;
+    await this.rgbConnect();
+  }
+
+  /** Install OpenRGB with winget (one Windows prompt), then start it. */
+  async rgbInstallApp(): Promise<RgbStatus> {
+    const a = this.opts.openRgbApp;
+    if (!a) throw new AppError('VALIDATION', 'Installing OpenRGB isn\'t available here.');
+    if (this.appBusy) return this.rgbStatus();
+    this.appBusy = 'installing';
+    this.appError = null;
+    try {
+      await a.install();
+      await this.refreshApp(true);
+      if (!this.appSeen.installed) throw new Error('winget finished but OpenRGB wasn\'t found. Get it from openrgb.org instead.');
+    } catch (e) {
+      this.appError = e instanceof Error ? e.message : String(e);
+      this.appBusy = null;
+      return this.rgbStatus();
     }
+    this.appBusy = null;
+    return this.rgbStartApp();
+  }
+
+  /** Start OpenRGB in the tray with its SDK server on, then connect (it needs a few seconds to find devices). */
+  async rgbStartApp(): Promise<RgbStatus> {
+    const a = this.opts.openRgbApp;
+    if (!a) throw new AppError('VALIDATION', 'Starting OpenRGB isn\'t available here.');
+    if (this.appBusy) return this.rgbStatus();
+    this.appBusy = 'starting';
+    this.appError = null;
+    try {
+      await this.refreshApp(true);
+      const wasRunning = this.appSeen.running;
+      if (!wasRunning) await a.start();
+      for (let i = 0; i < (wasRunning ? 1 : 15); i++) {
+        if (i) await new Promise((r) => setTimeout(r, 2000));
+        await this.rgbConnect();
+        if (this.rgb?.connected && this.rgbDevices.length) break;
+      }
+      if (!this.rgb?.connected) {
+        this.appError = wasRunning
+          ? 'OpenRGB is open but its SDK server is off. In OpenRGB, open the SDK Server tab and press Start Server, or close OpenRGB and press Start OpenRGB here.'
+          : 'OpenRGB started but its SDK server didn\'t answer. Open OpenRGB from the tray, check the SDK Server tab, then press Connect.';
+      }
+    } catch (e) {
+      this.appError = e instanceof Error ? e.message : String(e);
+    } finally {
+      this.appBusy = null;
+    }
+    return this.rgbStatus();
   }
 
   // ----- fan / RGB software (any brand) ---------------------------------------------
@@ -726,8 +863,21 @@ export class SystemService {
 
   // ----- snapshot -----------------------------------------------------------------------
 
+  private lastSnap: SystemSnapshot | null = null;
+
+  /** The last snapshot with fresh RGB status: for lighting changes, which come many times a second while dragging. */
+  async quickSnapshot(): Promise<SystemSnapshot> {
+    if (!this.lastSnap) return this.snapshot();
+    return { ...this.lastSnap, allowChanges: this.opts.allow(), rgb: this.rgbStatus() };
+  }
+
   async snapshot(): Promise<SystemSnapshot> {
-    const [tweaks, vendors] = await Promise.all([this.tweaks(), this.vendors()]);
+    this.lastSnap = await this.buildSnapshot();
+    return this.lastSnap;
+  }
+
+  private async buildSnapshot(): Promise<SystemSnapshot> {
+    const [tweaks, vendors] = await Promise.all([this.tweaks(), this.vendors(), this.refreshApp()]);
     return {
       allowChanges: this.opts.allow(),
       dryRun: this.backend.dryRun,
@@ -747,6 +897,7 @@ export class SystemService {
    * back by the game manager.
    */
   shutdown(): void {
+    this.lights.stop();
     try {
       this.rgb?.close();
     } catch {

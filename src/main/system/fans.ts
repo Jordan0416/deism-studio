@@ -11,6 +11,7 @@
 import * as fs from 'node:fs/promises';
 import { request } from 'node:http';
 import * as path from 'node:path';
+import { type FanCurve, cleanCurve, curveStep } from '../../shared/fancurve';
 import type { FanSnapshot } from '../../shared/types';
 import type { LhmManager } from './lhm';
 
@@ -115,6 +116,10 @@ export interface FanOptions {
  */
 export class FanController {
   private chosen: Record<string, number> = {};
+  /** Fans that follow a temperature (control id → curve). A fan has a fixed speed or a curve, never both. */
+  private curves: Record<string, FanCurve> = {};
+  /** What each curve last sent, for hysteresis. */
+  private curveOut = new Map<string, { percent: number; tempC: number }>();
   private wasConnected = false;
   private saving: Promise<void> = Promise.resolve();
 
@@ -131,13 +136,22 @@ export class FanController {
   async load(): Promise<void> {
     if (!this.opts.file) return;
     try {
-      const o = JSON.parse(await fs.readFile(this.opts.file, 'utf8')) as { chosen?: Record<string, unknown> };
+      const o = JSON.parse(await fs.readFile(this.opts.file, 'utf8')) as { chosen?: Record<string, unknown>; curves?: Record<string, unknown> };
+      for (const [id, v] of Object.entries(o.curves ?? {})) {
+        const c = cleanCurve(v);
+        if (isControlId(id) && c) this.curves[id] = c;
+      }
       for (const [id, v] of Object.entries(o.chosen ?? {})) {
         if (isControlId(id) && typeof v === 'number' && Number.isFinite(v)) this.chosen[id] = Math.round(Math.min(100, Math.max(0, v)));
       }
     } catch {
       /* first run */
     }
+  }
+
+  /** The saved curves (control id → curve). */
+  get savedCurves(): Record<string, FanCurve> {
+    return Object.fromEntries(Object.entries(this.curves).map(([k, c]) => [k, { sensorId: c.sensorId, points: c.points.map((p) => [p[0], p[1]] as [number, number]) }]));
   }
 
   /** The saved speeds (control id → percent). */
@@ -148,7 +162,7 @@ export class FanController {
   private save(): Promise<void> {
     const file = this.opts.file;
     if (!file) return Promise.resolve();
-    const body = JSON.stringify({ chosen: this.chosen }, null, 2);
+    const body = JSON.stringify(Object.keys(this.curves).length ? { chosen: this.chosen, curves: this.curves } : { chosen: this.chosen }, null, 2);
     this.saving = this.saving
       .catch(() => undefined)
       .then(async () => {
@@ -165,7 +179,7 @@ export class FanController {
       if (this.opts.reads === false) throw new Error('did not answer');
       const data = JSON.parse(await get('/data.json', this.port)) as Node;
       this.opts.helper?.connected();
-      const snap: FanSnapshot = { source: 'LibreHardwareMonitor', connected: true, error: null, checkedAt: new Date().toISOString(), ...parseLhm(data), saved: this.saved, helper: this.opts.helper?.status() };
+      const snap: FanSnapshot = { source: 'LibreHardwareMonitor', connected: true, error: null, checkedAt: new Date().toISOString(), ...parseLhm(data), saved: this.saved, curves: this.savedCurves, helper: this.opts.helper?.status() };
       // LibreHardwareMonitor just came back (started, or restarted): put the saved speeds back.
       if (!this.wasConnected) {
         this.wasConnected = true;
@@ -184,6 +198,7 @@ export class FanController {
         fans: [],
         temps: [],
         saved: this.saved,
+        curves: this.savedCurves,
         helper: this.opts.helper?.status(),
       };
     }
@@ -209,7 +224,56 @@ export class FanController {
     await this.write(controlId, percent);
     if (percent === null) delete this.chosen[controlId];
     else this.chosen[controlId] = Math.round(Math.min(100, Math.max(0, percent)));
+    delete this.curves[controlId];
+    this.curveOut.delete(controlId);
     await this.save();
+  }
+
+  /** Make a fan follow a temperature curve (saved), or `null` to stop and hand it back to automatic control. */
+  async setCurve(controlId: string, curve: FanCurve | null): Promise<void> {
+    if (!isControlId(controlId)) throw new Error('Unknown fan control');
+    this.curveOut.delete(controlId);
+    if (!curve) {
+      delete this.curves[controlId];
+      await this.write(controlId, null);
+    } else {
+      const c = cleanCurve(curve);
+      if (!c) throw new Error('That fan curve isn\'t valid');
+      this.curves[controlId] = c;
+      delete this.chosen[controlId];
+    }
+    await this.save();
+    if (curve) await this.tickCurves();
+  }
+
+  /**
+   * Drive every fan that has a curve from its temperature. Called every few
+   * seconds while curves exist. Returns how many fans were changed.
+   */
+  async tickCurves(current?: FanSnapshot): Promise<number> {
+    if (!Object.keys(this.curves).length || this.opts.writes === false || (this.opts.allow && !this.opts.allow())) return 0;
+    const snap = current ?? (await this.snapshot());
+    if (!snap.connected) return 0;
+    let n = 0;
+    for (const [ctl, curve] of Object.entries(this.curves)) {
+      const t = snap.temps.find((x) => x.id === curve.sensorId)?.celsius;
+      if (t === null || t === undefined) continue; // sensor gone: leave the fan where it is
+      const prev = this.curveOut.get(ctl) ?? null;
+      const next = curveStep(prev, curve.points, t);
+      const fan = snap.fans.find((f) => f.controlId === ctl);
+      if (prev && prev.percent === next.percent && fan?.percent !== null && fan?.percent !== undefined && Math.abs(fan.percent - next.percent) <= 2) {
+        this.curveOut.set(ctl, next);
+        continue;
+      }
+      try {
+        await this.write(ctl, next.percent);
+        this.curveOut.set(ctl, next);
+        n++;
+      } catch {
+        /* next tick */
+      }
+    }
+    return n;
   }
 
   /**

@@ -10,11 +10,13 @@
  * Also: Ethernet / Wi-Fi diagnostics (link speed, duplex, error counters,
  * Energy-Efficient Ethernet, router ping) using read-only Windows commands.
  */
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { promises as dnsPromises } from 'node:dns';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import type { LinkDiag, SpeedProgress, SpeedResult, SpeedState } from '../../shared/types';
+import { performance } from 'node:perf_hooks';
+import type { LinkCheck, LinkDiag, LinkProgress, LinkReport, PingSummary, SpeedProgress, SpeedResult, SpeedState } from '../../shared/types';
 
 export const SPEED_BASE = 'https://speed.cloudflare.com';
 
@@ -223,11 +225,19 @@ $out = @()
 $cfg = @(Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway })
 foreach ($a in @(Get-NetAdapter -Physical | Where-Object { $_.Status -eq 'Up' })) {
   $s = Get-NetAdapterStatistics -Name $a.Name
-  $eee = Get-NetAdapterAdvancedProperty -Name $a.Name | Where-Object { $_.DisplayName -match 'Energy[- ]Efficient|Green Ethernet|EEE' } | Select-Object -First 1
-  $sd = Get-NetAdapterAdvancedProperty -Name $a.Name | Where-Object { $_.DisplayName -match 'Speed.*Duplex' } | Select-Object -First 1
+  $advAll = @(Get-NetAdapterAdvancedProperty -Name $a.Name)
+  $eee = $advAll | Where-Object { $_.DisplayName -match 'Energy[- ]Efficient|Green Ethernet|EEE' } | Select-Object -First 1
+  $sd = $advAll | Where-Object { $_.DisplayName -match 'Speed.*Duplex' } | Select-Object -First 1
+  $adv = @($advAll | Where-Object { $_.DisplayName -match '^(Interrupt Moderation|Flow Control|Jumbo Packet|Jumbo Frame|Receive Side Scaling|Large Send Offload V2 \(IPv4\)|Green Ethernet|Power Saving Mode|Advanced EEE|Energy[- ]Efficient Ethernet|Roaming Aggressiveness|Preferred Band|MIMO Power Save Mode|Throughput Booster|Wake on Magic Packet)$' } | ForEach-Object { @{ k = [string]$_.DisplayName; v = [string]$_.DisplayValue } })
   $gw = ($cfg | Where-Object { $_.InterfaceIndex -eq $a.ifIndex } | Select-Object -First 1).IPv4DefaultGateway.NextHop
+  $ipi = Get-NetIPInterface -InterfaceIndex $a.ifIndex -AddressFamily IPv4
+  $dns = @((Get-DnsClientServerAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4).ServerAddresses)
+  $pm = Get-NetAdapterPowerManagement -Name $a.Name
   $out += [ordered]@{ name = [string]$a.Name; desc = [string]$a.InterfaceDescription; media = [string]$a.PhysicalMediaType; linkBps = [double]$a.ReceiveLinkSpeed;
     fullDuplex = $a.FullDuplex; driver = [string]$a.DriverVersion; gateway = [string]$gw;
+    driverDate = [string]$a.DriverDate; driverProvider = [string]$a.DriverProvider;
+    mtu = $(if ($ipi) { [int]$ipi.NlMtu } else { $null }); dhcp = $(if ($ipi) { [string]$ipi.Dhcp } else { $null });
+    powerSave = $(if ($pm) { [string]$pm.AllowComputerToTurnOffDevice } else { $null }); dns = $dns; adv = $adv;
     rx = [double]$s.ReceivedUnicastPackets + [double]$s.ReceivedBroadcastPackets + [double]$s.ReceivedMulticastPackets;
     rxErr = [double]$s.ReceivedPacketErrors; rxDisc = [double]$s.ReceivedDiscardedPackets;
     tx = [double]$s.SentUnicastPackets + [double]$s.SentBroadcastPackets + [double]$s.SentMulticastPackets;
@@ -235,7 +245,7 @@ foreach ($a in @(Get-NetAdapter -Physical | Where-Object { $_.Status -eq 'Up' })
     eee = $(if ($eee) { [string]$eee.DisplayValue } else { $null }); speedDuplex = $(if ($sd) { [string]$sd.DisplayValue } else { $null }) }
 }
 $w = (netsh wlan show interfaces) -join "\n"
-'DSJSON ' + (@{ adapters = @($out); wlan = $w } | ConvertTo-Json -Depth 4 -Compress)
+'DSJSON ' + (@{ adapters = @($out); wlan = $w } | ConvertTo-Json -Depth 5 -Compress)
 `;
 
 function ps(script: string, timeoutMs: number): Promise<string> {
@@ -257,11 +267,107 @@ export function parsePing(out: string, sent: number): { avgMs: number | null; lo
   return { avgMs: got ? Math.round((replies.reduce((a, b) => a + b, 0) / got) * 10) / 10 : null, lossPct: Math.round(((sent - got) / sent) * 100), jitterMs: jitterOf(replies) };
 }
 
-function pingGateway(ip: string, count = 20): Promise<{ avgMs: number | null; lossPct: number; jitterMs: number | null }> {
-  if (!IPV4.test(ip)) return Promise.resolve({ avgMs: null, lossPct: 100, jitterMs: null });
-  return new Promise((resolve) =>
-    execFile('ping.exe', ['-n', String(count), '-w', '1000', ip], { windowsHide: true, timeout: 40_000 }, (_e, out) => resolve(parsePing(String(out ?? ''), count))),
-  );
+/**
+ * One line of ping.exe's per-ping output → milliseconds, or null for no reply.
+ * Any Windows language: a reply has "TTL=" and a time; anything else (timed out,
+ * unreachable, general failure) is a lost ping.
+ */
+export function pingLine(line: string): number | null {
+  if (!/TTL=/i.test(line)) return null;
+  const n = Number(/[=<](\d+)\s?ms/i.exec(line)?.[1]);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Ping series → average, loss, jitter, min and max. */
+export function summarizePings(series: (number | null)[], sent = series.length): PingSummary {
+  const got = series.filter((v): v is number => v !== null);
+  const total = Math.max(sent, series.length, 1);
+  return {
+    avgMs: got.length ? Math.round((got.reduce((a, b) => a + b, 0) / got.length) * 10) / 10 : null,
+    lossPct: Math.round(((total - got.length) / total) * 100),
+    jitterMs: ((j) => (j === null ? null : Math.round(j * 10) / 10))(jitterOf(got)),
+    minMs: got.length ? Math.min(...got) : null,
+    maxMs: got.length ? Math.max(...got) : null,
+    series,
+  };
+}
+
+/**
+ * Ping `ip` `count` times (one a second), reporting each reply as it comes.
+ * The per-ping lines are the ones between the first line and the first blank line.
+ */
+export function streamPing(ip: string, count: number, onPing: (i: number, ms: number | null) => void): Promise<PingSummary> {
+  if (!IPV4.test(ip)) return Promise.resolve({ avgMs: null, lossPct: 100, jitterMs: null, series: [] });
+  return new Promise((resolve) => {
+    const series: (number | null)[] = [];
+    let buf = '';
+    let started = false;
+    let ended = false;
+    const p = spawn('ping.exe', ['-n', String(count), '-w', '1000', ip], { windowsHide: true });
+    const kill = setTimeout(() => p.kill(), (count + 15) * 1000);
+    const take = (line: string) => {
+      if (ended) return;
+      if (!started) {
+        if (line.trim()) started = true; // the "Pinging x with 32 bytes" line
+        return;
+      }
+      if (!line.trim()) {
+        if (series.length) ended = true;
+        return;
+      }
+      if (series.length >= count) return;
+      const ms = pingLine(line);
+      series.push(ms);
+      onPing(series.length - 1, ms);
+    };
+    p.stdout.on('data', (d: Buffer) => {
+      buf += d.toString('latin1');
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop() ?? '';
+      lines.forEach(take);
+    });
+    p.on('error', () => undefined);
+    p.on('close', () => {
+      clearTimeout(kill);
+      if (buf) take(buf);
+      resolve(summarizePings(series, count));
+    });
+  });
+}
+
+/** Median time for a few name lookups through the PC's DNS servers. */
+export async function dnsTiming(names = ['www.google.com', 'www.cloudflare.com', 'www.microsoft.com', 'www.amazon.com', 'www.wikipedia.org']): Promise<{ ms: number | null; lookups: number; failed: number }> {
+  const r = new dnsPromises.Resolver({ timeout: 2500, tries: 1 });
+  const times: number[] = [];
+  let failed = 0;
+  for (const n of names) {
+    const t0 = performance.now();
+    try {
+      await r.resolve4(n);
+      times.push(performance.now() - t0);
+    } catch {
+      failed++;
+    }
+  }
+  times.sort((a, b) => a - b);
+  return { ms: times.length ? Math.round(times[Math.floor(times.length / 2)]!) : null, lookups: names.length, failed };
+}
+
+const KNOWN_DNS: [RegExp, string][] = [
+  [/^1\.(1\.1\.1|0\.0\.1)$/, 'Cloudflare'],
+  [/^8\.8\.(8\.8|4\.4)$/, 'Google'],
+  [/^9\.9\.9\.(9|10|11)$|^149\.112\.112\.112$/, 'Quad9'],
+  [/^208\.67\.22[02]\.22[02]$/, 'OpenDNS'],
+  [/^94\.140\.1[45]\.1[45]$/, 'AdGuard'],
+];
+
+/** Who a DNS server is: a known public one, your router, another local device, or (most likely) your provider. */
+export function dnsName(ip: string, gateway: string | null): string {
+  for (const [re, n] of KNOWN_DNS) if (re.test(ip)) return n;
+  if (gateway && ip === gateway) return 'Your router';
+  if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.)/.test(ip)) return 'A device on your network';
+  if (/^fe80:|^fec0:/i.test(ip)) return 'Your router (IPv6)';
+  return 'Probably your internet provider';
 }
 
 interface RawAdapter {
@@ -280,9 +386,16 @@ interface RawAdapter {
   txDisc: number;
   eee: string | null;
   speedDuplex: string | null;
+  driverDate?: string | null;
+  driverProvider?: string | null;
+  mtu?: number | null;
+  dhcp?: string | null;
+  powerSave?: string | null;
+  dns?: string[] | string | null;
+  adv?: { k: string; v: string }[] | { k: string; v: string } | null;
 }
 
-export function parseWlan(text: string): { ssid: string | null; signalPct: number | null; band: string | null; rxMbps: number | null } | null {
+export function parseWlan(text: string): NonNullable<LinkDiag['wifi']> | null {
   if (!/SSID/i.test(text)) return null;
   const get = (re: RegExp) => re.exec(text)?.[1]?.trim() ?? null;
   const signal = get(/^\s*Signal\s*:\s*(\d+)%/im);
@@ -292,11 +405,20 @@ export function parseWlan(text: string): { ssid: string | null; signalPct: numbe
     signalPct: signal ? Number(signal) : null,
     band: get(/^\s*Band\s*:\s*(.+)$/im) ?? (ch ? (ch > 14 ? '5 GHz' : '2.4 GHz') : null),
     rxMbps: Number(get(/^\s*Receive rate \(Mbps\)\s*:\s*([\d.]+)/im)) || null,
+    txMbps: Number(get(/^\s*Transmit rate \(Mbps\)\s*:\s*([\d.]+)/im)) || null,
+    channel: ch || null,
+    radio: get(/^\s*Radio type\s*:\s*(.+)$/im),
+    security: get(/^\s*Authentication\s*:\s*(.+)$/im),
   };
 }
 
+/** Score 0–100 from checks: a problem costs 25, a "could be better" 8. */
+export function linkScore(checks: { level: string }[]): number {
+  return Math.max(0, 100 - checks.filter((c) => c.level === 'bad').length * 25 - checks.filter((c) => c.level === 'warn').length * 8);
+}
+
 /** Plain-language verdicts for one adapter. */
-export function diagnose(a: RawAdapter, gw: { avgMs: number | null; lossPct: number; jitterMs: number | null } | null, wifi: ReturnType<typeof parseWlan>, lastDown: number | null): LinkDiag {
+export function diagnose(a: RawAdapter, gw: PingSummary | null, wifi: ReturnType<typeof parseWlan>, lastDown: number | null, now = new Date()): LinkDiag {
   const isWifi = /802\.11|wireless|wi-?fi/i.test(`${a.media} ${a.desc}`);
   const linkMbps = a.linkBps > 0 ? Math.round(a.linkBps / 1e6) : null;
   const checks: LinkDiag['checks'] = [];
@@ -313,7 +435,10 @@ export function diagnose(a: RawAdapter, gw: { avgMs: number | null; lossPct: num
   if (a.rx + a.tx > 1000) {
     if (errRate > 0.001) add('bad', 'Packet errors on the link', `${(errRate * 100).toFixed(2)}% of packets had errors: a sign of a bad cable, port or driver.`);
     else if (discRate > 0.01) add('warn', 'Packets being dropped', `${(discRate * 100).toFixed(2)}% discarded by the adapter. Updating the network driver often helps.`);
-    else add('good', 'No link errors', `${Math.round(a.rx + a.tx).toLocaleString()} packets, ${Math.round(a.rxErr + a.txErr)} errors.`);
+    else {
+      const errs = Math.round(a.rxErr + a.txErr);
+      add('good', errs ? 'Almost no link errors' : 'No link errors', `${Math.round(a.rx + a.tx).toLocaleString()} packets, ${errs} error${errs === 1 ? '' : 's'}.`);
+    }
   }
   if (gw) {
     if (gw.lossPct > 0) add(gw.lossPct >= 5 ? 'bad' : 'warn', `${gw.lossPct}% packet loss to your router`, isWifi ? 'Wi-Fi interference or weak signal. Move closer or use 5 GHz / a cable.' : 'Check the cable between the PC and router.');
@@ -321,13 +446,24 @@ export function diagnose(a: RawAdapter, gw: { avgMs: number | null; lossPct: num
       const slow = isWifi ? gw.avgMs > 15 : gw.avgMs > 3;
       add(slow ? 'warn' : 'good', `Router replies in ${gw.avgMs} ms`, slow ? (isWifi ? 'High for a home network; Wi-Fi congestion is likely.' : 'High for a cable; the router may be overloaded.') : 'Your local network is responsive.');
     }
+    if (gw.jitterMs !== null && gw.jitterMs > (isWifi ? 10 : 3) && gw.lossPct < 5) add('warn', `Router ping jumps around (${gw.jitterMs} ms jitter)`, isWifi ? 'Uneven Wi-Fi: other devices, neighbours\' networks or distance. A cable fixes it.' : 'Uneven for a cable: the router may be busy, or the adapter is saving power.');
   }
   if (isWifi && wifi) {
     if (wifi.signalPct !== null) add(wifi.signalPct < 60 ? 'warn' : 'good', `Signal ${wifi.signalPct}%`, wifi.signalPct < 60 ? 'Weak signal costs speed and adds lag. Move closer to the router or use a cable.' : 'Good signal.');
     if (wifi.band && /2\.4/.test(wifi.band)) add('info', 'Connected on 2.4 GHz', '5 GHz (or 6 GHz) is faster with less interference if your router supports it.');
+    if (wifi.radio && /802\.11[bgn]$/i.test(wifi.radio.trim())) add('info', `Older Wi-Fi standard (${wifi.radio.trim()})`, 'Wi-Fi 5 (802.11ac) or Wi-Fi 6 (802.11ax) is faster and steadier, if your router and adapter support it.');
   }
   const linkCap = isWifi ? wifi?.rxMbps ?? linkMbps : linkMbps;
   if (lastDown && linkCap && lastDown > linkCap * 0.8) add('warn', 'Your link speed is the bottleneck', `The last speed test (${Math.round(lastDown)} Mbps) is close to the ${linkCap} Mbps ${isWifi ? 'Wi-Fi rate' : 'link'}. Your internet plan may be faster than this connection.`);
+  // Extra details (newer adapter read): power saving, driver age, MTU.
+  const powerSaving = a.powerSave ? /^enabled$/i.test(a.powerSave) : null;
+  if (powerSaving) add('info', 'Windows may switch this adapter off to save power', 'That can cause short drop-outs after the PC has been idle. Turn off "Allow the computer to turn off this device" in Device Manager > the adapter > Power Management.');
+  const dd = a.driverDate ? new Date(a.driverDate) : null;
+  const ageYears = dd && !Number.isNaN(dd.getTime()) ? (now.getTime() - dd.getTime()) / (365.25 * 86_400_000) : null;
+  if (ageYears !== null && ageYears > 3) add('info', `Driver from ${dd!.getFullYear()}`, 'A newer driver from the adapter or motherboard maker can fix drop-outs and lag spikes.');
+  if (a.mtu && a.mtu < 1400) add('warn', `MTU is ${a.mtu}`, 'Lower than usual (1500, or 1492 on some DSL lines). It splits packets more than needed; check VPN or adapter settings.');
+  const advList = Array.isArray(a.adv) ? a.adv : a.adv ? [a.adv] : [];
+  const dnsList = (Array.isArray(a.dns) ? a.dns : a.dns ? [a.dns] : []).filter((x) => typeof x === 'string' && x.length <= 45);
   return {
     name: a.name,
     description: a.desc,
@@ -339,16 +475,88 @@ export function diagnose(a: RawAdapter, gw: { avgMs: number | null; lossPct: num
     gatewayPing: gw,
     wifi: isWifi ? wifi : null,
     checks,
+    score: linkScore(checks),
+    details: {
+      driverDate: dd && !Number.isNaN(dd.getTime()) ? dd.toISOString().slice(0, 10) : null,
+      driverProvider: a.driverProvider || null,
+      mtu: a.mtu ?? null,
+      dhcp: a.dhcp ? /enabled/i.test(a.dhcp) : null,
+      powerSaving,
+      dns: dnsList.map((ip) => ({ ip, name: dnsName(ip, a.gateway || null) })),
+      settings: advList.filter((x) => x && typeof x.k === 'string').map((x) => ({ name: x.k, value: String(x.v ?? '') })).slice(0, 16),
+      packets: Math.round(a.rx + a.tx),
+      errors: Math.round(a.rxErr + a.txErr),
+      discarded: Math.round(a.rxDisc + a.txDisc),
+    },
   };
 }
 
-export async function linkDiagnostics(lastDown: number | null): Promise<LinkDiag[]> {
+/** Verdicts about the internet and DNS beyond the router. */
+export function internetChecks(routerLoss: number | null, net: PingSummary | null, dns: LinkReport['dns']): LinkCheck[] {
+  const out: LinkCheck[] = [];
+  if (net) {
+    if (net.avgMs === null) out.push({ level: 'bad', title: 'No replies from the internet', detail: 'Cloudflare (1.1.1.1) didn\'t answer. The internet connection may be down, or a firewall blocks ping.' });
+    else {
+      if (net.lossPct > 0 && (routerLoss ?? 0) === 0) out.push({ level: net.lossPct >= 5 ? 'bad' : 'warn', title: `${net.lossPct}% packet loss after your router`, detail: 'Your home network is fine; the loss is between your router and the internet, usually at your provider. If it keeps happening, tell them.' });
+      else if (net.lossPct > 0) out.push({ level: net.lossPct >= 5 ? 'bad' : 'warn', title: `${net.lossPct}% packet loss to the internet`, detail: 'It starts in your home network (the router lost pings too): fix that first.' });
+      out.push(net.avgMs > 60 ? { level: 'warn', title: `Internet ping ${net.avgMs} ms`, detail: 'High to a nearby server. Online games will feel it. Your provider\'s line or routing is the likely cause.' } : { level: 'good', title: `Internet ping ${net.avgMs} ms`, detail: 'Quick to a nearby Cloudflare server.' });
+      if (net.jitterMs !== null && net.jitterMs > 8) out.push({ level: 'warn', title: `Internet ping jumps around (${net.jitterMs} ms jitter)`, detail: 'Uneven ping shows up as rubber-banding in games. It often comes from a busy line (downloads, streams) or the provider.' });
+    }
+  }
+  if (dns) {
+    if (dns.ms === null) out.push({ level: 'bad', title: 'Name lookups failed', detail: 'Websites and game servers can\'t be found by name. Check the DNS servers in the adapter settings, or try 1.1.1.1.' });
+    else if (dns.ms > 120) out.push({ level: 'warn', title: `Slow name lookups (${dns.ms} ms)`, detail: 'Every new site and server waits for this. A faster DNS server (1.1.1.1 or 8.8.8.8) usually helps.' });
+    else out.push({ level: 'good', title: `Name lookups in ${dns.ms} ms`, detail: dns.failed ? `${dns.failed} of ${dns.lookups} failed.` : 'DNS is answering quickly.' });
+  }
+  return out;
+}
+
+/**
+ * The whole Ethernet & Wi-Fi check: adapters, then 20 pings to each router and
+ * (with `internet`) to Cloudflare at the same time, then DNS lookups. About 20 seconds.
+ */
+export async function linkReport(lastDown: number | null, o: { internet: boolean; onProgress?: (p: LinkProgress) => void; pings?: number }): Promise<LinkReport> {
+  const count = o.pings ?? 20;
+  const report = (p: LinkProgress) => o.onProgress?.(p);
+  report({ phase: 'adapters' });
   const json = await ps(LINK_SCRIPT, 30_000);
-  if (!json) return [];
-  const o = JSON.parse(json) as { adapters?: RawAdapter[] | RawAdapter; wlan?: string };
-  const list = Array.isArray(o.adapters) ? o.adapters : o.adapters ? [o.adapters] : [];
-  const wifi = parseWlan(String(o.wlan ?? '').replace(/\\n/g, '\n'));
-  return Promise.all(list.map(async (a) => diagnose(a, a.gateway ? await pingGateway(a.gateway) : null, wifi, lastDown)));
+  const parsed = json ? (JSON.parse(json) as { adapters?: RawAdapter[] | RawAdapter; wlan?: string }) : {};
+  const list = Array.isArray(parsed.adapters) ? parsed.adapters : parsed.adapters ? [parsed.adapters] : [];
+  const wifi = parseWlan(String(parsed.wlan ?? '').replace(/\\n/g, '\n'));
+  report({ phase: 'pings', total: count, internet: o.internet && list.length > 0 });
+  let routerShown = false;
+  const [gws, net] = await Promise.all([
+    Promise.all(
+      list.map((a) => {
+        if (!a.gateway) return Promise.resolve(null);
+        const show = !routerShown; // live progress for the first router only
+        routerShown = true;
+        return streamPing(a.gateway, count, (i, ms) => show && report({ phase: 'pings', target: 'router', index: i, ms, total: count }));
+      }),
+    ),
+    o.internet && list.length ? streamPing('1.1.1.1', count, (i, ms) => report({ phase: 'pings', target: 'internet', index: i, ms, total: count })) : Promise.resolve(null),
+  ]);
+  report({ phase: 'dns' });
+  const dns = o.internet && list.length ? await dnsTiming() : null;
+  const adapters = list.map((a, i) => diagnose(a, gws[i] ?? null, wifi, lastDown));
+  const firstRouter = gws.find((g) => g) ?? null;
+  const checks = internetChecks(firstRouter?.lossPct ?? null, net, dns);
+  const all = [...adapters.flatMap((a) => a.checks), ...checks];
+  report({ phase: 'done' });
+  return {
+    checkedAt: new Date().toISOString(),
+    adapters,
+    internet: net ? { ...net, target: '1.1.1.1', name: 'Cloudflare' } : null,
+    dns,
+    checks,
+    score: linkScore(all),
+    skipped: o.internet ? null : 'Test mode: the internet ping and DNS lookups were skipped, so tests never touch the internet.',
+  };
+}
+
+/** Older callers and tests: just the adapters. */
+export async function linkDiagnostics(lastDown: number | null): Promise<LinkDiag[]> {
+  return (await linkReport(lastDown, { internet: false })).adapters;
 }
 
 // --------------------------------------------------------------- service ---
@@ -364,7 +572,24 @@ export class SpeedService {
     private readonly base: string | null,
     private readonly onProgress: (p: SpeedProgress) => void,
     private readonly opts: Partial<SpeedOptions> = {},
+    /** Ethernet & Wi-Fi check: live progress, and whether to ping the internet and time DNS (off in test mode). */
+    private readonly linkOpts: { internet: boolean; onProgress?: (p: LinkProgress) => void } = { internet: true },
   ) {}
+
+  private linkRunning: Promise<LinkReport> | null = null;
+
+  /** Run the Ethernet & Wi-Fi check (one at a time; a second request gets the running one). */
+  link(): Promise<LinkReport> {
+    if (!this.linkRunning) {
+      this.linkRunning = (async () => {
+        const s = await this.state();
+        return linkReport(s.last?.downMbps ?? null, this.linkOpts);
+      })().finally(() => {
+        this.linkRunning = null;
+      });
+    }
+    return this.linkRunning;
+  }
 
   async state(): Promise<SpeedState> {
     const history = await this.history.list();

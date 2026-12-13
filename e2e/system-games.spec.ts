@@ -310,8 +310,27 @@ test('access key, System page, game profile auto-switching, rounded window', asy
   await expect(page.locator('#sp-down')).not.toHaveText('—');
   await expect(page.locator('#sp-server')).toContainText('Fake ISP');
   await expect(page.locator('#sp-history .hist-row:not(.head)')).toHaveCount(1);
+  // Ethernet & Wi-Fi check (read-only on this PC; test mode never pings the internet):
+  // a live view while it runs, router pings drawn as they come back, then the report.
   await page.locator('#lk-run').click();
+  await expect(page.locator('.lk-live')).toBeVisible();
+  await expect(page.locator('.lk-progress')).toBeVisible();
+  await expect(page.locator('.lk-live .ping-chart')).toHaveCount(1, { timeout: 30_000 }); // router only: no internet ping in test mode
+  await expect.poll(() => page.locator('.lk-live .ping-bars .pb:not(.wait)').count(), { timeout: 30_000 }).toBeGreaterThan(2);
+  await expect(page.locator('.lk-step[data-step="pings"]')).toHaveClass(/now/);
+  await page.locator('.lk-card').evaluate((e) => e.scrollIntoView({ block: 'start' }));
+  await shot('35-link-live');
   await expect(page.locator('#lk-badge')).not.toHaveText(/Checking|Not checked/, { timeout: 60_000 });
+  await expect(page.locator('.lk-summary .score-ring')).toHaveAttribute('aria-label', /health \d+ out of 100/);
+  await expect(page.locator('.lk-tile')).toHaveCount(4);
+  await expect(page.locator('.lk-tile').nth(2)).toContainText('skipped in test mode');
+  await expect(page.locator('.lk-card .link-card').first().locator('.lk-dl').first()).toContainText('Driver');
+  await expect(page.locator('#lk-body')).toContainText('internet ping and DNS lookups were skipped');
+  await page.locator('.lk-card').evaluate((e) => e.scrollIntoView({ block: 'start' }));
+  await shot('36-link-report');
+  await page.locator('.lk-card .link-card').first().evaluate((e) => e.scrollIntoView({ block: 'start' }));
+  await shot('37-link-adapter');
+  await page.locator('#content').evaluate((e) => (e.scrollTop = 0));
   await shot('34-speed');
 
   // ---- Browser: AI control over MCP ------------------------------------------
@@ -384,9 +403,28 @@ test('access key, System page, game profile auto-switching, rounded window', asy
   await page.locator('#fan-presets button[data-preset="auto"]').click();
   await expect.poll(() => fanPct['/lpc/fake/0/control/1']).toBe(null);
   await expect(page.locator('.fan-card').first().locator('.fan-pct')).toHaveText('Auto', { timeout: 6000 });
+  // Fan curve: the fan follows the CPU temperature (48 °C on the balanced curve = 39 %).
+  const card = page.locator('.fan-card').first();
+  await card.locator('[data-mode="curve"]').click();
+  await expect.poll(() => lhmSets.at(-1)).toBe('/lpc/fake/0/control/0=39');
+  await expect(page.locator('.fan-card').first()).toHaveClass(/has-curve/);
+  await expect(page.locator('.curve-readout')).toContainText('Now 48°C → 39%');
+  await expect(page.locator('.curve-pt')).toHaveCount(5);
+  await page.locator('.curve-presets button', { hasText: 'Performance' }).click();
+  await expect.poll(() => lhmSets.at(-1)).toBe('/lpc/fake/0/control/0=59');
+  await expect(page.locator('.curve-readout')).toContainText('→ 59%');
+  // Keyboard: lift the 50 °C point from 60 % to 65 % (arrow up x5): 48 °C now gives 63 %.
+  await page.locator('.curve-pt').nth(1).focus();
+  for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowUp');
+  await expect.poll(() => lhmSets.at(-1)).toBe('/lpc/fake/0/control/0=63');
+  await expect(page.locator('.curve-pt').nth(1)).toHaveAttribute('aria-valuetext', /50°C.*65%/);
   await page.locator('#sys-fans').scrollIntoViewIfNeeded();
-  await shot('30-fans');  await page.locator('#rgb-connect').click();
-  await expect(page.locator('#rgb-body .dry-note')).toContainText('OpenRGB');
+  await shot('30-fans');
+  await page.locator('.fan-card').first().locator('[data-mode="auto"]').click();
+  await expect.poll(() => lhmSets.at(-1)).toBe('/lpc/fake/0/control/0=auto');
+  await expect(page.locator('.curve-box')).toHaveCount(0);
+  await expect(page.locator('#rgb-body')).toContainText('through OpenRGB');
+  await expect(page.locator('#rgb-open')).toBeVisible();
   await shot('21-system');
 
   // ---- Games: detect + profile + auto-switch -------------------------------

@@ -1,12 +1,13 @@
 /**
  * Minimal OpenRGB SDK client (TCP 127.0.0.1:6742, protocol version 0).
  * OpenRGB must be running with its SDK server enabled. Supports listing
- * controllers, setting all LEDs of a controller to one colour (custom/direct
+ * controllers with their zones, setting the LEDs of a controller (custom/direct
  * mode) and reading current colours so they can be restored.
  *
  * Packet header: "ORGB" | u32 device index | u32 packet id | u32 data size.
  */
 import { Socket } from 'node:net';
+import { deviceKey } from '../../shared/lighting';
 import type { RgbDevice } from '../../shared/types';
 
 export const PKT = {
@@ -30,7 +31,17 @@ export function header(device: number, id: number, size: number): Buffer {
 }
 
 /** Parse a protocol-0 controller description; returns name, type, LED count and current colours. */
-export function parseController(buf: Buffer): { name: string; type: string; leds: number; colors: [number, number, number][] } {
+export interface ParsedController {
+  name: string;
+  type: string;
+  serial: string;
+  location: string;
+  leds: number;
+  zones: { name: string; leds: number }[];
+  colors: [number, number, number][];
+}
+
+export function parseController(buf: Buffer): ParsedController {
   let p = 4; // skip data_size
   const u16 = () => { const v = buf.readUInt16LE(p); p += 2; return v; };
   const u32 = () => { const v = buf.readUInt32LE(p); p += 4; return v; };
@@ -38,7 +49,9 @@ export function parseController(buf: Buffer): { name: string; type: string; leds
   const str = () => { const len = u16(); const s = buf.toString('utf8', p, p + Math.max(0, len - 1)); p += len; return s; };
   const type = i32();
   const name = str();
-  str(); str(); str(); str(); // description, version, serial, location
+  str(); str(); // description, version
+  const serial = str();
+  const location = str();
   const numModes = u16();
   i32(); // active mode
   for (let m = 0; m < numModes; m++) {
@@ -49,9 +62,11 @@ export function parseController(buf: Buffer): { name: string; type: string; leds
     p += nc * 4;
   }
   const numZones = u16();
+  const zones: { name: string; leds: number }[] = [];
   for (let z = 0; z < numZones; z++) {
-    str();
-    p += 4 * 4; // type, leds_min, leds_max, leds_count
+    const zn = str();
+    p += 4 * 3; // type, leds_min, leds_max
+    zones.push({ name: zn, leds: u32() });
     const matrixLen = u16();
     p += matrixLen;
   }
@@ -66,7 +81,7 @@ export function parseController(buf: Buffer): { name: string; type: string; leds
     colors.push([buf[p]!, buf[p + 1]!, buf[p + 2]!]);
     p += 4;
   }
-  return { name, type: DEVICE_TYPES[type] ?? 'Device', leds: numLeds, colors };
+  return { name, type: DEVICE_TYPES[type] ?? 'Device', serial, location, leds: numLeds, zones, colors };
 }
 
 export class OpenRgbClient {
@@ -146,16 +161,20 @@ export class OpenRgbClient {
   async devices(): Promise<(RgbDevice & { colors: [number, number, number][] })[]> {
     const count = (await this.request(0, PKT.CONTROLLER_COUNT)).readUInt32LE(0);
     const out: (RgbDevice & { colors: [number, number, number][] })[] = [];
+    const taken = new Set<string>();
     for (let i = 0; i < Math.min(count, 64); i++) {
       const c = parseController(await this.request(i, PKT.CONTROLLER_DATA));
-      out.push({ index: i, name: c.name, type: c.type, leds: c.leds, colors: c.colors });
+      out.push({ index: i, key: deviceKey(c.name, c.serial, c.location, taken), name: c.name, type: c.type, leds: c.leds, zones: c.zones.filter((z) => z.leds > 0), colors: c.colors });
     }
     return out;
   }
 
-  /** Switch a controller to its custom/direct mode and set every LED. */
-  setColors(device: number, colors: [number, number, number][]): void {
-    this.send(device, PKT.SET_CUSTOM_MODE);
+  /**
+   * Set every LED of a controller. `customMode` first switches it to its
+   * custom/direct mode; effects send that once and then only the colours.
+   */
+  setColors(device: number, colors: [number, number, number][], customMode = true): void {
+    if (customMode) this.send(device, PKT.SET_CUSTOM_MODE);
     const data = Buffer.alloc(4 + 2 + colors.length * 4);
     data.writeUInt32LE(data.length, 0);
     data.writeUInt16LE(colors.length, 4);

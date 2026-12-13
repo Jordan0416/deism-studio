@@ -2,6 +2,8 @@
  * IPC contract: channel names and request validators. The main process runs
  * every incoming payload through these before acting on it.
  */
+import { type FanCurve, cleanCurve } from './fancurve';
+import { type LightingConfig, cleanLighting } from './lighting';
 import { ValidationError, parseCurve, type EqCurve } from './eq';
 import { isPresetId, isUserPresetId, sanitizePresetName } from './presets';
 import { MAX_URL_INPUT, SEARCH_ENGINES, type SearchEngine } from './browser-url';
@@ -63,6 +65,9 @@ export const IPC = {
   systemRgbConnect: 'ds:system-rgb-connect',
   systemRgbSet: 'ds:system-rgb-set',
   systemRgbRestore: 'ds:system-rgb-restore',
+  systemRgbLighting: 'ds:system-rgb-lighting',
+  systemRgbInstall: 'ds:system-rgb-install',
+  systemRgbStart: 'ds:system-rgb-start',
   systemOpen: 'ds:system-open',
   systemBoost: 'ds:system-boost',
   audioState: 'ds:audio-state',
@@ -73,6 +78,7 @@ export const IPC = {
   audioSetEnabled: 'ds:audio-set-enabled',
   fansState: 'ds:fans-state',
   fansSet: 'ds:fans-set',
+  fansCurve: 'ds:fans-curve',
   fansPreset: 'ds:fans-preset',
   fansSetup: 'ds:fans-setup',
   huntState: 'ds:hunt-state',
@@ -112,6 +118,7 @@ export const IPC = {
   speedStart: 'ds:speed-start',
   speedCancel: 'ds:speed-cancel',
   speedProgress: 'ds:speed-progress',
+  linkProgress: 'ds:link-progress',
   linkDiag: 'ds:link-diag',
   copyText: 'ds:copy-text',
   updateSkip: 'ds:update-skip',
@@ -375,6 +382,24 @@ export function vAudioMute(v: unknown): { id: string; muted: boolean } {
   const o = obj(v, 'request');
   onlyKeys(o, ['id', 'muted'], 'mute');
   return { id: vEndpoint(o.id), muted: vBool(o.muted, 'muted') };
+}
+
+export function vFanCurve(v: unknown): { id: string; curve: FanCurve | null } {
+  const o = obj(v, 'request');
+  onlyKeys(o, ['id', 'curve'], 'fan curve');
+  if (typeof o.id !== 'string' || !/^\/[A-Za-z0-9/_\-{}.]{1,120}\/control\/\d+$/.test(o.id)) throw new ValidationError('Unknown fan control');
+  if (o.curve === null) return { id: o.id, curve: null };
+  const c = cleanCurve(o.curve);
+  if (!c) throw new ValidationError('That fan curve isn\'t valid: 2 to 8 points, temperatures rising, and a temperature sensor to follow.');
+  return { id: o.id, curve: c };
+}
+
+export function vLighting(v: unknown): LightingConfig {
+  const o = obj(v, 'request');
+  onlyKeys(o, ['active', 'effect', 'color', 'color2', 'speed', 'brightness', 'devices'], 'lighting');
+  const l = cleanLighting(o);
+  if (!l || JSON.stringify(o).length > 64_000) throw new ValidationError('Those lighting settings aren\'t valid.');
+  return l;
 }
 
 export function vFanSet(v: unknown): { id: string; percent: number | null } {

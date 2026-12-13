@@ -20,6 +20,7 @@ import { detectGames } from './games/detect';
 import { GameManager } from './games/manager';
 import { registerIpc } from './ipc';
 import { OpenRgbClient } from './rgb/openrgb';
+import { DryRunOpenRgbApp, RealOpenRgbApp } from './rgb/openrgb-app';
 import { DryRunBackend, RealBackend } from './system/backend';
 import { FanController } from './system/fans';
 import { DryRunFirmware, FirmwareService, RealFirmware } from './system/firmware';
@@ -373,10 +374,20 @@ if (isCleanup) {
     trayAccess = access;
 
     const backend = testMode ? new DryRunBackend(new RealBackend()) : new RealBackend();
+    const orgbEnv = Number(process.env.DEISM_STUDIO_OPENRGB_PORT);
+    const openRgbTestPort = Number.isInteger(orgbEnv) && orgbEnv > 1024 && orgbEnv < 65536 ? orgbEnv : 1;
     const system = new SystemService(backend, path.join(dataDir, 'system-state.json'), {
       allow: () => store.get().settings.allowSystemChanges,
       collectSpecs: (b) => collectSpecs(b.displays()),
-      rgbFactory: () => new OpenRgbClient(),
+      // Test mode talks only to a fake OpenRGB given by DEISM_STUDIO_OPENRGB_PORT (else nothing answers),
+      // so tests never change this PC's real lights. Installing and starting OpenRGB is simulated there.
+      rgbFactory: () => new OpenRgbClient('127.0.0.1', testMode ? openRgbTestPort : 6742),
+      openRgbApp: testMode ? new DryRunOpenRgbApp() : new RealOpenRgbApp({ processes: listProcesses, installed: listInstalled }),
+      cpuTemp: async () => {
+        const s = await fans.snapshot();
+        const cpu = s.temps.filter((t) => t.celsius !== null && /cpu|package|tctl|tdie|core max|core average/i.test(`${t.hardware} ${t.name}`));
+        return cpu.length ? Math.max(...cpu.map((t) => t.celsius!)) : null;
+      },
       processes: listProcesses,
       installed: listInstalled,
       network: networkInfo,
@@ -413,7 +424,11 @@ if (isCleanup) {
     // Test mode: speed tests only against a local fake server (DEISM_STUDIO_SPEED_URL), never the internet.
     const speedEnv = process.env.DEISM_STUDIO_SPEED_URL;
     const speedBase = testMode ? (speedEnv && /^http:\/\/127\.0\.0\.1:\d+$/.test(speedEnv) ? speedEnv : null) : SPEED_BASE;
-    const speed = new SpeedService(new SpeedHistory(path.join(dataDir, 'speed-history.json')), speedBase, (p) => send(IPC.speedProgress, p), testMode ? { downloadMs: 2500, uploadMs: 2000, pings: 5 } : {});
+    const speed = new SpeedService(new SpeedHistory(path.join(dataDir, 'speed-history.json')), speedBase, (p) => send(IPC.speedProgress, p), testMode ? { downloadMs: 2500, uploadMs: 2000, pings: 5 } : {}, {
+      // Test mode: the link check reads the adapters and pings the router (read-only, local) but never the internet.
+      internet: !testMode,
+      onProgress: (p) => send(IPC.linkProgress, p),
+    });
     // AI bridge (off unless the user turns it on). Test mode uses another port so it never clashes with a real instance.
     const aiPortEnv = Number(process.env.DEISM_STUDIO_AI_PORT);
     const ai = new AiBridge({
@@ -804,6 +819,14 @@ if (isCleanup) {
     // Saved fan speeds: put them back if LibreHardwareMonitor restarted (it forgets them).
     // Every minute: check fans (starts LibreHardwareMonitor again if it stopped) and put saved speeds back.
     setInterval(() => void fans.snapshot().then((s) => (access.isUnlocked ? fans.reapply(s) : 0)).catch(() => undefined), 60_000).unref();
+    // Fan curves: follow their temperatures every 2 seconds (nothing to do without curves).
+    setInterval(() => {
+      if (access.isUnlocked && Object.keys(fans.savedCurves).length) void fans.tickCurves().catch(() => undefined);
+    }, 2000).unref();
+    // Lighting: reconnect to OpenRGB (and show the lighting again) if it was closed or restarted.
+    setInterval(() => {
+      if (access.isUnlocked) void system.rgbWatch().catch(() => undefined);
+    }, 15_000).unref();
 
     let cleaned = false;
     app.on('will-quit', (e) => {
