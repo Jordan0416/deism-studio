@@ -2160,6 +2160,7 @@ body.reduced .ping-bars .pb { animation: none; }
 .pc-relay-status { margin: 8px 0 4px; }
 .pc-relay-status.ok { color: var(--ok); }
 .pc-relay-status.bad { color: var(--danger); }
+.pc-relay-status.warn { color: var(--warn); }
 .pc-steps .light-step { grid-template-columns: 28px 1fr auto; }
 .pc-head { display: grid; grid-template-columns: 180px 1fr; gap: 16px; align-items: center; padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 14px; }
 .pc-head.bad { border-color: rgb(var(--bad-rgb) / 0.45); }

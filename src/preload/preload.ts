@@ -113,6 +113,7 @@ const api = {
     saveFile: (id: string) => call(IPC.pcSaveFile, id),
     importFile: () => call(IPC.pcImport),
     sync: () => call(IPC.pcSync),
+    onChanged: (cb: (s: unknown) => void) => on(IPC.pcChanged, cb),
     report: (id: string) => call(IPC.pcReport, id),
     deleteReport: (id: string) => call(IPC.pcDeleteReport, id),
     open: (link: 'cloudflare' | 'githubRepo' | 'githubToken') => call(IPC.pcOpen, link),

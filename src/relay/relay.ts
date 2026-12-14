@@ -9,6 +9,8 @@
  * REPO ("owner/name"), OWNER_SECRET (from Deism Studio).
  */
 
+import { checkerTag } from '../shared/pccheck';
+
 export interface RelayEnv {
   GITHUB_TOKEN?: string;
   REPO?: string;
@@ -80,13 +82,14 @@ function page(origin: string, code: string): string {
 <style>body{margin:0;background:#0d0f12;color:#e6e8eb;font:15px/1.55 system-ui,Segoe UI,sans-serif}main{max-width:640px;margin:48px auto;padding:0 20px}
 h1{font-size:24px;margin:0 0 6px}p{color:#aeb4bc}ul{padding-left:20px;color:#c9ced4}a.btn{display:inline-block;background:#5ee1ff;color:#071015;font-weight:600;padding:11px 18px;border-radius:8px;text-decoration:none;margin:8px 0}
 .box{background:#161a1f;border:1px solid #262c33;border-radius:10px;padding:16px 18px;margin:18px 0}code{display:block;background:#0a0c0f;border:1px solid #262c33;border-radius:6px;padding:10px;font:13px Consolas,monospace;word-break:break-all;color:#e6e8eb}
-small{color:#8a929b}</style></head><body><main>
+small{color:#8a929b}ol.steps{padding-left:22px;color:#c9ced4}ol.steps li{margin:6px 0}summary{cursor:pointer;font-weight:600}a.btn{font-size:17px;padding:14px 24px}</style></head><body><main>
 <h1>PC check</h1><p>Someone asked you to run a Deism Studio PC check. It only reads, and it asks before it starts.</p>
-<div class="box"><b>What it looks at</b><ul><li>Files in Downloads, and programs on the Desktop, in Documents, Temp and AppData</li><li>Which website a download came from (site name only)</li><li>The Recycle Bin and recently opened files</li><li>Running programs and drivers</li><li>As administrator: the lists Windows keeps of programs that ran</li></ul>
-<b>What it doesn't</b><ul><li>The contents of your files, passwords, browser history or messages</li><li>Your IP address, user name, PC name or email: these are removed, and this site doesn't log them</li><li>Nothing on your PC is changed or installed</li></ul>
+<a class="btn" href="/d/${code}">Download the check</a>
+<ol class="steps"><li>Open the downloaded file. If Windows warns about it, choose <b>More info</b>, then <b>Run anyway</b>.</li><li>Read what it checks, then type <b>Y</b>.</li><li>Choose <b>Yes</b> when Windows asks for administrator (No runs a shorter check). The report sends itself.</li></ol>
+<div class="box"><b>What it looks at</b><ul><li>Files in Downloads, and programs on the Desktop, in Documents, Temp and AppData, with the website each download came from (site name only)</li><li>The Recycle Bin, recently opened files, and program files deleted recently</li><li>Cheat-related websites and searches in your browsers: only those; the rest of your history isn't put in the report</li><li>Running programs and drivers, and the lists Windows keeps of programs that ran</li></ul>
+<b>What it doesn't</b><ul><li>The contents of your files, passwords or messages</li><li>Your IP address, user name, PC name or email: these are removed, and this site doesn't log them</li><li>Nothing on your PC is changed or installed</li></ul>
 The report is encrypted so only the person who sent the link can open it.</div>
-<a class="btn" href="/d/${code}">Download the check</a><p><small>Open the downloaded file. If Windows warns about it, choose More info, then Run anyway. Right-click it and choose Run as administrator for a fuller check.</small></p>
-<div class="box"><b>Or paste this into PowerShell</b><code>${cmd}</code></div>
+<details class="box"><summary>Or paste this into PowerShell</summary><code>${cmd}</code></details>
 </main></body></html>`;
 }
 
@@ -97,7 +100,9 @@ export function cmdFile(origin: string, code: string, checker: string): string {
     '@echo off',
     'title Deism Studio PC check',
     'set "DSPC_SELF=%~f0"',
-    `powershell -NoProfile -ExecutionPolicy Bypass -Command "$s=[IO.File]::ReadAllText($env:DSPC_SELF); $i=$s.IndexOf('##PS'+'-START'); & ([scriptblock]::Create($s.Substring($i)))"`,
+    'set "DSPC_ARG=%~1"',
+    'set "DSPC_SID=%~2"',
+    `powershell -NoProfile -ExecutionPolicy Bypass -Command "$s=[IO.File]::ReadAllText($env:DSPC_SELF); $i=$s.IndexOf('##PS'+'-START'); & ([scriptblock]::Create($s.Substring($i))) -Elevated:($env:DSPC_ARG -eq 'elevated')"`,
     'exit /b',
     '##PS-START',
   ].join('\r\n');
@@ -112,7 +117,7 @@ export async function handleRelay(req: Request, env: RelayEnv, checker: string):
   const [route, arg] = [parts[0] ?? '', parts[1] ?? ''];
   const configured = !!(env.GITHUB_TOKEN && env.REPO && env.OWNER_SECRET);
   try {
-    if (req.method === 'GET' && !route) return json({ service: 'deism-pc-check-relay', v: 1, configured });
+    if (req.method === 'GET' && !route) return json({ service: 'deism-pc-check-relay', v: 1, configured, checker: checkerTag(checker) });
     if (!configured) return text('This relay is missing its secrets (GITHUB_TOKEN, REPO, OWNER_SECRET).', 503);
     if (!ORIGIN_RE.test(origin)) return text('Bad host.', 400);
 

@@ -170,7 +170,8 @@ interface Api {
     copy(what: 'secret' | 'relay' | 'link', id?: string): R<boolean>;
     saveFile(id: string): R<string | null>;
     importFile(): R<{ state: PcCheckState; id: string } | null>;
-    sync(): R<{ state: PcCheckState; added: number; failed: number }>;
+    sync(): R<{ state: PcCheckState; added: number; failed: number; fresh: PcReportSummary[] }>;
+    onChanged(cb: (s: PcCheckState & { open?: string }) => void): () => void;
     report(id: string): R<PcReportView>;
     deleteReport(id: string): R<PcCheckState>;
     open(link: 'cloudflare' | 'githubRepo' | 'githubToken'): R<boolean>;
@@ -2622,8 +2623,8 @@ function renderPcCheck(s: PcCheckState): void {
 
 function renderPcRelay(s: PcCheckState): void {
   const badge = $('pc-relay-badge');
-  badge.className = `badge ${s.relayOk ? 'ok' : s.relay && s.relayOk === false ? 'bad' : ''}`;
-  badge.textContent = s.relayOk ? 'Connected' : s.relay ? (s.relayOk === false ? 'Not working' : 'Not tested') : 'Not set up';
+  badge.className = `badge ${s.relayOk && s.relayOld ? 'warn' : s.relayOk ? 'ok' : s.relay && s.relayOk === false ? 'bad' : ''}`;
+  badge.textContent = s.relayOk && s.relayOld ? 'Update needed' : s.relayOk ? 'Connected' : s.relay ? (s.relayOk === false ? 'Not working' : 'Not tested') : 'Not set up';
   const host = $('pc-relay');
   if (host.contains(document.activeElement) && document.activeElement?.id === 'pc-relay-url') {
     // Don't rebuild under the user's typing; just update the status line.
@@ -2646,7 +2647,7 @@ function renderPcRelay(s: PcCheckState): void {
   })(), 'pc-relay-save');
   save.disabled = pcBusy !== null;
   const form = el('div', { class: 'pc-relay-form' }, url, save);
-  const status = el('p', { class: `pc-relay-status ${s.relayOk ? 'ok' : s.relayOk === false ? 'bad' : 'muted'} small`, id: 'pc-relay-status', text: s.relay ? s.relayMsg || 'Not tested yet.' : '' });
+  const status = el('p', { class: `pc-relay-status ${s.relayOk && s.relayOld ? 'warn' : s.relayOk ? 'ok' : s.relayOk === false ? 'bad' : 'muted'} small`, id: 'pc-relay-status', text: s.relay ? s.relayMsg || 'Not tested yet.' : '' });
   const linkBtn = (label: string, to: 'cloudflare' | 'githubRepo' | 'githubToken') => button(label, 'small', () => void run(api.pc.open(to)));
   host.replaceChildren(
     el('p', { class: 'muted small', text: 'Links work through a small relay you own: a free Cloudflare Worker that saves the encrypted reports to a private GitHub repository. The GitHub token stays in Cloudflare, never in the download. Set it up once (about 10 minutes).' }),
@@ -2678,7 +2679,7 @@ async function openPcReport(id: string): Promise<void> {
 }
 
 const PC_WHERE: Record<PcFinding['where'], string> = {
-  file: 'File', recycle: 'Recycle Bin', recent: 'Opened', process: 'Running', driver: 'Driver', prefetch: 'Ran', bam: 'Ran', system: 'PC',
+  file: 'File', recycle: 'Recycle Bin', recent: 'Opened', process: 'Running', driver: 'Driver', prefetch: 'Ran', bam: 'Ran', browser: 'Browser', deleted: 'Deleted', system: 'PC',
 };
 
 function pcTable(head: string[], rows: (string | HTMLElement)[][], max = 300): HTMLElement {
@@ -2735,7 +2736,7 @@ function renderPcReport(v: PcReportView): void {
   const AREA: Record<string, string> = { desktop: 'Desktop', documents: 'Documents', temp: 'Temp', appdata: 'AppData', localappdata: 'Local AppData', programdata: 'ProgramData' };
   const ran = [
     ...(r.prefetch ?? []).map((p) => [p.name.replace(/-[0-9A-F]{8}\.pf$/i, ''), 'Prefetch', day(p.lastRun)]),
-    ...(r.bam ?? []).map((b) => [b.path, 'BAM', day(b.lastRun)]),
+    ...(r.bam ?? []).map((b) => [b.path, b.exists ? 'BAM' : 'BAM · since deleted', day(b.lastRun)]),
   ];
   const parts: (HTMLElement | null)[] = [
     head,
@@ -2745,6 +2746,8 @@ function renderPcReport(v: PcReportView): void {
     section('Downloads', downloads.length, downloads.length ? pcTable(['Name', 'From', 'Size', 'Changed', 'Signature'], downloads.map((f) => [f.name, f.from ?? '—', fmtBytes(f.size), day(f.modified), sig(f.signed, f.publisher)])) : empty('Nothing in Downloads.'), true),
     section('Programs in other folders', other.length, other.length ? pcTable(['Name', 'Folder', 'Changed', 'Signature', 'Path'], other.map((f) => [f.name, AREA[f.area] ?? f.area, day(f.modified), sig(f.signed, f.publisher), f.path])) : empty('None found.')),
     section('Recycle Bin', r.recycle.length, r.recycle.length ? pcTable(['Name', 'Deleted', 'Size', 'Was in'], r.recycle.map((x) => [x.name, day(x.deleted), fmtBytes(x.size), x.from])) : empty('Empty.')),
+    section('Browsers: cheat sites and searches', r.browser.length, r.browser.length ? pcTable(['Address', 'Browser'], r.browser.map((x) => [x.url, x.browser])) : empty(r.browsers.length ? `Nothing cheat-related in ${r.browsers.join(', ')}.` : 'No browser history was found (or this report is from an older check).'), r.browser.length > 0),
+    section('Deleted recently', r.deleted?.length ?? 0, r.deleted === null ? empty('Not available: the check wasn\'t run as administrator (or this report is from an older check).') : r.deleted.length ? pcTable(['Name', 'Deleted'], r.deleted.map((x) => [x.name, day(x.deleted)])) : empty('No program, script or archive files deleted in the drive\'s recent log.')),
     section('Recently opened', r.recent.length, r.recent.length ? pcTable(['Name', 'Opened', 'Still there', 'Target'], r.recent.map((x) => [x.name, day(x.opened), x.exists ? 'Yes' : 'Deleted', x.target])) : empty('None.')),
     section('Programs that ran', ran.length, r.prefetch === null && r.bam === null ? empty('Not available: the check wasn\'t run as administrator.') : ran.length ? pcTable(['Program', 'Record', 'Last run'], ran) : empty('None recorded.')),
     section('Running programs', r.processes.length, r.processes.length ? pcTable(['Name', 'Signature', 'Path'], r.processes.map((p) => [p.name, sig(p.signed, p.publisher), p.path || '—'])) : empty('Not listed.')),
@@ -5227,6 +5230,14 @@ function perfPaneFor(p: GameProfile): HTMLElement {
 }
 
 function wirePerf(): void {
+  // PC check reports that arrived in the background (a notification click opens the report).
+  api.pc.onChanged((s) => {
+    if (pcBound) renderPcCheck(s);
+    if (s.open) {
+      navigate('pccheck');
+      void openPcReport(s.open);
+    } else toast('New PC check report', 'success');
+  });
   api.perf.onChanged((s) => (s.sessions === null ? applyPerfLive({ ...s, sessions: perfSt?.sessions ?? [] }) : applyPerf(s as PerfState)));
   void api.perf.state().then((r) => r.ok && applyPerf(r.data));
 }

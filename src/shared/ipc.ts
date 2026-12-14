@@ -133,6 +133,7 @@ export const IPC = {
   pcReport: 'ds:pc-report',
   pcDeleteReport: 'ds:pc-delete-report',
   pcOpen: 'ds:pc-open',
+  pcChanged: 'ds:pc-changed',
   copyText: 'ds:copy-text',
   updateSkip: 'ds:update-skip',
   mediaState: 'ds:media-state',

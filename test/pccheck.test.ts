@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { makeCheckId, makeOwnerKeys, openReport, sealReport, validCheckId } from '../src/main/pccheck/crypto';
 import { PcCheckService, newReports } from '../src/main/pccheck/service';
 import { cmdFile, handleRelay, MAX_REPORTS_PER_CHECK, type RelayEnv } from '../src/relay/relay';
-import { analyzePcReport, cleanRelayUrl, cleanReport, type PcReport } from '../src/shared/pccheck';
+import { analyzePcReport, checkerTag, cleanRelayUrl, cleanReport, siteHit, type PcReport } from '../src/shared/pccheck';
 
 const CHECKER = readFileSync(path.join(__dirname, '../resources/DeismPCCheck.ps1'), 'utf8');
 const win = process.platform === 'win32';
@@ -17,7 +17,7 @@ function sample(id: string, over: Partial<PcReport> = {}): PcReport {
   return {
     v: 1, checkId: id, createdAt: '2026-12-01T12:00:00.000Z', durationMs: 900, admin: true,
     system: { os: 'Windows 11', build: '26100', bootTime: '2026-12-01T08:00:00.000Z', installDate: null },
-    notes: [], files: [], recycle: [], recent: [], processes: [], drivers: [], prefetch: [], bam: [],
+    notes: [], files: [], recycle: [], recent: [], processes: [], drivers: [], prefetch: [], bam: [], browser: [], browsers: [], deleted: [],
     ...over,
   };
 }
@@ -386,6 +386,45 @@ describe.runIf(win)('the PowerShell checker', () => {
     expect(cleanReport(JSON.parse(openReport(only!, k)))!.files.some((f) => f.name === 'Vape Loader.exe')).toBe(true);
   }, 60_000);
 
+  it('finds cheat sites and searches in browser data (only those) and deleted files', () => {
+    const k = makeOwnerKeys();
+    const id = makeCheckId('s');
+    const prof = path.join(root, 'AppData', 'Local', 'Google', 'Chrome', 'User Data', 'Default');
+    mkdirSync(prof, { recursive: true });
+    // A made-up history database: binary noise around addresses, one of them only in "deleted" space.
+    const bin = Buffer.from([0, 1, 2, 250, 13, 10, 0]);
+    writeFileSync(path.join(prof, 'History'), Buffer.concat([
+      bin, Buffer.from('https://www.aimjunkies.com/r6-cheats/'), bin,
+      Buffer.from('https://www.google.com/search?q=r6+aimbot+free&oq=r6'), bin,
+      Buffer.from('https://www.youtube.com/watch?v=private-video'), bin,
+      Buffer.from('https://cheatsheet.example/python'), bin,
+      Buffer.from('https://www.unknowncheats.me/forum/'), bin,
+    ]));
+    const usn = path.join(root, 'usn.csv');
+    writeFileSync(usn, [
+      'Usn,File name,File name length,Reason #,Reason,Time stamp,File attributes #,File attributes,File ID,Parent file ID',
+      '100,"aimbot_loader.exe",34,0x80000200,"File delete | Close","2026-03-01 10:00:00",0x00000020,"Archive",0x1,0x2',
+      '101,"setup.exe",18,0x00000100,"File create","2026-03-01 10:00:01",0x00000020,"Archive",0x1,0x2',
+      '102,"$RAB12CD.zip",24,0x80000200,"File delete | Close","2026-03-02 09:00:00",0x00000020,"Archive",0x1,0x2',
+      '103,"notes.txt",18,0x80000200,"File delete | Close","2026-03-02 09:00:00",0x00000020,"Archive",0x1,0x2',
+    ].join('\r\n'));
+    const out = path.join(root, 'b.dspc');
+    const p = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, '../resources/DeismPCCheck.ps1'), '-Code', `${id}.${k.pub}`, '-Root', root, '-Out', out, '-Yes'], { encoding: 'utf8', timeout: 60_000, env: { ...process.env, DSPC_USN_FILE: usn } });
+    expect(p.status, p.stderr).toBe(0);
+    const json = openReport(readFileSync(out), k);
+    expect(json).not.toContain('youtube');
+    expect(json).not.toContain('cheatsheet');
+    const r = cleanReport(JSON.parse(json))!;
+    expect(r.browsers).toEqual(['Chrome']);
+    expect(r.browser.map((b) => b.url).sort()).toEqual(['https://www.aimjunkies.com/r6-cheats/', 'https://www.google.com/search?q=r6+aimbot+free&oq=r6', 'https://www.unknowncheats.me/forum/']);
+    expect(r.deleted!.map((d) => d.name).sort()).toEqual(['$RAB12CD.zip', 'aimbot_loader.exe']);
+    const f = analyzePcReport(r).findings;
+    expect(f.find((x) => x.where === 'browser' && x.title === 'aimjunkies.com')?.level).toBe('high');
+    expect(f.find((x) => x.where === 'browser' && x.title.startsWith('Searched'))?.level).toBe('medium');
+    expect(f.find((x) => x.where === 'deleted' && x.title === 'aimbot_loader.exe')?.level).toBe('high');
+    expect(f.some((x) => x.title === 'Recycle Bin emptied')).toBe(true);
+  }, 60_000);
+
   it('without a Y nothing is checked or sent', () => {
     const k = makeOwnerKeys();
     const p = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, '../resources/DeismPCCheck.ps1'), '-Code', `${makeCheckId('s')}.${k.pub}`, '-Root', root, '-Out', path.join(root, 'no.dspc')], { encoding: 'utf8', input: 'n\r\n', timeout: 30_000 });
@@ -393,4 +432,37 @@ describe.runIf(win)('the PowerShell checker', () => {
     expect(p.status).toBe(1);
     expect(() => readFileSync(path.join(root, 'no.dspc'))).toThrow();
   }, 30_000);
+});
+
+describe('browser addresses, deleted files and the relay version', () => {
+  it('classifies cheat sellers, forums, cheat-word sites and searches, and nothing else', () => {
+    expect(siteHit('https://www.engineowning.to/r6')?.level).toBe('high');
+    expect(siteHit('https://unknowncheats.me/forum/')?.level).toBe('medium');
+    expect(siteHit('https://best-aimbot-store.example/')?.level).toBe('medium');
+    expect(siteHit('https://www.bing.com/search?q=rainbow+six+wallhack')).toMatchObject({ level: 'medium', title: 'Searched “rainbow six wallhack”' });
+    expect(siteHit('https://www.google.com/search?q=python+cheat+sheet')).toBeNull();
+    expect(siteHit('https://cheatsheet.example/')).toBeNull();
+    expect(siteHit('https://www.youtube.com/')).toBeNull();
+    expect(siteHit('not a url')).toBeNull();
+  });
+  it('opens reports from the older check (no browser or deleted lists)', () => {
+    const r = cleanReport({ v: 1, checkId: 'a'.repeat(32), createdAt: '2026-01-01T00:00:00Z', files: [], bam: [{ path: '\\Users\\x\\a.exe', lastRun: null }] })!;
+    expect(r.browser).toEqual([]);
+    expect(r.deleted).toBeNull();
+    expect(r.bam![0]!.exists).toBe(true);
+  });
+  it('mentions programs that ran from user folders and were deleted', () => {
+    const r = cleanReport({ v: 1, checkId: 'a'.repeat(32), createdAt: '2026-01-01T00:00:00Z', admin: true, bam: [{ path: '\\Users\\[user]\\Downloads\\x7f2.exe', lastRun: null, exists: false }, { path: '\\Program Files\\App\\app.exe', lastRun: null, exists: false }] })!;
+    const f = analyzePcReport(r).findings.filter((x) => x.where === 'deleted');
+    expect(f.map((x) => x.title)).toEqual(['x7f2.exe']);
+  });
+  it('the relay tells which check it hands out; the launcher passes the account to the admin run', async () => {
+    const res = await handleRelay(new Request('https://relay.example/'), {}, 'script v2');
+    expect(((await res.json()) as { checker: string }).checker).toBe(checkerTag('script v2'));
+    expect(checkerTag('a')).not.toBe(checkerTag('b'));
+    expect(checkerTag('line 1\r\nline 2\r\n')).toBe(checkerTag('line 1\nline 2\n'));
+    const cmd = cmdFile('https://relay.example', `${'a'.repeat(32)}.${'B'.repeat(87)}`, 'param([switch]$Elevated)');
+    expect(cmd).toContain('set "DSPC_SID=%~2"');
+    expect(cmd).toContain("-Elevated:($env:DSPC_ARG -eq 'elevated')");
+  });
 });

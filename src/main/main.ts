@@ -1015,6 +1015,34 @@ if (isCleanup) {
     setInterval(() => {
       if (access.isUnlocked) void system.rgbWatch().catch(() => undefined);
     }, 15_000).unref();
+    // PC checks: new reports download by themselves every 2 minutes while a check made in the
+    // last 14 days may still get one, with a notification. (Not in test mode: no relay there.)
+    let pcSyncing = false;
+    setInterval(() => {
+      if (testMode || pcSyncing || !access.isUnlocked) return;
+      pcSyncing = true;
+      void pc
+        .state()
+        .then(async (s) => {
+          if (!s.relay || !s.relayOk || !s.checks.some((c) => Date.now() - Date.parse(c.createdAt) < 14 * 86_400_000)) return;
+          const r = await pc.sync();
+          if (!r.fresh.length) return;
+          send(IPC.pcChanged, r.state);
+          if (!store.get().settings.desktopAlerts || !Notification.isSupported() || mainWindow?.isFocused()) return;
+          const first = r.fresh[0]!;
+          const verdict = first.verdict === 'suspicious' ? 'Suspicious' : first.verdict === 'review' ? 'Needs a look' : 'Nothing found';
+          const n = new Notification({ title: r.fresh.length > 1 ? `${r.fresh.length} new PC check reports` : `PC check report: ${first.label}`, body: `${verdict}. ${first.high} serious, ${first.medium} to review.`, silent: false });
+          n.on('click', () => {
+            showWindow();
+            send(IPC.pcChanged, { ...r.state, open: first.id });
+          });
+          n.show();
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          pcSyncing = false;
+        });
+    }, 2 * 60_000).unref();
 
     let cleaned = false;
     app.on('will-quit', (e) => {

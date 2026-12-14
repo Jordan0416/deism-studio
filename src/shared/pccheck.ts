@@ -43,7 +43,13 @@ export interface PcReport {
   /** Programs Windows recorded as run (Prefetch); null when it couldn't be read. */
   prefetch: { name: string; lastRun: string | null }[] | null;
   /** Background Activity Moderator: programs run recently, with times; null when unreadable. */
-  bam: { path: string; lastRun: string | null }[] | null;
+  bam: { path: string; lastRun: string | null; exists: boolean }[] | null;
+  /** Cheat-related addresses found in browser data (only those; nothing else of the history). */
+  browser: { browser: string; url: string }[];
+  /** Browsers whose history was looked at. */
+  browsers: string[];
+  /** Program, script and archive files deleted recently (the drive's change journal; administrator); null when not read. */
+  deleted: { name: string; deleted: string | null }[] | null;
 }
 
 // ------------------------------------------------------------ checking ---
@@ -90,7 +96,10 @@ export function cleanReport(v: unknown): PcReport | null {
     processes: list(o.processes, 600, (r) => ({ name: str(r.name, 120), path: p(r.path), signed: sig(r.signed), publisher: strOrNull(r.publisher, 120) })),
     drivers: list(o.drivers, 800, (r) => ({ name: str(r.name, 120), path: p(r.path), signed: sig(r.signed), publisher: strOrNull(r.publisher, 120) })),
     prefetch: Array.isArray(o.prefetch) ? list(o.prefetch, 1500, (r) => ({ name: str(r.name, 120), lastRun: date(r.lastRun) })) : null,
-    bam: Array.isArray(o.bam) ? list(o.bam, 800, (r) => ({ path: p(r.path), lastRun: date(r.lastRun) })) : null,
+    bam: Array.isArray(o.bam) ? list(o.bam, 800, (r) => ({ path: p(r.path), lastRun: date(r.lastRun), exists: r.exists !== false })) : null,
+    browser: list(o.browser, 300, (r) => ({ browser: str(r.browser, 30), url: p(r.url).replace(/[\u0000-\u001f\u007f]/g, '') })).filter((x) => /^https?:\/\//i.test(x.url)),
+    browsers: Array.isArray(o.browsers) ? o.browsers.filter((x): x is string => typeof x === 'string').slice(0, 12).map((x) => x.slice(0, 30)) : typeof o.browsers === 'string' ? [o.browsers.slice(0, 30)] : [],
+    deleted: Array.isArray(o.deleted) ? list(o.deleted, 600, (r) => ({ name: noIp(str(r.name, 260)), deleted: date(r.deleted) })) : null,
   };
 }
 
@@ -100,7 +109,7 @@ export type FindingLevel = 'high' | 'medium' | 'info';
 export interface PcFinding {
   level: FindingLevel;
   /** Where it was seen. */
-  where: 'file' | 'recycle' | 'recent' | 'process' | 'driver' | 'prefetch' | 'bam' | 'system';
+  where: 'file' | 'recycle' | 'recent' | 'process' | 'driver' | 'prefetch' | 'bam' | 'browser' | 'deleted' | 'system';
   title: string;
   detail: string;
 }
@@ -133,6 +142,47 @@ export const BAD_DRIVERS: [RegExp, string, FindingLevel][] = [
   [/^(iqvw64e|capcom|gdrv|rtcore(32|64)|mhyprot\d?|aswarpot|asio64|winio64|ene\.sys|amifldrv64)/i, 'vulnerable driver often used to load cheats', 'medium'],
   [/^(kprocesshacker|procexp)/i, 'process tool driver', 'info'],
 ];
+
+/** Sites that sell cheats or spoofers (seen in browser data: serious). */
+export const CHEAT_SELLERS = /(^|\.)(aimjunkies\.com|iwantcheats\.net|engineowning\.to|skycheats\.com|wallhax\.com|artificialaiming\.net|interwebz\.cc|securecheats\.com|lavicheats\.com|cheatautomation\.com|battlelog\.co|phantomoverlay\.io|ring-1\.io|veterancheats\.com|x22cheats\.com|aimware\.net|onetap\.com|neverlose\.cc|gamesense\.pub|fatality\.win|primordial\.dev|skeet\.cc|vape\.gg|cosmocheats\.com)$/i;
+/** Cheat forums and tool sites (to review: also read by people who don't cheat). */
+export const CHEAT_FORUMS = /(^|\.)(unknowncheats\.me|mpgh\.net|elitepvpers\.com|guidedhacking\.com|ownedcore\.com|hackforums\.net|d3scene\.com|cheatengine\.org)$/i;
+const HOST_WORDS = /cheat(?!sheet|ography)|aimbot|wallhack|triggerbot|spoofer|injector/i;
+const QUERY_WORDS = /aimbot|wallhack|triggerbot|spoofer|injector|cheats?(?! ?sheet)|esp hack|no recoil|unlock all|hwid ?ban/i;
+
+/** What a browser address found by the check means, or null. */
+export function siteHit(url: string): { level: FindingLevel; title: string; reason: string } | null {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return null;
+  }
+  const host = u.hostname.toLowerCase().replace(/^www\./, '');
+  if (CHEAT_SELLERS.test(host)) return { level: 'high', title: host, reason: 'visited a site that sells cheats or spoofers' };
+  if (CHEAT_FORUMS.test(host)) return { level: 'medium', title: host, reason: 'visited a cheat forum or cheat-tool site' };
+  if (HOST_WORDS.test(host)) return { level: 'medium', title: host, reason: 'visited a site with a cheat word in its name' };
+  for (const k of ['q', 'query', 'search_query', 'p', 'text', 'wd']) {
+    const q = u.searchParams.get(k);
+    if (q && QUERY_WORDS.test(q)) return { level: 'medium', title: `Searched “${q.slice(0, 80)}”`, reason: `searched for cheats on ${host}` };
+  }
+  return null;
+}
+
+/** Short fingerprint of the check script, so Deism Studio can tell when the relay runs an older one. */
+export function checkerTag(text: string): string {
+  // Line endings differ between a checkout and the built copy; hash the text alone.
+  const s = text.replace(/\r\n/g, '\n');
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+
+/** Folders where a program that ran and then vanished is worth a mention (not Program Files or Windows). */
+const USER_PLACES = /\\Users\\|\\Temp\\|\\Downloads\\|\\Desktop\\|^%USERPROFILE%/i;
 
 const EXEC = /\.(exe|dll|sys|jar|bat|cmd|ps1|vbs|ahk|scr|msi)$/i;
 const ARCHIVE = /\.(zip|rar|7z|tar|gz)$/i;
@@ -169,7 +219,28 @@ export function analyzePcReport(r: PcReport): { verdict: 'suspicious' | 'review'
   }
   for (const b of r.bam ?? []) {
     const hit = nameHit(base(b.path));
-    if (hit) add(hit.tool ? 'medium' : 'high', 'bam', base(b.path), `ran recently (BAM)${b.lastRun ? `, ${when(b.lastRun)}` : ''} · ${hit.reason} · ${b.path}`);
+    if (hit) add(hit.tool ? 'medium' : 'high', 'bam', base(b.path), `ran recently (BAM)${b.lastRun ? `, ${when(b.lastRun)}` : ''}${b.exists ? '' : ' and has since been deleted'} · ${hit.reason} · ${b.path}`);
+    else if (!b.exists && /\.exe$/i.test(b.path) && USER_PLACES.test(b.path)) add('info', 'deleted', base(b.path), `ran${b.lastRun ? ` ${when(b.lastRun)}` : ''}, then was deleted · ${b.path}`);
+  }
+  for (const s of r.browser) {
+    const site = siteHit(s.url);
+    if (site) add(site.level, 'browser', site.title, `${site.reason} · ${s.browser} · ${s.url}`);
+  }
+  let binEmptied = 0;
+  let binLast: string | null = null;
+  for (const d of r.deleted ?? []) {
+    // Emptying the Recycle Bin deletes its "$R…" copies, which keep the original extension.
+    if (/^\$R[A-Z0-9]{6}/i.test(d.name)) {
+      binEmptied++;
+      if (d.deleted && (!binLast || d.deleted > binLast)) binLast = d.deleted;
+      continue;
+    }
+    const hit = nameHit(d.name.replace(/-[0-9A-F]{8}\.pf$/i, ''));
+    if (hit) add(hit.tool ? 'medium' : 'high', 'deleted', d.name.replace(/-[0-9A-F]{8}\.pf$/i, ''), `deleted${d.deleted ? ` ${when(d.deleted)}` : ''}${/\.pf$/i.test(d.name) ? ' (its Prefetch record was deleted)' : ''} · ${hit.reason}`);
+  }
+  if (binEmptied) {
+    const recent = binLast !== null && Date.parse(r.createdAt) - Date.parse(binLast) < 24 * 3600_000;
+    add(recent ? 'medium' : 'info', 'deleted', 'Recycle Bin emptied', `${binEmptied} program or archive file${binEmptied === 1 ? '' : 's'} removed from the Recycle Bin${binLast ? `, last ${when(binLast)}` : ''}${recent ? ', within a day of the check' : ''}. Their names aren't recorded once the bin is emptied.`);
   }
   for (const p of r.processes) {
     const hit = nameHit(p.name);
@@ -184,7 +255,7 @@ export function analyzePcReport(r: PcReport): { verdict: 'suspicious' | 'review'
   const boot = r.system.bootTime ? Date.parse(r.system.bootTime) : NaN;
   const at = Date.parse(r.createdAt);
   if (Number.isFinite(boot) && Number.isFinite(at) && at - boot < 30 * 60_000 && at >= boot) add('info', 'system', 'Restarted just before the check', `The PC started ${Math.round((at - boot) / 60_000)} min before the check. A restart clears running programs and some traces.`);
-  if (!r.admin) add('info', 'system', 'Run without administrator', 'Prefetch and BAM (records of what ran) couldn\'t be read. Ask them to run it as administrator for a fuller check.');
+  if (!r.admin) add('info', 'system', 'Run without administrator', 'Prefetch, BAM (records of what ran) and the list of recently deleted files couldn\'t be read: they said No to administrator. Ask them to run it again and choose Yes.');
   const order: Record<FindingLevel, number> = { high: 0, medium: 1, info: 2 };
   out.sort((a, b) => order[a.level] - order[b.level]);
   const verdict = out.some((f) => f.level === 'high') ? 'suspicious' : out.some((f) => f.level === 'medium') ? 'review' : 'clean';
@@ -227,6 +298,8 @@ export interface PcCheckState {
   checks: PcCheckEntry[];
   reports: PcReportSummary[];
   lastSync: string | null;
+  /** The relay runs an older check than this Deism Studio: paste the relay code again. */
+  relayOld: boolean;
 }
 export interface PcReportView {
   summary: PcReportSummary;

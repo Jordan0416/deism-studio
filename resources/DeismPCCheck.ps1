@@ -1,7 +1,8 @@
 # Deism Studio PC check. Runs only after you agree. Reads; changes nothing.
 # Lists downloads, programs in common folders, the Recycle Bin, recently
-# opened files, running programs and drivers, and (as administrator) the
-# records Windows keeps of programs that ran. Your user name, PC name, IP
+# opened files, cheat-related addresses in browser data (only those),
+# running programs and drivers, and (as administrator) the records Windows
+# keeps of programs that ran and of program files deleted recently. Your user name, PC name, IP
 # addresses and email addresses are taken out. The report is encrypted so
 # that only the person who sent you the link can read it.
 param(
@@ -9,7 +10,9 @@ param(
   [string]$Relay = '__DSPC_RELAY__',
   [string]$Out = '',
   [string]$Root = '',
-  [switch]$Yes
+  [switch]$Yes,
+  # Started again as administrator after the person agreed (the agreement isn't asked twice).
+  [switch]$Elevated
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -31,24 +34,54 @@ if (-not $Out -and $Relay -notmatch '^https?://[A-Za-z0-9.:-]+$') { Write-Host '
 
 function Write-Step([string]$t) { Write-Host "  - $t" }
 
-if (-not $Yes) {
+if (-not $Yes -and -not $Elevated) {
   Write-Host ''
   Write-Host 'Deism Studio PC check' -ForegroundColor Cyan
   Write-Host ''
   Write-Host 'Someone asked you to run this check. If you agree, it will list:'
   Write-Host '  - files in Downloads, and programs on the Desktop, in Documents, Temp and AppData'
   Write-Host '  - where downloads came from (website name only)'
-  Write-Host '  - the Recycle Bin and recently opened files'
+  Write-Host '  - the Recycle Bin, recently opened files, and files deleted since'
+  Write-Host '  - cheat-related websites and searches found in your browsers (only those:'
+  Write-Host '    the rest of your browsing history is not put in the report)'
   Write-Host '  - running programs and drivers'
   Write-Host '  - as administrator: the lists Windows keeps of programs that ran (Prefetch, BAM)'
+  Write-Host '    and of program and archive files deleted recently (names only)'
   Write-Host ''
-  Write-Host 'It does not read the contents of your files, passwords, browser history or messages.'
+  Write-Host 'It does not read the contents of your files, passwords or messages.'
   Write-Host 'Your user name, PC name, IP addresses and email addresses are removed.'
   Write-Host 'The report is encrypted; only the person who sent the link can open it.'
   Write-Host 'Nothing on this PC is changed.'
   Write-Host ''
   $a = Read-Host 'Type Y and press Enter to run the check'
   if ($a -notmatch '^[Yy]') { Write-Host 'Cancelled. Nothing was checked or sent.'; exit 1 }
+}
+
+# One step for a fuller check: started from the downloaded file and not yet administrator, ask
+# Windows to run it again as administrator. Saying No there still runs the basic check here.
+$selfCmd = "$env:DSPC_SELF"
+$mySid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+# Started as administrator under another account (an admin typed their password): that would
+# check the wrong account, so stop here and let the first window run the basic check.
+if ($Elevated -and $env:DSPC_SID -and $env:DSPC_SID -ne $mySid) { exit 4 }
+$adminNow = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $Yes -and -not $Elevated -and -not $Root -and -not $adminNow -and $selfCmd -match '(?i)\.cmd$' -and (Test-Path -LiteralPath $selfCmd)) {
+  Write-Host ''
+  Write-Host 'Windows will now ask to run it as administrator, for a fuller check.' -ForegroundColor Cyan
+  Write-Host 'Choose Yes, or No for the basic check.'
+  $up = $null
+  try {
+    $up = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList ('/d /c ""' + $selfCmd + '" elevated ' + $mySid + '"') -Verb RunAs -PassThru -ErrorAction Stop
+  } catch { $up = $null }
+  if ($up) {
+    Write-Host 'The check is running in the administrator window.' -ForegroundColor Green
+    $up.WaitForExit()
+    $upCode = 0; try { $upCode = [int]$up.ExitCode } catch { }
+    if ($upCode -ne 4) { exit $upCode }
+    Write-Host 'That was a different Windows account, so the basic check runs here instead.' -ForegroundColor Yellow
+  } else {
+    Write-Host 'Running the basic check instead.'
+  }
 }
 
 $started = Get-Date
@@ -193,6 +226,67 @@ try {
   }
 } catch { if (-not $Root) { $notes.Add('Recently opened files could not be read.') } }
 
+# ---- browsers: only addresses about cheats are kept --------------------------
+# The browsers' history databases are read as raw bytes (nothing to install), which also finds
+# entries deleted from history that are still in the file. Only addresses of cheat sites, sites
+# with cheat words in their name, and searches for cheats go in the report; nothing else.
+Write-Step 'Browsers (cheat sites and searches only)'
+$browser = New-Object System.Collections.Generic.List[object]
+$cheatHosts = 'unknowncheats\.me|mpgh\.net|elitepvpers\.com|guidedhacking\.com|ownedcore\.com|hackforums\.net|aimjunkies\.com|iwantcheats\.net|engineowning\.to|skycheats\.com|wallhax\.com|artificialaiming\.net|interwebz\.cc|securecheats\.com|lavicheats\.com|cheatautomation\.com|battlelog\.co|phantomoverlay\.io|ring-1\.io|veterancheats\.com|d3scene\.com|x22cheats\.com|aimware\.net|onetap\.com|neverlose\.cc|gamesense\.pub|fatality\.win|primordial\.dev|skeet\.cc|vape\.gg|cheatengine\.org|cosmocheats\.com'
+$hostWords = 'cheat(?!sheet|ography)|aimbot|wallhack|triggerbot|spoofer|injector'
+$queryWords = 'aimbot|wallhack|triggerbot|spoofer|injector|cheats?(?!\+?sheet|%20sheet)|esp(?:\+|%20)hack|no(?:\+|%20)recoil|unlock(?:\+|%20)all|hwid(?:\+|%20)?ban'
+$urlChar = '[^\s"''<>\x00-\x1f\x7f-\xff]'
+$sitePattern = "(?i)https?://(?:[a-z0-9-]+\.)*(?:$cheatHosts)(?![a-z0-9-])$urlChar{0,200}" +
+  "|https?://[a-z0-9.-]*(?:$hostWords)[a-z0-9.-]*$urlChar{0,200}" +
+  "|https?://[a-z0-9.-]{3,80}/$urlChar{0,120}?[?&](?:q|query|search_query|p|text|wd)=[^&#\s""'<>\x00-\x1f\x7f-\xff]{0,80}?(?:$queryWords)$urlChar{0,80}"
+$siteRx = [Text.RegularExpressions.Regex]::new($sitePattern, [Text.RegularExpressions.RegexOptions]::Compiled)
+$siteSeen = @{}
+function Search-BrowserFile([string]$name, [string]$path) {
+  $fs = $null
+  try {
+    $fs = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+    $buf = New-Object byte[] (8MB)
+    $enc = [Text.Encoding]::GetEncoding(28591)
+    $carry = ''
+    while (($n = $fs.Read($buf, 0, $buf.Length)) -gt 0) {
+      $txt = $carry + $enc.GetString($buf, 0, $n)
+      foreach ($m in $siteRx.Matches($txt)) {
+        $u = $m.Value
+        if ($u.Length -gt 220) { $u = $u.Substring(0, 220) }
+        $k = "$name|$($u.ToLowerInvariant())"
+        if ($siteSeen.ContainsKey($k)) { continue }
+        $siteSeen[$k] = 1
+        $browser.Add(@{ browser = $name; url = (Protect-Text $u) })
+        if ($browser.Count -ge 300) { return }
+      }
+      $carry = if ($txt.Length -gt 600) { $txt.Substring($txt.Length - 600) } else { $txt }
+    }
+  } catch {
+    $notes.Add("$name's history couldn't be read.")
+  } finally { if ($fs) { $fs.Dispose() } }
+}
+$la = if ($Root) { "$profileDir\AppData\Local" } else { "$env:LOCALAPPDATA" }
+$ra = if ($Root) { "$profileDir\AppData\Roaming" } else { "$env:APPDATA" }
+$histFiles = New-Object System.Collections.Generic.List[object]
+foreach ($b in @(@('Chrome', "$la\Google\Chrome\User Data"), @('Edge', "$la\Microsoft\Edge\User Data"), @('Brave', "$la\BraveSoftware\Brave-Browser\User Data"), @('Vivaldi', "$la\Vivaldi\User Data"), @('Chromium', "$la\Chromium\User Data"), @('Opera', "$ra\Opera Software\Opera Stable"), @('Opera GX', "$ra\Opera Software\Opera GX Stable"))) {
+  if (-not (Test-Path -LiteralPath $b[1])) { continue }
+  $dirs = @($b[1]) + @(Get-ChildItem -LiteralPath $b[1] -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'Default' -or $_.Name -like 'Profile *' } | ForEach-Object { $_.FullName })
+  foreach ($d in $dirs) { foreach ($n in @('History', 'History-journal', 'History-wal')) { $p = Join-Path $d $n; if (Test-Path -LiteralPath $p -PathType Leaf) { $histFiles.Add(@($b[0], $p)) } } }
+}
+$ffDir = "$ra\Mozilla\Firefox\Profiles"
+if (Test-Path -LiteralPath $ffDir) {
+  foreach ($d in @(Get-ChildItem -LiteralPath $ffDir -Directory -ErrorAction SilentlyContinue)) {
+    foreach ($n in @('places.sqlite', 'places.sqlite-wal')) { $p = Join-Path $d.FullName $n; if (Test-Path -LiteralPath $p -PathType Leaf) { $histFiles.Add(@('Firefox', $p)) } }
+  }
+}
+foreach ($h in $histFiles) {
+  if ($browser.Count -ge 300) { break }
+  if ((Get-Item -LiteralPath $h[1]).Length -gt 512MB) { $notes.Add("$($h[0])'s history is over 512 MB and was skipped."); continue }
+  Search-BrowserFile $h[0] $h[1]
+}
+$browsersFound = @($histFiles | ForEach-Object { $_[0] } | Select-Object -Unique)
+if (-not $browsersFound.Count) { $notes.Add('No browser history was found.') }
+
 $processes = New-Object System.Collections.Generic.List[object]
 $drivers = New-Object System.Collections.Generic.List[object]
 $prefetch = $null
@@ -230,12 +324,17 @@ if (-not $Root) {
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $key = Get-Item -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\bam\State\UserSettings\$sid" -ErrorAction Stop
     $bam = New-Object System.Collections.Generic.List[object]
+    # BAM names the disk by its device number; the file still exists if it's on any fixed drive.
+    $fixedDrives = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady } | ForEach-Object { $_.Name.TrimEnd('\') })
     foreach ($n in $key.GetValueNames()) {
       if ($n -notmatch '^\\Device\\') { continue }
       $v = $key.GetValue($n)
       $when = $null
       if ($v -is [byte[]] -and $v.Length -ge 8) { try { $when = Format-When ([datetime]::FromFileTimeUtc([BitConverter]::ToInt64($v, 0))) } catch { } }
-      $bam.Add(@{ path = (Protect-Text ($n -replace '^\\Device\\HarddiskVolume\d+', '')); lastRun = $when })
+      $rest = $n -replace '^\\Device\\HarddiskVolume\d+', ''
+      $there = $false
+      if ($rest -match '^\\') { foreach ($dl in $fixedDrives) { if (Test-Path -LiteralPath "$dl$rest" -PathType Leaf) { $there = $true; break } } } else { $there = $true }
+      $bam.Add(@{ path = (Protect-Text $rest); lastRun = $when; exists = $there })
       if ($bam.Count -ge 800) { break }
     }
   } catch { $notes.Add('BAM needs administrator.') }
@@ -248,10 +347,65 @@ if (-not $Root) {
   $notes.Add('Test run on a sample folder.')
 }
 
+# ---- files deleted recently (administrator) ----------------------------------
+# The drive's change journal (fsutil, read-only) records deletions for the last days or weeks,
+# depending on how busy the drive is. Only names of programs, scripts and archives are kept.
+$deleted = $null
+$usnFile = if ($Root) { "$env:DSPC_USN_FILE" } else { '' }
+if (($isAdmin -and -not $Root) -or ($usnFile -and (Test-Path -LiteralPath $usnFile))) {
+  Write-Step 'Files deleted recently'
+  $deleted = New-Object System.Collections.Generic.List[object]
+  $delLatest = @{}
+  $proc = $null
+  $reader = $null
+  try {
+    if ($usnFile) { $reader = New-Object IO.StreamReader($usnFile) }
+    else {
+      $psi = New-Object Diagnostics.ProcessStartInfo
+      $psi.FileName = "$env:SystemRoot\System32\fsutil.exe"
+      $psi.Arguments = "usn readjournal $env:SystemDrive csv"
+      $psi.UseShellExecute = $false
+      $psi.RedirectStandardOutput = $true
+      $psi.CreateNoWindow = $true
+      $proc = [Diagnostics.Process]::Start($psi)
+      $reader = $proc.StandardOutput
+    }
+    $wantRe = '(?i)\.(exe|dll|sys|jar|bat|cmd|ps1|vbs|ahk|scr|msi|zip|rar|7z|pf)"?,'
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $lines = 0
+    while ($null -ne ($line = $reader.ReadLine())) {
+      $lines++
+      if (($lines % 20000) -eq 0 -and $sw.Elapsed.TotalSeconds -gt 90) { $notes.Add('The list of deleted files was cut short after 90 seconds.'); break }
+      if ($line -notmatch $wantRe) { continue }
+      # Usn, "File name", name length, Reason #, Reason, "Time stamp", ...
+      $f = $line -split ',(?=(?:[^"]*"[^"]*")*[^"]*$)'
+      if ($f.Count -lt 6) { continue }
+      $reason = 0L
+      try { $reason = [Convert]::ToInt64($f[3].Trim(), 16) } catch { continue }
+      if (-not ($reason -band 0x200)) { continue } # USN_REASON_FILE_DELETE
+      $nm = $f[1].Trim().Trim('"')
+      if (-not $nm) { continue }
+      $when = $null
+      try { $when = Format-When ([datetime]::Parse($f[5].Trim().Trim('"'))) } catch { }
+      $delLatest[$nm.ToLowerInvariant()] = @{ name = $nm; deleted = $when }
+    }
+    foreach ($d in @($delLatest.Values | Sort-Object { "$($_.deleted)" } -Descending | Select-Object -First 600)) {
+      $deleted.Add(@{ name = (Protect-Text $d.name); deleted = $d.deleted })
+    }
+  } catch {
+    $deleted = $null
+    $notes.Add('Deleted files could not be listed.')
+  } finally {
+    if ($proc -and -not $proc.HasExited) { try { $proc.Kill() } catch { } }
+    if ($reader) { $reader.Dispose() }
+  }
+}
+
 $report = @{
   v = 1; checkId = $CheckId; createdAt = (Format-When (Get-Date)); durationMs = [long]((Get-Date) - $started).TotalMilliseconds
   admin = [bool]$isAdmin; system = $system; notes = $notes; files = $files; recycle = $recycle; recent = $recent
   processes = $processes; drivers = $drivers; prefetch = $prefetch; bam = $bam
+  browser = $browser; browsers = $browsersFound; deleted = $deleted
 }
 
 # ---- encrypt ----------------------------------------------------------------

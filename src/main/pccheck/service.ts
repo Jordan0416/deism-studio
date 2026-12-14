@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import {
-  analyzePcReport, cleanRelayUrl, cleanReport, type PcCheckEntry, type PcCheckState, type PcReport, type PcReportSummary, type PcReportView,
+  analyzePcReport, checkerTag, cleanRelayUrl, cleanReport, type PcCheckEntry, type PcCheckState, type PcReport, type PcReportSummary, type PcReportView,
 } from '../../shared/pccheck';
 import { cmdFile } from '../../relay/relay';
 import { makeCheckId, makeOwnerKeys, openReport, type OwnerKeys } from './crypto';
@@ -22,15 +22,17 @@ interface Saved {
   relay: string;
   relayOk: boolean | null;
   relayMsg: string;
+  relayOld: boolean;
   lastSync: string | null;
   checks: { id: string; label: string; createdAt: string }[];
   reports: (PcReportSummary & { remote: string | null })[];
 }
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
-const EMPTY: Saved = { relay: '', relayOk: null, relayMsg: '', lastSync: null, checks: [], reports: [] };
+const EMPTY: Saved = { relay: '', relayOk: null, relayMsg: '', relayOld: false, lastSync: null, checks: [], reports: [] };
 const MAX_FILE = 24 * 1024 * 1024;
 const MAX_PER_SYNC = 200;
+const OLD_RELAY = 'Connected, but the relay hands out an older check. Copy relay code, then in Cloudflare open the Worker, Edit code, paste it over the old code and Deploy.';
 
 /** Relay entries not downloaded yet, at most `max` per sync (known ones are skipped first, so they never use up the limit). */
 export function newReports<T extends { path: unknown }>(list: T[], have: ReadonlySet<string>, max = MAX_PER_SYNC): (T & { path: string })[] {
@@ -70,6 +72,7 @@ export class PcCheckService {
         relay: typeof o.relay === 'string' ? (cleanRelayUrl(o.relay) ?? '') : '',
         relayOk: typeof o.relayOk === 'boolean' ? o.relayOk : null,
         relayMsg: typeof o.relayMsg === 'string' ? o.relayMsg : '',
+        relayOld: o.relayOld === true,
         lastSync: typeof o.lastSync === 'string' ? o.lastSync : null,
         checks: Array.isArray(o.checks) ? o.checks.filter((c) => c && /^[0-9a-f]{32}$/.test(c.id)).slice(0, 500) : [],
         reports: Array.isArray(o.reports) ? o.reports.filter((r) => r && /^[0-9a-z-]+$/.test(r.id)).slice(0, 2000) : [],
@@ -136,6 +139,7 @@ export class PcCheckService {
       relay: this.saved.relay,
       relayOk: this.saved.relayOk,
       relayMsg: this.saved.relayMsg,
+      relayOld: this.saved.relayOld,
       keySaved: this.keySaved,
       keyNote: this.keyNote,
       checks,
@@ -166,13 +170,14 @@ export class PcCheckService {
     if (!this.saved.relay) return done(false, 'No relay set.');
     try {
       const h = await this.http(`${this.saved.relay}/`, { signal: AbortSignal.timeout(10_000) });
-      const info = (await h.json().catch(() => null)) as { service?: string; configured?: boolean } | null;
+      const info = (await h.json().catch(() => null)) as { service?: string; configured?: boolean; checker?: string } | null;
       if (info?.service !== 'deism-pc-check-relay') return done(false, 'That address isn\'t a Deism PC check relay.');
       if (!info.configured) return done(false, 'The relay is missing its secrets (GITHUB_TOKEN, REPO, OWNER_SECRET).');
       const r = await this.http(`${this.saved.relay}/reports`, { headers: { authorization: `Bearer ${k.secret}` }, signal: AbortSignal.timeout(20_000) });
       if (r.status === 401) return done(false, 'The relay\'s OWNER_SECRET doesn\'t match. Copy the owner secret again and update it in Cloudflare.');
       if (!r.ok) return done(false, (await r.text()).slice(0, 200) || `The relay said ${r.status}.`);
-      return done(true, 'Connected. Reports are saved to your GitHub repository.');
+      this.saved.relayOld = info.checker !== checkerTag(this.opts.checker);
+      return done(true, this.saved.relayOld ? OLD_RELAY : 'Connected. Reports are saved to your GitHub repository.');
     } catch (e) {
       return done(false, `Couldn't reach the relay (${(e as Error).message}).`);
     }
@@ -245,11 +250,18 @@ export class PcCheckService {
   }
 
   /** Download new reports from the relay. */
-  async sync(): Promise<{ state: PcCheckState; added: number; failed: number }> {
+  async sync(): Promise<{ state: PcCheckState; added: number; failed: number; fresh: PcReportSummary[] }> {
     await this.load();
     const k = await this.ownerKeys();
     if (!this.saved.relay) throw new Error('Set up the relay first, or open a report file.');
     const auth = { authorization: `Bearer ${k.secret}` };
+    // The relay's check version (cheap), so an outdated relay is pointed out without a manual test.
+    const info = (await this.http(`${this.saved.relay}/`, { signal: AbortSignal.timeout(10_000) }).then((h) => h.json()).catch(() => null)) as { service?: string; checker?: string } | null;
+    if (info?.service === 'deism-pc-check-relay') {
+      const old = info.checker !== checkerTag(this.opts.checker);
+      if (old !== this.saved.relayOld && this.saved.relayOk) this.saved.relayMsg = old ? OLD_RELAY : 'Connected. Reports are saved to your GitHub repository.';
+      this.saved.relayOld = old;
+    }
     const r = await this.http(`${this.saved.relay}/reports`, { headers: auth, signal: AbortSignal.timeout(30_000) });
     if (r.status === 401) throw new Error('The relay\'s OWNER_SECRET doesn\'t match this PC\'s.');
     if (!r.ok) throw new Error((await r.text()).slice(0, 200) || `The relay said ${r.status}.`);
@@ -257,6 +269,7 @@ export class PcCheckService {
     const have = new Set(this.saved.reports.map((x) => x.remote).filter((x): x is string => !!x));
     let added = 0;
     let failed = 0;
+    const fresh: PcReportSummary[] = [];
     for (const item of newReports(list, have)) {
       try {
         const d = await this.http(`${this.saved.relay}/report?path=${encodeURIComponent(item.path)}`, { headers: auth, signal: AbortSignal.timeout(60_000) });
@@ -264,12 +277,15 @@ export class PcCheckService {
         const before = this.saved.reports.length;
         const s = await this.take(Buffer.from(await d.arrayBuffer()), 'relay', item.path);
         if (!s.remote) s.remote = item.path;
-        if (this.saved.reports.length > before) added++;
+        if (this.saved.reports.length > before) {
+          added++;
+          fresh.push(s);
+        }
       } catch { failed++; }
     }
     this.saved.lastSync = new Date().toISOString();
     await this.persist();
-    return { state: await this.state(), added, failed };
+    return { state: await this.state(), added, failed, fresh };
   }
 
   async report(id: string): Promise<PcReportView> {
