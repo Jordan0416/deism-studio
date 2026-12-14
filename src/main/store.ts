@@ -112,6 +112,8 @@ export class Store {
   private data: PersistedData = defaultData();
   private readonly file: string;
   private writing: Promise<void> = Promise.resolve();
+  /** The saved file exists but couldn't be read: never overwrite it this session. */
+  private readOnly = false;
 
   constructor(
     private readonly dir: string,
@@ -126,7 +128,23 @@ export class Store {
 
   async load(): Promise<Notice[]> {
     const notices: Notice[] = [];
-    const raw = await readOptional(this.fs, this.file).catch(() => null);
+    let raw: Buffer | null = null;
+    // A file that exists but can't be read right now (antivirus or a backup tool holding it):
+    // try again for a moment. If it still fails, run on defaults WITHOUT saving over it.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        raw = await readOptional(this.fs, this.file);
+        break;
+      } catch (e) {
+        if (attempt >= 4) {
+          this.readOnly = true;
+          this.data = defaultData();
+          notices.push({ level: 'error', message: `Saved settings couldn't be read (${e instanceof Error ? e.message : String(e)}). Defaults are used for now and nothing will be saved, so your settings stay safe. Restart Deism Studio to try again.` });
+          return notices;
+        }
+        await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+      }
+    }
     if (!raw) {
       this.data = defaultData();
       return notices;
@@ -160,6 +178,7 @@ export class Store {
     const next = this.get();
     mutate(next);
     this.data = next;
+    if (this.readOnly) return this.get();
     const snapshot = JSON.stringify(this.data, null, 2);
     this.writing = this.writing
       .catch(() => undefined)

@@ -126,13 +126,21 @@ export async function handleRelay(req: Request, env: RelayEnv, checker: string):
 
     if (req.method === 'POST' && route === 'r') {
       if (!(await validId(env, arg))) return text('Unknown check.', 404);
+      // Refuse an oversized upload before reading it when its size is announced; still check after reading.
+      const declared = Number(req.headers.get('content-length') ?? '');
+      if (Number.isFinite(declared) && declared > MAX_BODY) return text('That report is too big.', 413);
       const body = (await req.text()).trim();
-      if (body.length > MAX_BODY || !/^[A-Za-z0-9+/]+=*$/.test(body)) return text('Not a report.', 400);
+      if (body.length > MAX_BODY) return text('That report is too big.', 413);
+      if (!/^[A-Za-z0-9+/]+=*$/.test(body)) return text('Not a report.', 400);
       if (!atob(body.slice(0, 8)).startsWith('DSPC1')) return text('Not a report.', 400);
       const dir = await github(env, `/contents/reports/${arg}`);
       const have = dir.ok ? ((await dir.json()) as unknown[]).length : 0;
+      // Note: two uploads at the same moment can both pass this count (GitHub has no atomic
+      // "create if fewer than N"), so a check may end up with one or two reports over the cap.
       if (have >= MAX_REPORTS_PER_CHECK) return text('This check already has the most reports it can take.', 429);
-      const name = new Date().toISOString().replace(/[:.]/g, '-');
+      // Random suffix: uploads in the same millisecond must not collide (GitHub refuses to overwrite
+      // without a sha). 24 + 6 characters still fit PATH_RE's [0-9TZ-]{15,30}.
+      const name = `${new Date().toISOString().replace(/[:.]/g, '-')}-${String(crypto.getRandomValues(new Uint32Array(1))[0]! % 100_000).padStart(5, '0')}`;
       const put = await github(env, `/contents/reports/${arg}/${name}.dspc`, { method: 'PUT', body: JSON.stringify({ message: `PC check report ${arg.slice(0, 8)}`, content: body }) });
       if (!put.ok) return text(`Couldn't save the report (GitHub said ${put.status}).`, 502);
       return json({ ok: true }, 201);

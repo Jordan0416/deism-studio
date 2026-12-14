@@ -190,11 +190,28 @@ $out = Join-Path $PSScriptRoot 'result.json'
 try {
   $cut = (Get-Date).AddDays(-1)
   $freed = 0
+  # Walks folders itself: Windows PowerShell's recursive listing goes into folder links (junctions), which
+  # anyone can make in Windows\\Temp, so a link could point this admin cleanup at any folder.
   function Remove-Old($dir, $cutoff) {
     if (-not (Test-Path -LiteralPath $dir)) { return }
-    Get-ChildItem -LiteralPath $dir -Recurse -Force -File -Attributes !ReparsePoint -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt $cutoff } | ForEach-Object {
-      $len = $_.Length
-      try { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction Stop; $script:freed += $len } catch {}
+    $top = Get-Item -LiteralPath $dir -Force
+    if ($top.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+    $root = $top.FullName.TrimEnd('\\') + '\\'
+    $todo = New-Object System.Collections.Stack
+    $todo.Push($top.FullName)
+    while ($todo.Count -gt 0) {
+      $d = $todo.Pop()
+      $di = Get-Item -LiteralPath $d -Force -ErrorAction SilentlyContinue
+      if (-not $di -or ($di.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+      foreach ($e in @(Get-ChildItem -LiteralPath $d -Force -ErrorAction SilentlyContinue)) {
+        if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+        if (-not $e.FullName.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { continue }
+        if ($e.PSIsContainer) { $todo.Push($e.FullName); continue }
+        if ($e.LastWriteTime -lt $cutoff) {
+          $len = $e.Length
+          try { Remove-Item -LiteralPath $e.FullName -Force -ErrorAction Stop; $script:freed += $len } catch {}
+        }
+      }
     }
   }
 ${ids.includes('windows-temp') ? "  Remove-Old (Join-Path $env:SystemRoot 'Temp') $cut\n" : ''}${ids.includes('update-cache') ? "  Remove-Old (Join-Path $env:SystemRoot 'SoftwareDistribution\\Download') (Get-Date)\n" : ''}${ids.includes('system-reports') ? "  Remove-Old (Join-Path $env:ProgramData 'Microsoft\\Windows\\WER\\ReportArchive') (Get-Date)\n  Remove-Old (Join-Path $env:ProgramData 'Microsoft\\Windows\\WER\\ReportQueue') (Get-Date)\n" : ''}  @{ ok = $true; freed = $freed } | ConvertTo-Json -Compress | Set-Content -LiteralPath $out -Encoding UTF8
@@ -210,13 +227,14 @@ export const adminCleanScript = ADMIN_CLEAN;
 
 const STARTUP_SCRIPT = String.raw`
 $ErrorActionPreference = 'SilentlyContinue'
-function Approved($key) { $h = @{}; $p = Get-ItemProperty $key; if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { $h[$_.Name] = [int]($_.Value[0]) } }; $h }
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+function Approved($key) { $h = @{}; $p = Get-ItemProperty $key; if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notin @('PSPath','PSParentPath','PSChildName','PSDrive','PSProvider') } | ForEach-Object { $h[$_.Name] = [int]($_.Value[0]) } }; $h }
 $out = @()
 $sa = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved'
 foreach ($r in @(@('HKCU','user-run'), @('HKLM','machine-run'))) {
   $ap = Approved ("$($r[0]):\$sa\Run")
   $p = Get-ItemProperty "$($r[0]):\Software\Microsoft\Windows\CurrentVersion\Run"
-  if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { $out += [ordered]@{ name = $_.Name; cmd = [string]$_.Value; loc = $r[1]; state = $(if ($ap.ContainsKey($_.Name)) { $ap[$_.Name] } else { 2 }) } } }
+  if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notin @('PSPath','PSParentPath','PSChildName','PSDrive','PSProvider') } | ForEach-Object { $out += [ordered]@{ name = $_.Name; cmd = [string]$_.Value; loc = $r[1]; state = $(if ($ap.ContainsKey($_.Name)) { $ap[$_.Name] } else { 2 }) } } }
 }
 $ap = Approved ("HKCU:\$sa\StartupFolder")
 Get-ChildItem -LiteralPath ([Environment]::GetFolderPath('Startup')) -File | Where-Object { $_.Name -ne 'desktop.ini' } | ForEach-Object { $out += [ordered]@{ name = $_.Name; cmd = $_.FullName; loc = 'user-folder'; state = $(if ($ap.ContainsKey($_.Name)) { $ap[$_.Name] } else { 2 }) } }

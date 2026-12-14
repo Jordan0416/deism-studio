@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { makeCheckId, makeOwnerKeys, openReport, sealReport, validCheckId } from '../src/main/pccheck/crypto';
-import { PcCheckService } from '../src/main/pccheck/service';
+import { PcCheckService, newReports } from '../src/main/pccheck/service';
 import { cmdFile, handleRelay, MAX_REPORTS_PER_CHECK, type RelayEnv } from '../src/relay/relay';
 import { analyzePcReport, cleanRelayUrl, cleanReport, type PcReport } from '../src/shared/pccheck';
 
@@ -83,6 +83,28 @@ describe('PC check reports', () => {
   it('a normal PC comes out clean', () => {
     const r = sample('a'.repeat(32), { files: [file('photo.png'), file('steam_setup.exe', { signed: 'valid' })] as PcReport['files'] });
     expect(analyzePcReport(r).verdict).toBe('clean');
+  });
+
+  it('sync skips reports it already has before applying the per-sync limit', () => {
+    const list = Array.from({ length: 250 }, (_, i) => ({ path: `reports/x/${i}.dspc` }));
+    const have = new Set(list.slice(0, 220).map((x) => x.path));
+    expect(newReports(list, have).map((x) => x.path)).toEqual(list.slice(220).map((x) => x.path));
+    expect(newReports([...list, { path: 5 }], new Set<string>())).toHaveLength(200);
+  });
+
+  // Static checks of the checker script (it is not run here).
+  it('the checker takes user names out of paths without a drive letter, and scrubs every name field', () => {
+    const m = /\[regex\]::Replace\(\$s, '\(\?i\)(\\\\Users\\\\[^']*)', '([^']*)'\)/.exec(CHECKER);
+    expect(m, 'driveless \\Users\\ rule in Protect-Text').not.toBeNull();
+    const scrub = (s: string) => s.replace(new RegExp(m![1]!, 'gi'), m![2]!);
+    expect(scrub('\\Users\\SomeUser\\AppData\\Local\\x.exe')).toBe('\\Users\\[user]\\AppData\\Local\\x.exe');
+    expect(scrub('C:\\Users\\[user]\\Desktop\\a.exe')).toBe('C:\\Users\\[user]\\Desktop\\a.exe');
+    expect(scrub('\\Users\\Public\\x.exe')).toBe('\\Users\\Public\\x.exe');
+    expect(CHECKER).toMatch(/\$bam\.Add\(@\{ path = \(Protect-Text /);
+    expect(CHECKER).toMatch(/\$prefetch\.Add\(@\{ name = \(Protect-Text /);
+    expect(CHECKER).toMatch(/\$processes\.Add\(@\{ name = \(Protect-Text /);
+    expect(CHECKER).toMatch(/\$drivers\.Add\(@\{ name = \(Protect-Text /);
+    expect(CHECKER).toMatch(/\$from = Protect-Text /);
   });
 
   it('relay addresses must be https (or this PC)', () => {
@@ -180,6 +202,27 @@ describe('PC check relay', () => {
     const one = await fetch(`${relayUrl}/report?path=${encodeURIComponent(list.reports[0]!.path)}`, { headers: { authorization: `Bearer ${OWNER_SECRET}` } });
     expect(JSON.parse(openReport(Buffer.from(await one.arrayBuffer()), k)).checkId).toBe(id);
     expect((await fetch(`${relayUrl}/report?path=..%2Fsecrets`, { headers: { authorization: `Bearer ${OWNER_SECRET}` } })).status).toBe(400);
+  });
+
+  it('refuses oversized uploads (413), by announced size before reading and by real size after', async () => {
+    const id = makeCheckId(OWNER_SECRET);
+    const big = 16 * 1024 * 1024 + 1;
+    const announced = new Request(`${relayUrl}/r/${id}`, { method: 'POST', headers: { 'content-length': String(big) }, body: 'RFNQQzE=' });
+    expect((await handleRelay(announced, env(), CHECKER)).status).toBe(413);
+    const real = new Request(`${relayUrl}/r/${id}`, { method: 'POST', body: 'A'.repeat(big) });
+    expect(real.headers.get('content-length')).toBeNull();
+    expect((await handleRelay(real, env(), CHECKER)).status).toBe(413);
+  });
+
+  it('reports sent at the same moment get different file names', async () => {
+    repoFiles.clear();
+    const k = makeOwnerKeys();
+    const id = makeCheckId(OWNER_SECRET);
+    const body = sealReport(JSON.stringify(sample(id)), k.pub).toString('base64');
+    const codes = await Promise.all([0, 1, 2].map(() => fetch(`${relayUrl}/r/${id}`, { method: 'POST', body }).then((r) => r.status)));
+    expect(codes).toEqual([201, 201, 201]);
+    const list = (await (await fetch(`${relayUrl}/reports`, { headers: { authorization: `Bearer ${OWNER_SECRET}` } })).json()) as { reports: { path: string }[] };
+    expect(new Set(list.reports.map((r) => r.path)).size).toBe(3);
   });
 });
 

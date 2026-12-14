@@ -4,6 +4,7 @@
  */
 import { ValidationError, clamp } from './eq';
 import { sanitizePresetName } from './presets';
+import { isIntelRaptor } from './crash';
 import type { DisplayColor, GameProfile, NetworkInfo, PcSpecs, PingResult, PowerPlanChoice, Recommendation, TweakState } from './types';
 
 // ----- display colour ----------------------------------------------------
@@ -136,7 +137,7 @@ export function recommendations(specs: PcSpecs | null, tweaks: TweakState[]): Re
   }
 
   const cpu = specs?.cpu;
-  if (cpu && /i[79]-1[34]\d{3}/i.test(cpu.name)) {
+  if (cpu && isIntelRaptor(cpu.name)) {
     const code = cpu.microcode ? parseInt(cpu.microcode, 16) : NaN;
     if (Number.isFinite(code) && code < 0x12b) {
       out.push({

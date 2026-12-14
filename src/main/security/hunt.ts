@@ -374,7 +374,15 @@ export function scoreAccess(a: RawAccess): HuntFinding | null {
 }
 
 const LOLBIN = /(^|\\)(powershell|pwsh|mshta|wscript|cscript|cmd|rundll32|regsvr32|certutil|bitsadmin|curl)(\.exe)?$/i;
-const ENCODED = /(-e(nc(odedcommand)?)?\s+[A-Za-z0-9+/=]{16,}|frombase64string)/i;
+/** Nested optional groups: 'abc' → (?:a(?:b(?:c)?)?)? */
+const prefixesOf = (rest: string): string => (rest ? `(?:${rest[0]}${prefixesOf(rest.slice(1))})?` : '');
+/**
+ * PowerShell's -EncodedCommand switch as the command line accepts it: -ec, or any
+ * prefix -e, -en, -enc ... -encodedcommand, with - or /. Not -ex/-ExecutionPolicy.
+ * Use with a leading boundary and a trailing \s / end check.
+ */
+export const ENCODED_FLAG = String.raw`(?:^|(?<=\s))[-/](?:ec|e${prefixesOf('ncodedcommand')})`;
+const ENCODED = new RegExp(String.raw`(${ENCODED_FLAG}\s+[A-Za-z0-9+/=]{16,}|frombase64string)`, 'i');
 const DOWNLOAD = /(\biex\b|invoke-expression|downloadstring|downloadfile|invoke-webrequest|\biwr\b|https?:\/\/|javascript:|vbscript:|-urlcache)/i;
 const HIDDEN_WINDOW = /-w(indowstyle)?\s+h(idden)?\b/i;
 const USER_DIR = /\\(appdata|temp|users\\public)\\|^[a-z]:\\programdata\\[^\\]+\.(exe|dll|bat|cmd|vbs|js|ps1)$/i;

@@ -292,7 +292,15 @@ export class PerfTracker {
       /* first run */
     }
     this.fpsState = await this.d.fps.state().catch(() => this.fpsState);
-    this.refresh = await this.d.refreshHz().catch(() => null);
+    // The refresh rate needs a hardware scan (seconds): fill it in later, never hold up opening the app.
+    void this.d.refreshHz().then(
+      (hz) => {
+        if (hz === this.refresh) return;
+        this.refresh = hz;
+        this.d.onChange();
+      },
+      () => undefined,
+    );
   }
 
   start(): void {

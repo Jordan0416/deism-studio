@@ -19,6 +19,7 @@ import {
   elevatedScript,
   parseScanOutput,
   parseStatus,
+  suspiciousStartupCommand,
   uacLevel,
 } from '../src/main/security/security';
 import { Optimizer, adminCleanScript, defaultCategories, parseStartup, startupId } from '../src/main/optimize/optimizer';
@@ -114,6 +115,48 @@ describe('deep-check findings', () => {
     expect(f.find((x) => x.id === 'proxy')?.fix).toBe('proxy-off');
     expect(f[0]!.severity).toBe('high'); // sorted most serious first
   });
+
+  it('checks the startup command before the "missing" branch, and resolves nothing as broken by name alone', () => {
+    const f = buildFindings(
+      base,
+      deep({
+        startup: [
+          // Bare names: the encoded command wins even if the program could not be resolved.
+          { name: 'Enc', cmd: 'powershell.exe -w hidden -ec SQBFAFgA', loc: 'user-run', exe: 'powershell.exe', exists: false, sig: '' },
+          { name: 'Hta', cmd: 'mshta.exe javascript:close()', loc: 'user-run', exe: 'mshta.exe', exists: false, sig: '' },
+          { name: 'Ctf', cmd: 'ctfmon.exe', loc: 'user-run', exe: 'C:\\Windows\\System32\\ctfmon.exe', exists: true, sig: 'Valid' },
+          // A batch file can't be signed: flagged only from AppData / user-writable folders.
+          { name: 'Bat', cmd: 'C:\\Users\\x\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\go.bat', loc: 'user-folder', exe: 'C:\\Users\\x\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\go.bat', exists: true, sig: 'NotSupportedFileFormat' },
+          { name: 'TempBat', cmd: 'C:\\Users\\x\\AppData\\Local\\Temp\\a.cmd', loc: 'user-run', exe: 'C:\\Users\\x\\AppData\\Local\\Temp\\a.cmd', exists: true, sig: 'NotSupportedFileFormat' },
+          { name: 'VendorBat', cmd: 'C:\\Program Files\\Vendor\\start.bat', loc: 'machine-run', exe: 'C:\\Program Files\\Vendor\\start.bat', exists: true, sig: 'NotSupportedFileFormat' },
+        ],
+      }),
+    );
+    const ids = f.map((x) => `${x.id}:${x.severity}`);
+    expect(ids).toEqual(['startup-script:Enc:high', 'startup-script:Hta:high', 'startup:TempBat:medium', 'startup:Bat:low']);
+  });
+
+  it('recognises every -EncodedCommand spelling PowerShell accepts, but not -ExecutionPolicy', () => {
+    for (const flag of ['-e', '-ec', '-en', '-enc', '-enco', '-encod', '-EncodedComm', '-EncodedCommand', '/enc', '/e', '-EC'])
+      expect(suspiciousStartupCommand(`powershell.exe -NoP ${flag} SQBFAFgA`), flag).toBe(true);
+    expect(suspiciousStartupCommand('"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -enc')).toBe(true);
+    for (const cmd of [
+      'powershell.exe -ExecutionPolicy Bypass -File C:\\x.ps1',
+      'powershell.exe -Exec Bypass -File C:\\x.ps1',
+      'powershell.exe -ex bypass -File C:\\x.ps1',
+      'powershell.exe -NoProfile -File C:\\enc\\x.ps1',
+      'powershell.exe -encx foo',
+      'C:\\Tools\\app.exe -enc SQBFAFgA',
+    ])
+      expect(suspiciousStartupCommand(cmd), cmd).toBe(false);
+  });
+
+  it('treats a failed block (status 107) as an active threat', () => {
+    const s = parseStatus(status({ threats: [{ name: 'Trojan:Win32/Test', severity: 5, detected: null, status: 107, path: '' }] }), NOW);
+    expect(s.threats[0]!.status).toBe('block failed');
+    expect(buildFindings({ ...s, choices: {} }, null).map((x) => x.id)).toContain('threats');
+    expect(parseStatus(status({ threats: [{ name: 'T', severity: 5, detected: null, status: 6, path: '' }] }), NOW).threats[0]!.status).toBe('blocked');
+  });
 });
 
 describe('elevated scripts', () => {
@@ -137,13 +180,21 @@ describe('elevated scripts', () => {
     expect(s).toContain("Join-Path $env:SystemRoot 'Temp'");
     expect(s).toContain('SoftwareDistribution\\Download');
     expect(s).not.toContain('WER');
-    expect(s).toContain('!ReparsePoint');
+    // Never -Recurse (Windows PowerShell follows folder links with it); links are skipped by hand,
+    // and nothing outside the starting folder is touched.
+    expect(s).not.toContain('-Recurse');
+    expect(s.match(/ReparsePoint/g)?.length).toBeGreaterThanOrEqual(3);
+    expect(s).toContain('StartsWith($root');
+    expect(s).toContain("TrimEnd('\\') + '\\'");
   });
 
   it('reads Defender scan output', () => {
     expect(parseScanOutput('Scan starting...\nScan finished.\nScanning C:\\ found no threats.', 0)).toMatchObject({ ok: true, threats: 0 });
     expect(parseScanOutput('Scanning C:\\ found 2 threats.', 2)).toMatchObject({ ok: true, threats: 2 });
     expect(parseScanOutput('Scan cancelled', 1).ok).toBe(false);
+    expect(parseScanOutput('Scan starting...\nScan was canceled by the user.', 1).ok).toBe(false);
+    // A scanned path that contains "cancel" is not a cancelled scan.
+    expect(parseScanOutput('Scan starting...\nScan finished.\nScanning D:\\cancelled-orders found no threats.', 0)).toMatchObject({ ok: true, threats: 0 });
     expect(parseScanOutput('CmdTool: Failed with hr = 0x80508023', 2147500037)).toMatchObject({ ok: false, threats: null });
   });
 });
@@ -174,6 +225,15 @@ describe('security service (dry run)', () => {
     // Choices survive a restart.
     const again = new SecurityService(be, path.join(tmp, 'sec', 'security-state.json'));
     expect((await again.snapshot()).choices).toEqual({ uac: false });
+  });
+
+  it('proxy-off also clears a proxy script, so the finding goes away', async () => {
+    const be = new DryRunSecurity(null, { status: status(), deep: { ...structuredClone(FAKE_DEEP), proxy: { enable: 0, server: '', pac: 'http://wpad.example/proxy.pac' } } });
+    const svc = new SecurityService(be, path.join(tmp, 'sec4', 's.json'));
+    expect((await svc.deep(true)).findings.find((x) => x.id === 'proxy')?.fix).toBe('proxy-off');
+    await svc.fix('proxy-off');
+    expect(be.ops).toEqual(['proxy-off']);
+    expect((await svc.deep(true)).findings.some((x) => x.id === 'proxy')).toBe(false);
   });
 
   it('runs and cancels a scan', async () => {

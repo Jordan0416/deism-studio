@@ -42,6 +42,13 @@ export function numberFrom(v: string | undefined): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+/** A temperature in °C, also when LibreHardwareMonitor is set to show °F ("113.0 °F"). */
+export function celsiusFrom(v: string | undefined): number | null {
+  const n = numberFrom(v);
+  if (n === null || !/°\s*f/i.test(v ?? '')) return n;
+  return Math.round(((n - 32) / 1.8) * 10) / 10;
+}
+
 /** Turn LibreHardwareMonitor's tree into fans (paired with their controls) and temperatures. */
 export function parseLhm(root: Node): Pick<FanSnapshot, 'fans' | 'temps'> {
   const fans: FanSnapshot['fans'] = [];
@@ -55,7 +62,7 @@ export function parseLhm(root: Node): Pick<FanSnapshot, 'fans' | 'temps'> {
       const id = n.SensorId!;
       if (kind.startsWith('fan') || /rpm/i.test(n.Value ?? '')) fans.push({ id, name: text, hardware, rpm: numberFrom(n.Value), controlId: null, percent: null });
       else if (kind.startsWith('control')) controls.set(id, { id, percent: numberFrom(n.Value) });
-      else if (kind.startsWith('temp') || /°c/i.test(n.Value ?? '')) temps.push({ id, name: text, hardware, celsius: numberFrom(n.Value) });
+      else if (kind.startsWith('temp') || /°\s*[cf]/i.test(n.Value ?? '')) temps.push({ id, name: text, hardware, celsius: celsiusFrom(n.Value) });
       return;
     }
     const nextHardware = depth >= 2 && n.ImageURL && !/(fan|temperature|control|load|clock|voltage|power|data|factor|level|throughput|smalldata)\.png$/i.test(n.ImageURL) ? text : hardware;
@@ -223,9 +230,16 @@ export class FanController {
   async set(controlId: string, percent: number | null): Promise<void> {
     if (!isControlId(controlId)) throw new Error('Unknown fan control');
     // Drop the curve first, so a curve update already under way can't write after this.
+    const oldCurve = this.curves[controlId];
     delete this.curves[controlId];
     this.curveOut.delete(controlId);
-    await this.write(controlId, percent);
+    try {
+      await this.write(controlId, percent);
+    } catch (e) {
+      // Not changed: the curve keeps driving the fan (it would otherwise sit at its last speed).
+      if (oldCurve && !this.curves[controlId]) this.curves[controlId] = oldCurve;
+      throw e;
+    }
     if (percent === null) delete this.chosen[controlId];
     else this.chosen[controlId] = Math.round(Math.min(100, Math.max(0, percent)));
     await this.save();
@@ -236,8 +250,14 @@ export class FanController {
     if (!isControlId(controlId)) throw new Error('Unknown fan control');
     this.curveOut.delete(controlId);
     if (!curve) {
+      const oldCurve = this.curves[controlId];
       delete this.curves[controlId];
-      await this.write(controlId, null);
+      try {
+        await this.write(controlId, null);
+      } catch (e) {
+        if (oldCurve && !this.curves[controlId]) this.curves[controlId] = oldCurve;
+        throw e;
+      }
     } else {
       const c = cleanCurve(curve);
       if (!c) throw new Error('That fan curve isn\'t valid');
@@ -246,6 +266,20 @@ export class FanController {
     }
     await this.save();
     if (curve) await this.tickCurves();
+  }
+
+  /**
+   * Stop driving curve fans and hand them back to automatic control, because the app
+   * is closing, locked, or changes to the PC were turned off. Otherwise a fan would stay
+   * at the curve's last speed (LibreHardwareMonitor keeps it). The curves stay saved and
+   * take over again on the next tick that is allowed to run.
+   */
+  async releaseCurves(): Promise<void> {
+    while (this.ticking) await this.ticking.catch(() => 0);
+    const ids = Object.keys(this.curves);
+    this.curveOut.clear();
+    if (this.opts.writes === false) return;
+    await Promise.all(ids.map((id) => this.write(id, null).catch(() => undefined)));
   }
 
   /**

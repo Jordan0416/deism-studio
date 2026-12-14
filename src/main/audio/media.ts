@@ -80,7 +80,7 @@ ${CS}
 '@
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation\`1' })[0]
-function Await($op, [Type]$t) { $task = $asTask.MakeGenericMethod($t).Invoke($null, @($op)); [void]$task.Wait(5000); $task.Result }
+function Await($op, [Type]$t) { $task = $asTask.MakeGenericMethod($t).Invoke($null, @($op)); if (-not $task.Wait(5000)) { throw 'The media app did not answer' }; $task.Result }
 $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]
 $null = [Windows.Storage.Streams.DataReader, Windows.Storage.Streams, ContentType = WindowsRuntime]
 $null = [Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType = WindowsRuntime]
@@ -194,7 +194,11 @@ export class WindowsMedia implements MediaBackend {
     writeFileSync(file, `﻿${SCRIPT}`, 'utf8');
     const p = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file], { windowsHide: true });
     p.stdout.setEncoding('utf8');
+    // Writing to a helper that just stopped must not crash the app (its requests fail on 'exit').
+    p.stdin.on('error', () => undefined);
+    p.on('error', () => undefined);
     p.stdout.on('data', (d: string) => {
+      if (this.proc !== p) return;
       this.buf += d;
       let i: number;
       while ((i = this.buf.indexOf('\n')) >= 0) {
@@ -214,10 +218,13 @@ export class WindowsMedia implements MediaBackend {
       }
     });
     p.on('exit', () => {
+      // An old helper (replaced after it got stuck) must not fail the new one's requests.
+      if (this.proc !== p && this.proc !== null) return;
       this.proc = null;
       for (const w of this.waiting.values()) w.reject(new Error('Media helper stopped'));
       this.waiting.clear();
     });
+    this.buf = '';
     this.proc = p;
     return p;
   }
@@ -230,6 +237,11 @@ export class WindowsMedia implements MediaBackend {
       const t = setTimeout(() => {
         this.waiting.delete(rid);
         reject(new Error('Windows media controls did not respond'));
+        // The helper answers one request at a time, so a stuck one blocks all the rest: start a fresh one.
+        if (this.proc === p) {
+          p.kill();
+          this.proc = null;
+        }
       }, 15_000);
       this.waiting.set(rid, { resolve: (v) => { clearTimeout(t); resolve(v); }, reject: (e) => { clearTimeout(t); reject(e); } });
       p.stdin.write(`${JSON.stringify({ rid, op, ...extra })}\n`);

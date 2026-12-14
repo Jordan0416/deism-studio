@@ -30,6 +30,12 @@ type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
 const EMPTY: Saved = { relay: '', relayOk: null, relayMsg: '', lastSync: null, checks: [], reports: [] };
 const MAX_FILE = 24 * 1024 * 1024;
+const MAX_PER_SYNC = 200;
+
+/** Relay entries not downloaded yet, at most `max` per sync (known ones are skipped first, so they never use up the limit). */
+export function newReports<T extends { path: unknown }>(list: T[], have: ReadonlySet<string>, max = MAX_PER_SYNC): (T & { path: string })[] {
+  return list.filter((x): x is T & { path: string } => typeof x?.path === 'string' && !have.has(x.path)).slice(0, max);
+}
 
 export class PcCheckService {
   private saved: Saved = { ...EMPTY };
@@ -248,11 +254,10 @@ export class PcCheckService {
     if (r.status === 401) throw new Error('The relay\'s OWNER_SECRET doesn\'t match this PC\'s.');
     if (!r.ok) throw new Error((await r.text()).slice(0, 200) || `The relay said ${r.status}.`);
     const list = ((await r.json()) as { reports?: { path: string }[] }).reports ?? [];
-    const have = new Set(this.saved.reports.map((x) => x.remote).filter(Boolean));
+    const have = new Set(this.saved.reports.map((x) => x.remote).filter((x): x is string => !!x));
     let added = 0;
     let failed = 0;
-    for (const item of list.slice(0, 200)) {
-      if (typeof item.path !== 'string' || have.has(item.path)) continue;
+    for (const item of newReports(list, have)) {
       try {
         const d = await this.http(`${this.saved.relay}/report?path=${encodeURIComponent(item.path)}`, { headers: auth, signal: AbortSignal.timeout(60_000) });
         if (!d.ok) throw new Error(String(d.status));

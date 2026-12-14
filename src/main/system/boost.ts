@@ -192,6 +192,8 @@ export class BoostService {
     this.busy = true;
     try {
       const procs = (await this.prio.list()).filter((p) => p.pid !== this.opts.selfPid);
+      // Turned off while the process list was being read: change nothing (it was all put back).
+      if (!this.on) return;
       const games = new Set(this.opts.games().map((g) => g.toLowerCase()));
       const running = procs.find((p) => games.has(p.name.toLowerCase()));
       const before = JSON.stringify(this.status());

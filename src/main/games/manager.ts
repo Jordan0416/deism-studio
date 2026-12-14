@@ -27,6 +27,13 @@ export class GameManager {
   private active: Active | null = null;
   private timer: NodeJS.Timeout | null = null;
   private busy = false;
+  /** Applying and undoing profiles one at a time: overlapping runs would record a profile's own plan and EQ as the "before" to restore. */
+  private chain: Promise<unknown> = Promise.resolve();
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(fn, fn);
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
   private notice: Notice | null = null;
 
   constructor(
@@ -72,22 +79,24 @@ export class GameManager {
   async poll(): Promise<void> {
     if (this.busy) return;
     this.busy = true;
-    try {
-      if (!this.store.get().settings.autoProfiles) {
-        if (this.active?.reason === 'game') await this.deactivate();
-        return;
-      }
-      if (this.active?.reason === 'manual') return;
-      const running = new Map((await this.opts.processes()).map((p) => [p.toLowerCase(), p]));
-      const hit = this.profiles().find((p) => p.enabled && p.exes.some((e) => running.has(e.toLowerCase())));
-      if (hit && this.active?.profileId !== hit.id) {
-        const exe = hit.exes.find((e) => running.has(e.toLowerCase())) ?? null;
-        await this.activate(hit, 'game', exe);
-      } else if (!hit && this.active?.reason === 'game') {
-        await this.deactivate();
-      }
-    } finally {
+    return this.serial(() => this.pollNow()).finally(() => {
       this.busy = false;
+    });
+  }
+
+  private async pollNow(): Promise<void> {
+    if (!this.store.get().settings.autoProfiles) {
+      if (this.active?.reason === 'game') await this.deactivate();
+      return;
+    }
+    if (this.active?.reason === 'manual') return;
+    const running = new Map((await this.opts.processes()).map((p) => [p.toLowerCase(), p]));
+    const hit = this.profiles().find((p) => p.enabled && p.exes.some((e) => running.has(e.toLowerCase())));
+    if (hit && this.active?.profileId !== hit.id) {
+      const exe = hit.exes.find((e) => running.has(e.toLowerCase())) ?? null;
+      await this.activate(hit, 'game', exe);
+    } else if (!hit && this.active?.reason === 'game') {
+      await this.deactivate();
     }
   }
 
@@ -144,11 +153,11 @@ export class GameManager {
   async test(id: string): Promise<void> {
     const p = this.profiles().find((x) => x.id === id);
     if (!p) throw new Error('Profile not found');
-    await this.activate(p, 'manual', null);
+    await this.serial(() => this.activate(p, 'manual', null));
   }
 
   async stop(): Promise<void> {
-    await this.deactivate();
+    await this.serial(() => this.deactivate());
   }
 
   async save(input: unknown): Promise<GameProfile> {
@@ -162,12 +171,16 @@ export class GameManager {
       else d.gameProfiles.push(profile);
     });
     // Re-apply if the edited profile is the active one.
-    if (this.active?.profileId === profile.id) await this.activate(profile, this.active.reason, this.active.game);
+    await this.serial(async () => {
+      if (this.active?.profileId === profile.id) await this.activate(profile, this.active.reason, this.active.game);
+    });
     return profile;
   }
 
   async remove(id: string): Promise<void> {
-    if (this.active?.profileId === id) await this.deactivate();
+    await this.serial(async () => {
+      if (this.active?.profileId === id) await this.deactivate();
+    });
     await this.store.update((d) => {
       d.gameProfiles = d.gameProfiles.filter((p) => p.id !== id);
     });
@@ -180,6 +193,6 @@ export class GameManager {
   /** On quit: restore everything a running profile changed. */
   async shutdown(): Promise<void> {
     this.stopWatching();
-    await this.deactivate(false);
+    await this.serial(() => this.deactivate(false));
   }
 }

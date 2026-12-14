@@ -114,7 +114,25 @@ export interface Rect {
   height: number;
 }
 
-/** The overlay window's place: in the chosen corner of the screen's work area, `margin` px in. */
+/**
+ * The part of a screen the overlay sits in: the whole screen when the game covers
+ * it (borderless fullscreen, where the taskbar is behind the game), otherwise the
+ * work area, so a windowed game's overlay stays clear of the taskbar.
+ */
+export function overlayArea(display: { bounds: Rect; workArea: Rect }, game: Rect | null): Rect {
+  const b = display.bounds;
+  const covers = game !== null && game.x <= b.x && game.y <= b.y && game.x + game.width >= b.x + b.width && game.y + game.height >= b.y + b.height;
+  return covers ? b : display.workArea;
+}
+
+/** Whether the window in front belongs to the game (its program file is one of the profile's). */
+export function isGameExe(exe: string | null, gameExes: readonly string[]): boolean {
+  if (!exe) return false;
+  const e = exe.toLowerCase();
+  return gameExes.some((g) => g.toLowerCase() === e);
+}
+
+/** The overlay window's place: in the chosen corner of `area` (see overlayArea), `margin` px in. */
 export function overlayBounds(area: Rect, corner: OverlayCorner, size = { width: 340, height: 220 }, margin = 16): Rect {
   const width = Math.min(size.width, Math.max(0, area.width - 2 * margin));
   const height = Math.min(size.height, Math.max(0, area.height - 2 * margin));

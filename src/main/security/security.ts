@@ -19,6 +19,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { DeepCheck, DeepFinding, FixId, ProtectionId, ScanState, SecuritySnapshot } from '../../shared/types';
+import { ENCODED_FLAG, windowsPowerShellEnv } from './hunt';
 
 // ------------------------------------------------------------- reading ---
 
@@ -60,7 +61,7 @@ $o.procs = @($paths | ForEach-Object {
 $st = @()
 foreach ($k in @(@('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run','user-run'), @('HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce','user-run'), @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run','machine-run'), @('HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run','machine-run'))) {
   $p = Get-ItemProperty $k[0]
-  if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { $st += [ordered]@{ name = $_.Name; cmd = [string]$_.Value; loc = $k[1] } } }
+  if ($p) { $p.PSObject.Properties | Where-Object { @('PSPath','PSParentPath','PSChildName','PSDrive','PSProvider') -notcontains $_.Name } | ForEach-Object { $st += [ordered]@{ name = $_.Name; cmd = [string]$_.Value; loc = $k[1] } } }
 }
 foreach ($d in @(@([Environment]::GetFolderPath('Startup'),'user-folder'), @([Environment]::GetFolderPath('CommonStartup'),'machine-folder'))) {
   Get-ChildItem -LiteralPath $d[0] -File | Where-Object { $_.Name -ne 'desktop.ini' } | ForEach-Object {
@@ -72,7 +73,13 @@ $o.startup = @($st | ForEach-Object {
   $exe = $null
   if ($_.cmd -match '^\s*"([^"]+)"') { $exe = $Matches[1] } elseif ($_.cmd -match '^\s*([^\s]+\.(exe|bat|cmd|vbs|ps1|js))') { $exe = $Matches[1] }
   if ($exe) { $exe = [Environment]::ExpandEnvironmentVariables($exe) }
-  $exists = $(if ($exe) { Test-Path -LiteralPath $exe } else { $null })
+  # A bare program name (powershell.exe, ctfmon.exe) is found through PATH as Windows does, not in the current folder.
+  if ($exe -and $exe -notmatch '[\\/]') {
+    $c = Get-Command -Name $exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $s32 = Join-Path $env:SystemRoot "System32\$exe"
+    if ($c) { $exe = $c.Path } elseif (Test-Path -LiteralPath $s32 -PathType Leaf) { $exe = $s32 }
+  }
+  $exists = $(if (-not $exe) { $null } elseif ($exe -notmatch '[\\/]') { $false } else { Test-Path -LiteralPath $exe })
   $sig = $(if ($exists) { [string](Get-AuthenticodeSignature -LiteralPath $exe).Status } else { '' })
   [ordered]@{ name = $_.name; cmd = $_.cmd; loc = $_.loc; exe = $exe; exists = $exists; sig = $sig } })
 $hosts = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
@@ -89,7 +96,7 @@ function runPs(script: string, timeoutMs: number): Promise<string> {
     execFile(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
-      { windowsHide: true, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' },
+      { windowsHide: true, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8', env: windowsPowerShellEnv() },
       (err, stdout) => {
         const line = String(stdout ?? '').split(/\r?\n/).find((l) => l.startsWith('DSJSON '));
         if (line) resolve(line.slice(7));
@@ -139,7 +146,7 @@ export function parseStatus(raw: RawStatus, now = Date.now()): Omit<SecuritySnap
   const d = raw.defender;
   const fw = (n: string) => arr<{ name: string; on: boolean }>(raw.fw).find((p) => p.name.toLowerCase() === n)?.on ?? null;
   const SEV: Record<number, string> = { 1: 'low', 2: 'moderate', 4: 'high', 5: 'severe' };
-  const STATUS: Record<number, string> = { 1: 'detected', 2: 'cleaned', 3: 'quarantined', 4: 'removed', 5: 'allowed', 6: 'blocked', 102: 'quarantine failed', 103: 'remove failed', 104: 'allow failed', 105: 'abandoned', 107: 'blocked' };
+  const STATUS: Record<number, string> = { 1: 'detected', 2: 'cleaned', 3: 'quarantined', 4: 'removed', 5: 'allowed', 6: 'blocked', 102: 'quarantine failed', 103: 'remove failed', 104: 'allow failed', 105: 'abandoned', 107: 'block failed' };
   const scanAge = (n: number | undefined) => (n === undefined || n < 0 || n >= 4294967295 || n > 100_000 ? null : n);
   return {
     checkedAt: new Date(now).toISOString(),
@@ -180,6 +187,12 @@ const USER_WRITABLE = (p: string, raw: RawDeep) => {
 };
 const IN_APPDATA = (p: string) => /\\appdata\\(roaming|local)\\/i.test(p);
 const unsigned = (sig: string) => sig === 'NotSigned' || sig === 'HashMismatch' || sig === 'NotTrusted' || sig === 'UnknownError';
+// Startup entries only: a .bat/.cmd can't carry a signature (NotSupportedFileFormat). It is
+// still flagged only from AppData / user-writable folders, like any unsigned startup file.
+const unsignedStartup = (sig: string) => unsigned(sig) || sig === 'NotSupportedFileFormat';
+/** A script host started with -EncodedCommand (or any prefix PowerShell accepts), or mshta running a URL/script. */
+const STARTUP_ENCODED = new RegExp(String.raw`\b(powershell|pwsh|wscript|cscript|mshta)(\.exe)?\b.*\s${ENCODED_FLAG}(?=\s|$)`, 'i');
+export const suspiciousStartupCommand = (cmd: string): boolean => STARTUP_ENCODED.test(cmd) || /\bmshta(\.exe)?"?\s+"?(http|vbscript|javascript):/i.test(cmd);
 
 /** Turn status + raw deep-check data into plain-language findings. */
 export function buildFindings(s: Omit<SecuritySnapshot, 'dryRun' | 'error'>, raw: RawDeep | null): DeepFinding[] {
@@ -205,9 +218,10 @@ export function buildFindings(s: Omit<SecuritySnapshot, 'dryRun' | 'error'>, raw
       else if (IN_APPDATA(p.path)) f.push({ id: `proc:${p.path}`, severity: 'low', title: `Unsigned program: ${path.win32.basename(p.path)}`, detail: `${p.path} has no publisher signature. Many small tools are unsigned; scan it if you don't recognise it.`, fix: null });
     }
     for (const e of arr<RawDeep['startup'][number]>(raw.startup)) {
-      if (e.exe && e.exists === false) f.push({ id: `startup-missing:${e.name}`, severity: 'info', title: `Broken startup entry: ${e.name}`, detail: `Points to ${e.exe}, which no longer exists.`, fix: null });
-      else if (e.exe && unsigned(e.sig) && (USER_WRITABLE(e.exe, raw) || IN_APPDATA(e.exe))) f.push({ id: `startup:${e.name}`, severity: USER_WRITABLE(e.exe, raw) ? 'medium' : 'low', title: `Unsigned startup program: ${e.name}`, detail: `${e.exe} starts with Windows and has no publisher signature.`, fix: null });
-      else if (/\b(powershell|wscript|cscript|mshta)(\.exe)?\b.*\s-(enc|encodedcommand|e)\s/i.test(e.cmd) || /\bmshta(\.exe)?\s+(http|vbscript|javascript):/i.test(e.cmd)) f.push({ id: `startup-script:${e.name}`, severity: 'high', title: `Suspicious startup script: ${e.name}`, detail: `Starts a hidden or encoded script at sign-in: ${e.cmd.slice(0, 160)}`, fix: null });
+      // The command line is checked first: it matters even when the program path can't be resolved.
+      if (suspiciousStartupCommand(e.cmd)) f.push({ id: `startup-script:${e.name}`, severity: 'high', title: `Suspicious startup script: ${e.name}`, detail: `Starts a hidden or encoded script at sign-in: ${e.cmd.slice(0, 160)}`, fix: null });
+      else if (e.exe && e.exists === false) f.push({ id: `startup-missing:${e.name}`, severity: 'info', title: `Broken startup entry: ${e.name}`, detail: `Points to ${e.exe}, which no longer exists.`, fix: null });
+      else if (e.exe && unsignedStartup(e.sig) && (USER_WRITABLE(e.exe, raw) || IN_APPDATA(e.exe))) f.push({ id: `startup:${e.name}`, severity: USER_WRITABLE(e.exe, raw) ? 'medium' : 'low', title: `Unsigned startup program: ${e.name}`, detail: `${e.exe} starts with Windows and has no publisher signature.`, fix: null });
     }
     const hosts = arr<string>(raw.hosts).filter((l) => !/^(127\.0\.0\.1|::1)\s+localhost\b/i.test(l));
     const redirects = hosts.filter((l) => !/^(0\.0\.0\.0|127\.0\.0\.1|::1?)\s/.test(l));
@@ -300,7 +314,7 @@ export async function runElevatedScript(script: string, timeoutMs = 180_000): Pr
     await fs.writeFile(file, `\ufeff${script}`, 'utf8');
     const launcher = `try { $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','"${file}"'; exit $p.ExitCode } catch { exit 1223 }`;
     const code = await new Promise<number>((resolve) => {
-      execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', launcher], { windowsHide: true, timeout: timeoutMs }, (err) =>
+      execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', launcher], { windowsHide: true, timeout: timeoutMs, env: windowsPowerShellEnv() }, (err) =>
         resolve(err ? (typeof (err as { code?: unknown }).code === 'number' ? ((err as { code: number }).code) : 1) : 0),
       );
     });
@@ -339,7 +353,8 @@ export function mpCmdRunPath(): string | null {
 export function parseScanOutput(out: string, code: number): { ok: boolean; threats: number | null; message: string } {
   const m = /found (no|\d+) threats?/i.exec(out);
   const threats = m ? (m[1]!.toLowerCase() === 'no' ? 0 : Number(m[1])) : code === 2 ? null : code === 0 ? 0 : null;
-  if (/cancel/i.test(out)) return { ok: false, threats, message: 'Scan cancelled.' };
+  // Only MpCmdRun's own cancel message / ERROR_CANCELLED code, not a scanned path that contains "cancel".
+  if (/^\s*Scan (?:was )?cancell?ed\b/im.test(out) || /\b0x800704c7\b/i.test(out)) return { ok: false, threats, message: 'Scan cancelled.' };
   if (code !== 0 && code !== 2 && threats === null) return { ok: false, threats, message: (out.trim().split(/\r?\n/).pop() ?? '').slice(0, 200) || `Scan failed (code ${code}).` };
   return { ok: true, threats, message: threats === 0 ? 'No threats found.' : threats ? `${threats} threat${threats === 1 ? '' : 's'} found: Microsoft Defender is handling ${threats === 1 ? 'it' : 'them'}.` : 'Scan finished; threats were reported.' };
 }
@@ -376,10 +391,16 @@ export class RealSecurity implements SecurityBackend {
   async elevated(op: ElevatedOp): Promise<void> {
     await runElevatedScript(elevatedScript(op));
   }
-  proxyOff(): Promise<void> {
-    return new Promise((resolve, reject) =>
-      execFile('reg.exe', ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings', '/v', 'ProxyEnable', '/t', 'REG_DWORD', '/d', '0', '/f'], { windowsHide: true, timeout: 10_000 }, (e) => (e ? reject(e) : resolve())),
-    );
+  async proxyOff(): Promise<void> {
+    const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
+    const reg = (args: string[]) => new Promise<Error | null>((resolve) => execFile('reg.exe', args, { windowsHide: true, timeout: 10_000 }, (e) => resolve(e)));
+    const e = await reg(['add', key, '/v', 'ProxyEnable', '/t', 'REG_DWORD', '/d', '0', '/f']);
+    if (e) throw e;
+    // A proxy script (PAC) is used even with ProxyEnable 0, so remove it too.
+    // reg.exe also fails when the value isn't there: only a value that is still set is an error.
+    if ((await reg(['delete', key, '/v', 'AutoConfigURL', '/f'])) && !(await reg(['query', key, '/v', 'AutoConfigURL']))) {
+      throw new Error('Windows kept the proxy script setting.');
+    }
   }
   scan(kind: 'quick' | 'full' | 'custom', target: string | null): Promise<{ code: number; output: string }> {
     const exe = mpCmdRunPath();

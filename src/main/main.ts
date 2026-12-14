@@ -31,7 +31,7 @@ import * as fsp from 'node:fs/promises';
 import { CrashService, readCrashData, sampleCrashData } from './system/crashes';
 import { DryRunDrs, GraphicsService, NvapiDrs, runJobElevated, runJobFile } from './system/nvidia';
 import { AlertCenter } from './alerts';
-import { crashAlerts } from '../shared/crash';
+import { crashAlerts, isCpuTempSensor } from '../shared/crash';
 import type { AlertDraft } from '../shared/types';
 import { KNOWN_GAMES, recommendations } from '../shared/system';
 import { GAME_LIBRARY, pcInfoFrom } from '../shared/gamelib';
@@ -93,8 +93,8 @@ import { IconService } from './icons';
 import { WATCH_SERVICES } from '../shared/watch';
 import { DryRunMedia, WindowsMedia } from './audio/media';
 import { OverlayManager, type OverlayWindow } from './overlay';
-import { OVERLAY_HOTKEY, OVERLAY_HOTKEY_LABEL, type OverlayView, type Rect } from '../shared/overlay';
-import { foregroundRect } from './system/native';
+import { OVERLAY_HOTKEY, OVERLAY_HOTKEY_LABEL, type OverlayView, type Rect, isGameExe, overlayArea } from '../shared/overlay';
+import { foregroundWindow } from './system/native';
 
 const CLEANUP_FLAG = '--uninstall-cleanup';
 const isCleanup = process.argv.includes(CLEANUP_FLAG);
@@ -287,20 +287,48 @@ function createTray(ctrl: Controller): void {
   refreshTray(ctrl);
 }
 
+/**
+ * Open a Windows tool (fixed command lines only, never from the renderer). Goes through
+ * "start" (ShellExecute) so Windows can ask for admin rights when the tool needs them:
+ * starting Task Manager, Event Viewer etc. directly fails for them on a normal admin account.
+ */
+function launchWindowsTool(commandLine: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const p = spawn('cmd.exe', ['/d /c start "" ' + commandLine], { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true });
+    p.once('error', (e) => reject(new AppError('IO_ERROR', `Couldn't open it: ${e.message}`)));
+    p.once('spawn', () => {
+      p.unref();
+      resolve();
+    });
+  });
+}
+
+/** Whether a game is being tracked (the overlay's hotkey is only taken while one is). */
+let gameLive = false;
+/** What applyHotkeys registered last, and which of those failed (each conflict is reported once). */
+let hotkeysWanted = '';
+let hotkeysFailedSaid = '';
+
 function applyHotkeys(ctrl: Controller, access: AccessManager): void {
-  globalShortcut.unregisterAll();
-  if (!access.isUnlocked) return;
-  const failed: string[] = [];
-  const reg = (accel: string, fn: () => void, label = accel) => {
-    if (!globalShortcut.register(accel, fn)) failed.push(label);
-  };
-  if (ctrl.settings.globalHotkeys) {
-    reg('CommandOrControl+Alt+B', () => void pushState(ctrl, ctrl.setBypass(!ctrl.bypassed)));
-    reg('CommandOrControl+Alt+P', () => void pushState(ctrl, ctrl.cyclePreset()));
+  const want: Array<{ accel: string; label: string; fn: () => void }> = [];
+  if (access.isUnlocked) {
+    if (ctrl.settings.globalHotkeys) {
+      want.push({ accel: 'CommandOrControl+Alt+B', label: 'CommandOrControl+Alt+B', fn: () => void pushState(ctrl, ctrl.setBypass(!ctrl.bypassed)) });
+      want.push({ accel: 'CommandOrControl+Alt+P', label: 'CommandOrControl+Alt+P', fn: () => void pushState(ctrl, ctrl.cyclePreset()) });
+    }
+    // The overlay's hotkey only while a game is being tracked: Ctrl+Alt is AltGr on many keyboards,
+    // so holding it all the time would stop AltGr+O from typing a letter in every other app.
+    // (Not in test mode: tests must not take keys from the user's PC.)
+    if (ctrl.settings.overlay && overlay && gameLive && !testMode) want.push({ accel: OVERLAY_HOTKEY, label: OVERLAY_HOTKEY_LABEL, fn: () => overlay?.toggle() });
   }
-  // The overlay's own hotkey, whenever the overlay is on (not in test mode: tests must not take keys from the user's PC).
-  if (ctrl.settings.overlay && overlay && !testMode) reg(OVERLAY_HOTKEY, () => overlay?.toggle(), OVERLAY_HOTKEY_LABEL);
-  if (failed.length) ctrl.addNotices([{ level: 'warning', message: `These hotkeys are already used by another program: ${failed.join(', ')}` }]);
+  const key = want.map((h) => h.accel).join('|');
+  if (key === hotkeysWanted) return; // nothing changed (settings saves call this often)
+  hotkeysWanted = key;
+  globalShortcut.unregisterAll();
+  const failed = want.filter((h) => !globalShortcut.register(h.accel, h.fn)).map((h) => h.label);
+  const said = failed.join(', ');
+  if (said && said !== hotkeysFailedSaid) ctrl.addNotices([{ level: 'warning', message: `These hotkeys are already used by another program: ${said}` }]);
+  hotkeysFailedSaid = said;
 }
 
 function createWindow(ctrl: Controller): void {
@@ -456,7 +484,7 @@ if (isCleanup) {
       openRgbApp: testMode ? new DryRunOpenRgbApp() : new RealOpenRgbApp({ processes: listProcesses, installed: listInstalled }),
       cpuTemp: async () => {
         const s = await fans.snapshot();
-        const cpu = s.temps.filter((t) => t.celsius !== null && /cpu|package|tctl|tdie|core max|core average/i.test(`${t.hardware} ${t.name}`));
+        const cpu = s.temps.filter((t) => t.celsius !== null && isCpuTempSensor(t));
         return cpu.length ? Math.max(...cpu.map((t) => t.celsius!)) : null;
       },
       processes: listProcesses,
@@ -667,6 +695,10 @@ if (isCleanup) {
         const full = perf.rev !== perfRevSent;
         perfRevSent = perf.rev;
         send(IPC.perfChanged, full ? st : { ...st, sessions: null });
+        if (Boolean(st.live) !== gameLive) {
+          gameLive = Boolean(st.live);
+          applyHotkeys(ctrl, access);
+        }
         overlay?.refresh();
       },
       tickMs: testMode ? 1000 : undefined,
@@ -678,7 +710,7 @@ if (isCleanup) {
     setInterval(() => {
       if (!perf.state().live) return;
       void fans.snapshot().then((s) => {
-        const cpu = s.temps.filter((t) => t.celsius !== null && /cpu|package|tctl|tdie|core max|core average/i.test(`${t.hardware} ${t.name}`));
+        const cpu = s.temps.filter((t) => t.celsius !== null && isCpuTempSensor(t));
         cpuTempC = cpu.length ? Math.max(...cpu.map((t) => t.celsius!)) : null;
       }, () => undefined);
     }, 10_000).unref();
@@ -688,6 +720,8 @@ if (isCleanup) {
     const overlayOk = !testMode || process.env.DEISM_STUDIO_E2E_OVERLAY === '1';
     let screenAt = 0;
     let screenRect: Rect | null = null;
+    /** Where the overlay goes for the current game: set while the game's own window is in front. */
+    let gameArea: Rect | null = null;
     overlay = new OverlayManager({
       settings: () => store.get().settings,
       live: () => perf.state().live,
@@ -695,14 +729,23 @@ if (isCleanup) {
       allowed: () => overlayOk && access.isUnlocked,
       // (Test mode: whether the test window has focus depends on the PC running the tests; the rule is unit-tested.)
       appFocused: () => !testMode && Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()),
-      // The screen the game is on (the window in front), looked up at most every 5 seconds.
+      // The screen the game is on, looked up at most every 2 seconds. Only the game's own window
+      // moves it: alt-tabbing to another app on another screen leaves the overlay with the game.
       screenFor: () => {
-        if (screenRect && Date.now() - screenAt < 5000) return screenRect;
-        const r = testMode ? null : foregroundRect();
-        const own = r && mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused();
-        screenRect = (r && !own ? screen.getDisplayMatching(screen.screenToDipRect(null, r)) : screen.getPrimaryDisplay()).bounds;
+        if (screenRect && Date.now() - screenAt < 2000) return screenRect;
         screenAt = Date.now();
-        return screenRect;
+        if (!perf.state().live) gameArea = null;
+        if (testMode) return (screenRect = overlayArea(screen.getPrimaryDisplay(), null));
+        // Deism Studio in front ("Show preview"): the screen it is on.
+        if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) return (screenRect = overlayArea(screen.getDisplayMatching(mainWindow.getBounds()), null));
+        const fg = foregroundWindow();
+        const g = games.snapshot();
+        const exes = g.profiles.find((p) => p.id === g.activeProfileId)?.exes ?? [];
+        if (fg && isGameExe(fg.exe, exes)) {
+          const r = screen.screenToDipRect(null, fg.rect);
+          gameArea = overlayArea(screen.getDisplayMatching(r), r);
+        }
+        return (screenRect = gameArea ?? overlayArea(screen.getPrimaryDisplay(), null));
       },
       create: (b) => makeOverlayWindow(b),
     });
@@ -803,12 +846,15 @@ if (isCleanup) {
         }
       } else {
         games.stopWatching();
-        globalShortcut.unregisterAll();
+        applyHotkeys(ctrl, access); // locked: none
         void ai.stop();
+        // Curves only run while unlocked: hand those fans back to automatic control meanwhile.
+        void fans.releaseCurves().catch(() => undefined);
       }
       refreshTray(ctrl);
     };
 
+    let allowWas = store.get().settings.allowSystemChanges;
     registerIpc(ctrl, () => mainWindow, rendererUrl, {
       lhm,
       perf,
@@ -877,16 +923,16 @@ if (isCleanup) {
           if (!svc) throw new AppError('VALIDATION', 'Unknown service');
           await shell.openExternal(svc.url);
         } else if (t === 'taskmgr') {
-          spawn('taskmgr.exe', ['/0', '/startup'], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
+          await launchWindowsTool('taskmgr.exe /0 /startup');
         } else if (t === 'taskschd') {
-          spawn('mmc.exe', ['taskschd.msc'], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
+          await launchWindowsTool('taskschd.msc');
         } else if (t === 'eventvwr') {
-          spawn('mmc.exe', ['eventvwr.msc'], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
+          await launchWindowsTool('eventvwr.msc');
         } else if (t === 'reliability') {
-          spawn('perfmon.exe', ['/rel'], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
+          await launchWindowsTool('perfmon.exe /rel');
         } else if (t === 'mdsched') {
           // Windows Memory Diagnostic asks itself whether to restart now or at the next start.
-          if (!testMode) spawn('mdsched.exe', [], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
+          if (!testMode) await launchWindowsTool('mdsched.exe');
         } else if (t === 'lhm-site') {
           await shell.openExternal('https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases');
         } else if (t === 'equalizerapo-site') {
@@ -898,6 +944,10 @@ if (isCleanup) {
       browser: () => browser,
       afterChange: () => refreshTray(ctrl),
       onSettings: () => {
+        // "Allow changes to this PC" turned off: curve fans go back to automatic control.
+        const allowNow = store.get().settings.allowSystemChanges;
+        if (allowWas && !allowNow) void fans.releaseCurves().catch(() => undefined);
+        allowWas = allowNow;
         applyHotkeys(ctrl, access);
         overlay?.refresh();
         void games.poll();
@@ -976,7 +1026,7 @@ if (isCleanup) {
       // Never hang on exit: quit for real after cleanup or after 3 s at most.
       const fallback = setTimeout(() => app.exit(0), 3000);
       // The game session being tracked is saved (and frame counting stopped) before quitting.
-      void Promise.all([games.shutdown().catch(() => undefined), perf.flush().catch(() => undefined)])
+      void Promise.all([games.shutdown().catch(() => undefined), perf.flush().catch(() => undefined), fans.releaseCurves().catch(() => undefined)])
         .finally(() => {
           boost.shutdown();
           system.shutdown();

@@ -51,6 +51,10 @@ describe('access keys', () => {
     expect(normalizeKey('DS-T3ST1-K3YAA-BBCCD')).toBeNull();
     expect(normalizeKey('DS-T3ST1-K3YAA-BBCCD-DEE1U')).toBeNull(); // U not in alphabet
     expect(normalizeKey(42)).toBeNull();
+    // Made-up keys whose 20 symbols themselves start with D, S: the prefix is only stripped when it is extra.
+    expect(normalizeKey('DSA2B-C3D4E-F5G6H-J7K8M')).toBe('DS-DSA2B-C3D4E-F5G6H-J7K8M');
+    expect(normalizeKey('DS-DSA2B-C3D4E-F5G6H-J7K8M')).toBe('DS-DSA2B-C3D4E-F5G6H-J7K8M');
+    expect(normalizeKey('dsa2bc3d4ef5g6hj7k8m')).toBe('DS-DSA2B-C3D4E-F5G6H-J7K8M');
   });
 
   it('matches the hash format written by scripts/keygen.mjs', () => {
@@ -274,6 +278,27 @@ describe('system service (dry-run backend: nothing on this PC changes)', () => {
     svc.resetColor();
     expect(isIdentityRamp(backend.getRamp('D1')!)).toBe(true);
     expect(backend.getVibrance()![0]!.cur).toBe(0);
+  });
+
+  it('Gaming Boost off puts back only its own switches, not others the user changed', async () => {
+    const { svc } = makeService({ v: true });
+    const ext = (await svc.tweaks()).find((t) => t.id === 'fileExtensions')!;
+    await svc.setTweak('fileExtensions', !ext.on);
+    await svc.setBoost(true);
+    await svc.setBoost(false);
+    const after = await svc.tweaks();
+    expect(after.find((t) => t.id === 'fileExtensions')!.on).toBe(!ext.on);
+    expect(svc.chosenTweaks.fileExtensions).toBe(!ext.on);
+    expect(after.find((t) => t.id === 'gameDvr')!.on).toBe(true);
+    expect(after.find((t) => t.id === 'highPerformance')!.on).toBe(false);
+  });
+
+  it('Gaming Boost off leaves a Boost switch the user set differently since', async () => {
+    const { svc } = makeService({ v: true });
+    await svc.setBoost(true);
+    await svc.setTweak('gameDvr', true); // Boost turned it off; the user turned it back on
+    await svc.setBoost(false);
+    expect(svc.chosenTweaks.gameDvr).toBe(true);
   });
 
   it('Gaming Boost turns on every recommended switch and off restores the originals', async () => {

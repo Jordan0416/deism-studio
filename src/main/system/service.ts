@@ -207,6 +207,22 @@ interface PersistedSystem {
   chosen: Partial<Record<TweakId, boolean>>;
 }
 
+/**
+ * A gamma ramp (256 red, then green, then blue values) that looks like a screen
+ * calibration: rising throughout and within about 12% of neutral at every step.
+ */
+export function isCalibrationRamp(r: Uint16Array): boolean {
+  if (r.length !== 768) return false;
+  for (let c = 0; c < 3; c++) {
+    for (let i = 0; i < 256; i++) {
+      const v = r[c * 256 + i]!;
+      if (i > 0 && v < r[c * 256 + i - 1]!) return false;
+      if (Math.abs(v - i * 257) > 0.12 * 65535) return false;
+    }
+  }
+  return true;
+}
+
 const EMPTY_STATE = (): PersistedSystem => ({ originals: {}, originalPlan: null, baseColor: null, origVibrance: null, origHue: null, lighting: { ...DEFAULT_LIGHTING, devices: {} }, rgbAuto: false, chosen: {} });
 const TWEAK_ID_LIST: readonly TweakId[] = TWEAKS.map((t) => t.id);
 const boolMap = (v: unknown): Partial<Record<TweakId, boolean>> => {
@@ -493,7 +509,7 @@ export class SystemService {
   async setBoost(on: boolean): Promise<void> {
     this.requireAllow();
     if (!on) {
-      await this.restoreTweaks();
+      await this.undoBoost();
       return;
     }
     const current = await this.tweaks();
@@ -501,6 +517,27 @@ export class SystemService {
       const t = current.find((x) => x.id === id);
       if (t?.available && t.on !== want) await this.setTweak(id, want);
     }
+  }
+
+  /**
+   * Gaming Boost off: put back only Boost's own switches, and only those still at their
+   * Boost value. Other switches the user changed (e.g. file extensions) stay as they are.
+   */
+  private async undoBoost(): Promise<void> {
+    const originals = { ...this.state.originals };
+    const chosen = { ...this.state.chosen };
+    let plan = this.state.originalPlan;
+    for (const [id, want] of this.boostTargets()) {
+      const before = originals[id];
+      if (before === undefined) continue; // Boost didn't change it
+      if (chosen[id] !== undefined && chosen[id] !== want) continue; // the user picked something else since
+      await this.writeTweak(id, before);
+      delete originals[id];
+      delete chosen[id];
+      if (id === 'highPerformance') plan = null;
+    }
+    this.state = { ...this.state, originals, chosen, originalPlan: plan };
+    await this.save();
   }
 
   /** True when every available boost switch is at its boost value. */
@@ -604,7 +641,12 @@ export class SystemService {
 
   /** Reset button: neutral ramps and the original vibrance, and forget the base colour. */
   resetColor(clearBase = true): void {
-    for (const d of this.backend.displays()) this.backend.setRamp(d.device, buildGammaRamp(NEUTRAL_COLOR));
+    // Back to the screen's own ramp when it looked like a calibration (close to neutral);
+    // anything else (e.g. a colour left over from a crash) goes back to neutral.
+    for (const d of this.backend.displays()) {
+      const saved = this.savedRamps.get(d.device);
+      this.backend.setRamp(d.device, saved && isCalibrationRamp(saved) ? saved : buildGammaRamp(NEUTRAL_COLOR));
+    }
     const orig = this.state.origVibrance ?? this.savedVibrance;
     if (orig) this.backend.setVibrance(orig);
     const origHue = this.state.origHue ?? this.savedHue;

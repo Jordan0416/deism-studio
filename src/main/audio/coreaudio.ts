@@ -171,7 +171,11 @@ export class CoreAudio implements AudioBackend {
     writeFileSync(file, '﻿' + SCRIPT, 'utf8');
     const p = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file], { windowsHide: true });
     p.stdout.setEncoding('utf8');
+    // Writing to a helper that just stopped must not crash the app (its requests fail on 'exit').
+    p.stdin.on('error', () => undefined);
+    p.on('error', () => undefined);
     p.stdout.on('data', (d: string) => {
+      if (this.proc !== p) return;
       this.buf += d;
       let i: number;
       while ((i = this.buf.indexOf('\n')) >= 0) {
@@ -191,10 +195,12 @@ export class CoreAudio implements AudioBackend {
       }
     });
     p.on('exit', () => {
+      if (this.proc !== p && this.proc !== null) return;
       this.proc = null;
       for (const w of this.waiting.values()) w.reject(new Error('Audio helper stopped'));
       this.waiting.clear();
     });
+    this.buf = '';
     this.proc = p;
     return p;
   }
@@ -207,6 +213,11 @@ export class CoreAudio implements AudioBackend {
       const t = setTimeout(() => {
         this.waiting.delete(rid);
         reject(new Error('Windows audio did not respond'));
+        // One request at a time: a stuck helper would block every later one, so start a fresh one.
+        if (this.proc === p) {
+          p.kill();
+          this.proc = null;
+        }
       }, 20_000);
       this.waiting.set(rid, { resolve: (v) => { clearTimeout(t); resolve(v); }, reject: (e) => { clearTimeout(t); reject(e); } });
       p.stdin.write(JSON.stringify({ rid, op, ...extra }) + '\n');

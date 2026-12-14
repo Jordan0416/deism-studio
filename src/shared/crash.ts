@@ -180,7 +180,19 @@ export function moduleHint(mod: string): string | null {
 
 const eid = (e: RawCrashEvent, extra = '') => `${e.log[0]}${e.id}-${Date.parse(e.t).toString(36)}${extra}`;
 
-const isIntelRaptor = (cpu: string | null) => Boolean(cpu && /i[79]-1[34]\d{2,3}/i.test(cpu));
+/**
+ * Intel 13th/14th Gen desktop CPUs on the Raptor Lake die (the "Vmin shift" instability):
+ * i7/i9-13xxx/14xxx and i5-13500/13600/14500/14600, with or without K/KF/KS/F/T.
+ * Laptop chips (H, HX, U, P) and the i5-13400/14400 (mostly the older Alder Lake die) are not.
+ */
+export function isIntelRaptor(cpu: string | null | undefined): boolean {
+  return Boolean(cpu && /\b(?:i[79]-1[34]\d{3}|i5-1[34][56]00)(?:ks|kf|k|f|t)?(?![a-z0-9])/i.test(cpu));
+}
+
+/** CPU temperature sensors by name (LibreHardwareMonitor), leaving out "Distance to TjMax" (degrees below the limit). */
+export function isCpuTempSensor(t: { hardware: string; name: string }): boolean {
+  return /cpu|package|tctl|tdie|core max|core average/i.test(`${t.hardware} ${t.name}`) && !/distance|tjmax/i.test(t.name);
+}
 
 export function analyzeCrashes(raw: RawCrashData, ctx: CrashContext, now = Date.now(), days = 90, dryRun = false): CrashReport {
   const since = now - days * 86_400_000;

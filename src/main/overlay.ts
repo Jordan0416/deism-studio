@@ -109,7 +109,7 @@ export class OverlayManager {
       accent: OVERLAY_ACCENTS[s.accent] ?? OVERLAY_ACCENTS.cyan!,
       clock24: s.clock24,
       now: new Date(now),
-      note: preview ? `Preview. Over a game it updates every second; ${OVERLAY_HOTKEY_LABEL} hides it.` : (this.note?.text ?? null),
+      note: preview ? `Preview. Over a game it shows live numbers; ${OVERLAY_HOTKEY_LABEL} hides it.` : (this.note?.text ?? null),
     });
     // Hidden with the hotkey: only the note shows.
     if (!preview && !inGame) view.rows = [];

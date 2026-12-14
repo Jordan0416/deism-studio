@@ -72,6 +72,17 @@ describe('what looks like hiding malware', () => {
     expect(scoreTask(task({ exe: 'C:\\Users\\a\\AppData\\Local\\Discord\\Update.exe', sig: 'Valid' }))).toBeNull();
     expect(scoreTask(task({ exe: 'C:\\Program Files\\Vendor\\tool.exe' }))).toBeNull();
   });
+
+  it('recognises every -EncodedCommand prefix PowerShell accepts, but not -ExecutionPolicy', () => {
+    const b64 = 'SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoA';
+    for (const flag of ['-e', '-ec', '-en', '-enco', '-encodedc', '-EncodedCommand', '/enc', '/EC']) {
+      const t = scoreTask(task({ args: `-NoProfile ${flag} ${b64}` }));
+      expect(t?.severity, flag).toBe('high');
+      expect(t!.reasons.join(' '), flag).toMatch(/encoded/);
+    }
+    for (const args of [`-ExecutionPolicy ${b64}`, `-Exec ${b64}`, `-ex ${b64}`, `-encx ${b64}`, `-File C:\\x\\-enc ${b64}`])
+      expect(scoreTask(task({ args })), args).toBeNull();
+  });
 });
 
 describe('a hunt over a fixture folder, with quarantine', () => {

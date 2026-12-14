@@ -9,7 +9,8 @@ export const KEY_SYMBOLS = 20;
 export function normalizeKey(input: unknown): string | null {
   if (typeof input !== 'string' || input.length > 100) return null;
   let s = input.toUpperCase().replace(/[\s\-_]/g, '');
-  if (s.startsWith('DS')) s = s.slice(2);
+  // "DS" is the prefix only when it is extra: a bare 20-symbol key may itself start with DS.
+  if (s.length === KEY_SYMBOLS + 2 && s.startsWith('DS')) s = s.slice(2);
   s = s.replace(/O/g, '0').replace(/[IL]/g, '1');
   if (s.length !== KEY_SYMBOLS || [...s].some((c) => !KEY_ALPHABET.includes(c))) return null;
   return `DS-${s.slice(0, 5)}-${s.slice(5, 10)}-${s.slice(10, 15)}-${s.slice(15, 20)}`;

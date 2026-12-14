@@ -613,7 +613,12 @@ body.maximized .shell { border-radius: 0; border: 0; }
 .titlebar { background: rgba(7, 9, 13, 0.55); backdrop-filter: blur(14px); }
 .sidebar { background: rgba(9, 11, 16, 0.45); backdrop-filter: blur(14px); }
 .browser-viewport { margin: 0 10px 10px 0; border-radius: 0 0 14px 0; overflow: hidden; }
-.toasts { z-index: 60; }
+/* Above the onboarding (65) and lock (70) overlays and the lifted title bar (72); below intro (80) and updating (95).
+   Modal dialogs sit in the top layer, above all of these. */
+.toasts { z-index: 75; }
+/* Lock screen / first-run setup: the title bar's tools are inert and hidden; only the window buttons sit above the overlay. */
+body.overlay-blocking .titlebar { z-index: 72; background: transparent; border-bottom-color: transparent; backdrop-filter: none; }
+body.overlay-blocking .titlebar > :not(.window-controls) { visibility: hidden; }
 
 /* ============================== Intro ============================== */
 .intro { position: absolute; inset: 0; z-index: 80; display: grid; place-items: center; background: radial-gradient(circle at 50% 45%, #0d1220, #05070b 70%); cursor: pointer; }

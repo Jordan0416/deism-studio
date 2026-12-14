@@ -51,11 +51,16 @@ function win(): Record<string, any> | null {
       dmDisplayFrequency: 'uint32',
       tail: k.array('uint32', 8),
     });
+    const kernel32 = k.load('kernel32.dll');
     const RECT = k.struct('DS_RECT', { left: 'int32', top: 'int32', right: 'int32', bottom: 'int32' });
     w = {
       RECT,
       GetForegroundWindow: user32.func('void * __stdcall GetForegroundWindow()'),
       GetWindowRect: user32.func('bool __stdcall GetWindowRect(void *hwnd, _Out_ DS_RECT *rect)'),
+      GetWindowThreadProcessId: user32.func('uint32 __stdcall GetWindowThreadProcessId(void *hwnd, _Out_ uint32_t *pid)'),
+      OpenProcess: kernel32.func('void * __stdcall OpenProcess(uint32 access, bool inherit, uint32 pid)'),
+      QueryFullProcessImageNameW: kernel32.func('bool __stdcall QueryFullProcessImageNameW(void *h, uint32 flags, _Out_ uint16_t *name, _Inout_ uint32_t *size)'),
+      CloseHandle: kernel32.func('bool __stdcall CloseHandle(void *h)'),
       DISPLAY_DEVICEW,
       DEVMODEW,
       EnumDisplayDevicesW: user32.func('bool __stdcall EnumDisplayDevicesW(str16 lpDevice, uint32 iDevNum, _Inout_ DS_DISPLAY_DEVICEW *dd, uint32 flags)'),
@@ -74,8 +79,29 @@ function win(): Record<string, any> | null {
 
 const ENUM_CURRENT = 0xffffffff;
 
-/** The window in front (the game, while playing): its place on screen in physical pixels. Read-only. */
-export function foregroundRect(): { x: number; y: number; width: number; height: number } | null {
+/** The program file name (e.g. "game.exe") of the process that owns a window, or null. Read-only. */
+function windowExe(f: Record<string, any>, h: unknown): string | null {
+  const pid = new Uint32Array(1);
+  f.GetWindowThreadProcessId(h, pid);
+  if (!pid[0]) return null;
+  const p = f.OpenProcess(0x1000, false, pid[0]); // PROCESS_QUERY_LIMITED_INFORMATION
+  if (!p) return null;
+  try {
+    const name = new Uint16Array(1024);
+    const size = Uint32Array.of(name.length);
+    if (!f.QueryFullProcessImageNameW(p, 0, name, size)) return null;
+    const full = String.fromCharCode(...name.subarray(0, Math.min(size[0]!, name.length)));
+    return full.split(/[\\/]/).pop() || null;
+  } finally {
+    f.CloseHandle(p);
+  }
+}
+
+/**
+ * The window in front (the game, while playing): its place on screen in physical
+ * pixels and its program file name. Read-only.
+ */
+export function foregroundWindow(): { rect: { x: number; y: number; width: number; height: number }; exe: string | null } | null {
   const f = win();
   if (!f) return null;
   try {
@@ -85,7 +111,14 @@ export function foregroundRect(): { x: number; y: number; width: number; height:
     if (!f.GetWindowRect(h, r) || r.left === undefined || r.top === undefined || r.right === undefined || r.bottom === undefined) return null;
     const width = r.right - r.left;
     const height = r.bottom - r.top;
-    return width > 0 && height > 0 ? { x: r.left, y: r.top, width, height } : null;
+    if (width <= 0 || height <= 0) return null;
+    let exe: string | null = null;
+    try {
+      exe = windowExe(f, h);
+    } catch {
+      exe = null;
+    }
+    return { rect: { x: r.left, y: r.top, width, height }, exe };
   } catch {
     return null;
   }

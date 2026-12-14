@@ -68,6 +68,8 @@ function Protect-Text([string]$s) {
   if (-not $s) { return '' }
   $s = [regex]::Replace($s, "(?i)$profileRe", '%USERPROFILE%')
   $s = [regex]::Replace($s, '(?i)\b([a-z]:\\Users\\)(?!Public\\|Default\\|All Users\\)[^\\]+', '$1[user]')
+  # Paths without a drive letter (BAM's \Device\HarddiskVolumeN\Users\name\... once the device is taken off).
+  $s = [regex]::Replace($s, '(?i)\\Users\\(?!Public\\|Default\\|All Users\\)[^\\]+', '\Users\[user]')
   if ($userName.Length -ge 3) { $s = [regex]::Replace($s, '(?i)' + [regex]::Escape($userName), '[user]') }
   if ($pcName.Length -ge 3) { $s = [regex]::Replace($s, '(?i)' + [regex]::Escape($pcName), '[pc]') }
   $s = [regex]::Replace($s, '\b(?:\d{1,3}\.){3}\d{1,3}\b', '[ip]')
@@ -160,7 +162,7 @@ foreach ($ar in $areas) {
     try {
       $z = Get-Content -LiteralPath $f.FullName -Stream Zone.Identifier -ErrorAction Stop
       $u = ($z | Where-Object { $_ -match '^(HostUrl|ReferrerUrl)=' } | Select-Object -First 1)
-      if ($u) { $h = ([Uri]($u -replace '^[^=]+=', '')).Host; if ($h -and $h -notmatch '^[\d.]+$' -and $h -notmatch ':') { $from = $h.ToLowerInvariant() } }
+      if ($u) { $h = ([Uri]($u -replace '^[^=]+=', '')).Host; if ($h -and $h -notmatch '^[\d.]+$' -and $h -notmatch ':') { $from = Protect-Text ($h.ToLowerInvariant()) } }
     } catch { }
     $sig = if ($f.Name -match $signRe) { Get-Sig $f.FullName } else { @{ s = $null; p = $null } }
     $files.Add(@{ area = $ar.a; path = (Protect-Text $f.FullName); name = (Protect-Text $f.Name); size = [long]$f.Length; modified = (Format-When $f.LastWriteTime); created = (Format-When $f.CreationTime); from = $from; signed = $sig.s; publisher = $sig.p })
@@ -205,7 +207,7 @@ if (-not $Root) {
     if ($seen.ContainsKey($key) -or $p.Id -le 4) { continue }
     $seen[$key] = 1
     $sig = Get-Sig $path
-    $processes.Add(@{ name = "$($p.ProcessName).exe"; path = (Protect-Text "$path"); signed = $sig.s; publisher = $sig.p })
+    $processes.Add(@{ name = (Protect-Text "$($p.ProcessName).exe"); path = (Protect-Text "$path"); signed = $sig.s; publisher = $sig.p })
   }
 
   Write-Step 'Drivers'
@@ -214,7 +216,7 @@ if (-not $Root) {
       $dp = "$($d.PathName)" -replace '^\\\?\?\\', '' -replace '^(?i)\\SystemRoot', $env:SystemRoot
       if ($dp -match '^(?i)system32\\') { $dp = "$env:SystemRoot\$dp" }
       $sig = Get-Sig $dp
-      $drivers.Add(@{ name = "$($d.Name)"; path = (Protect-Text $dp); signed = $sig.s; publisher = $sig.p })
+      $drivers.Add(@{ name = (Protect-Text "$($d.Name)"); path = (Protect-Text $dp); signed = $sig.s; publisher = $sig.p })
     }
   } catch { $notes.Add('Drivers could not be listed.') }
 
@@ -222,7 +224,7 @@ if (-not $Root) {
   try {
     $pf = @(Get-ChildItem -LiteralPath "$env:SystemRoot\Prefetch" -Filter *.pf -File -ErrorAction Stop | Sort-Object LastWriteTime -Descending | Select-Object -First 1500)
     $prefetch = New-Object System.Collections.Generic.List[object]
-    foreach ($f in $pf) { $prefetch.Add(@{ name = $f.Name; lastRun = (Format-When $f.LastWriteTime) }) }
+    foreach ($f in $pf) { $prefetch.Add(@{ name = (Protect-Text $f.Name); lastRun = (Format-When $f.LastWriteTime) }) }
   } catch { $notes.Add('Prefetch needs administrator.') }
   try {
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value

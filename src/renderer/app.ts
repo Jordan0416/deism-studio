@@ -88,7 +88,7 @@ import {
   type TweakState,
   type BoostStatus,
 } from '../shared/types';
-import type { CrashReport, CrashKind } from '../shared/crash';
+import { type CrashReport, type CrashKind, isCpuTempSensor } from '../shared/crash';
 import type { PcCheckState, PcFinding, PcReport, PcReportSummary, PcReportView } from '../shared/pccheck';
 import { GUIDES, GUIDE_CATEGORIES, type Guide, type GuideCategory, guideText, searchGuides } from '../shared/guides';
 import { NV_SETTINGS, type NvChange, type NvKey, type NvValue, type NvidiaState, type GameTuneView, type CpuPriority, nvDef, nvValueLabel } from '../shared/nvidia';
@@ -1206,7 +1206,7 @@ function renderCheck(): void {
   sel.value = chosenDevice !== undefined && valid ? chosenDevice : (prefOpt?.guid ?? opts[0]?.guid ?? '');
 
   const btn = $<HTMLButtonElement>('btn-measure');
-  btn.disabled = !s.liveToolsAvailable || s.apo.kind === 'not-installed';
+  btn.disabled = measuring || !s.liveToolsAvailable || s.apo.kind === 'not-installed';
   btn.title = !s.liveToolsAvailable ? 'Disabled in test mode (it measures the real Equalizer APO configuration).' : '';
   ($('btn-probe-elevation') as HTMLButtonElement).disabled = !s.liveToolsAvailable || s.apo.kind === 'not-installed';
 
@@ -1415,8 +1415,18 @@ interface DialogAction {
   id?: string;
 }
 
+/** The shared #dialog is showing (set until its "close" event has run). */
+let dialogActive = false;
+
+/** True while the shared dialog is in use, so a second request (e.g. a double-click) can bail out. */
+const dialogBusy = (): boolean => dialogActive || $<HTMLDialogElement>('dialog').open;
+
 function openDialog(title: string, body: Node[], actions: DialogAction[], initialFocus?: HTMLElement): Promise<string> {
   const dlg = $<HTMLDialogElement>('dialog');
+  // One dialog at a time: a second request (double-click on a trigger that awaits IPC first)
+  // must not replace the open dialog's content and then resolve with its answer too.
+  if (dialogBusy()) return Promise.resolve('cancel');
+  dialogActive = true;
   $('dialog-title').textContent = title;
   $('dialog-body').replaceChildren(...body);
   $('dialog-actions').replaceChildren(
@@ -1431,6 +1441,7 @@ function openDialog(title: string, body: Node[], actions: DialogAction[], initia
     dlg.addEventListener(
       'close',
       () => {
+        dialogActive = false;
         overlayOpen = Math.max(0, overlayOpen - 1);
         reportBrowserBounds();
         resolve(dlg.returnValue || 'cancel');
@@ -1699,17 +1710,23 @@ function wireSettings(): void {
   });
 }
 
+/** A measurement is running: renderCheck keeps the Measure button disabled. */
+let measuring = false;
+
 function wireCheck(): void {
   $('check-device').addEventListener('change', (e) => {
     chosenDevice = (e.target as HTMLSelectElement).value;
   });
   $('btn-measure').addEventListener('click', async () => {
+    if (measuring) return;
+    measuring = true;
     const b = $<HTMLButtonElement>('btn-measure');
     b.disabled = true;
     b.textContent = 'Measuring…';
     try {
       await act(api.measure($<HTMLSelectElement>('check-device').value || null), 'Measurement complete');
     } finally {
+      measuring = false;
       b.textContent = 'Measure through Equalizer APO';
       b.disabled = false;
       if (snap) renderCheck();
@@ -1944,9 +1961,19 @@ function runPaletteItem(i: number): void {
   c.run();
 }
 
+/** The lock screen or first-run setup is covering the app. */
+const blockingOverlay = (): boolean => !$('lock').hidden || !$('onboard').hidden;
+
+/** Make the app and titlebar tools behind the lock/setup overlay unusable; the window buttons stay usable. */
+function syncBackdropInert(): void {
+  const on = blockingOverlay();
+  for (const e of document.querySelectorAll<HTMLElement>('.app, .titlebar-brand, #open-palette, .alerts-wrap')) e.inert = on;
+  document.body.classList.toggle('overlay-blocking', on); // lifts the window buttons above the overlay
+}
+
 function openPalette(): void {
   const d = $<HTMLDialogElement>('palette');
-  if (d.open || $<HTMLDialogElement>('dialog').open) return;
+  if (d.open || $<HTMLDialogElement>('dialog').open || blockingOverlay()) return;
   const input = $<HTMLInputElement>('palette-input');
   input.value = '';
   paletteIndex = 0;
@@ -1995,6 +2022,7 @@ function isTextEntry(elm: Element | null): boolean {
 }
 
 function handleShortcut(name: string): void {
+  if (blockingOverlay()) return;
   if (name === 'showBrowser') {
     if (page !== 'browser') navigate('browser');
     return;
@@ -2018,7 +2046,7 @@ function wireShortcuts(): void {
       openPalette();
       return;
     }
-    if ($<HTMLDialogElement>('dialog').open || $<HTMLDialogElement>('palette').open) return;
+    if ($<HTMLDialogElement>('dialog').open || $<HTMLDialogElement>('palette').open || blockingOverlay()) return;
     const typing = isTextEntry(document.activeElement);
     if (k === 't') {
       e.preventDefault();
@@ -2068,6 +2096,7 @@ function showLock(): Promise<void> {
   const err = $('lock-error');
   const bar = $('lock-progress');
   lock.hidden = false;
+  syncBackdropInert();
   overlayOpen++;
   window.setTimeout(() => input.focus(), 60);
   input.addEventListener('input', () => {
@@ -2092,6 +2121,7 @@ function showLock(): Promise<void> {
         lock.classList.add('success');
         window.setTimeout(() => {
           lock.hidden = true;
+          syncBackdropInert();
           lock.classList.remove('success');
           overlayOpen = Math.max(0, overlayOpen - 1);
           resolve();
@@ -2117,6 +2147,7 @@ async function runOnboarding(): Promise<void> {
   const skip = $<HTMLButtonElement>('onb-skip');
   const dots = [...$('onb-steps').children] as HTMLElement[];
   ov.hidden = false;
+  syncBackdropInert();
   overlayOpen++;
   reportBrowserBounds();
   let found: DetectedGame[] = [];
@@ -2134,6 +2165,7 @@ async function runOnboarding(): Promise<void> {
       skip.disabled = next.disabled = true;
       await act(api.updateSettings({ onboarded: true }));
       ov.hidden = true;
+      syncBackdropInert();
       overlayOpen = Math.max(0, overlayOpen - 1);
       reportBrowserBounds();
       resolve();
@@ -3186,6 +3218,8 @@ function changeSummary(id: string): { el: HTMLElement; set(list: (PendingChange 
 async function openGameSettings(p: GameProfile, opts: { preset?: ResolvedSetup; tab?: GsTab; draft?: GsDraft } = {}): Promise<void> {
   const { preset } = opts;
   const [r, libR] = await Promise.all([p.exes.length ? api.graphics.game(p.id) : Promise.resolve(null), p.exes.length ? api.games.library(p.id) : Promise.resolve(null)]);
+  // A second click while this was loading: the dialog is already up, don't restyle or append to it.
+  if (dialogBusy()) return;
   if (r && !r.ok) toast(r.error.message, 'error');
   const v = r && r.ok ? r.data : null;
   const lib = libR && libR.ok ? libR.data : null;
@@ -4205,7 +4239,7 @@ function startLightPreview(): void {
     if (lightDraft?.effect !== 'temperature') return;
     const r = await api.fans.state();
     if (!r.ok) return;
-    const cpu = r.data.temps.filter((x) => x.celsius !== null && /cpu|package|tctl|tdie|core max|core average/i.test(`${x.hardware} ${x.name}`));
+    const cpu = r.data.temps.filter((x) => x.celsius !== null && isCpuTempSensor(x));
     lightTemp = cpu.length ? Math.max(...cpu.map((x) => x.celsius!)) : null;
     const line = document.getElementById('light-temp-now');
     if (line) line.textContent = lightTemp === null ? 'CPU temperature: waiting for the fan helper (System > Fans).' : `CPU now: ${Math.round(lightTemp)}°C`;
@@ -4297,7 +4331,8 @@ const curveCancel = new Map<string, () => void>();
 
 /** The temperature a new curve follows: the CPU package if there is one, else the hottest sensor. */
 function defaultCurveSensor(s: FanSnapshot): string | null {
-  const t = s.temps.filter((x) => x.celsius !== null && /\/temperature\/\d+$/.test(x.id));
+  // ("Distance to TjMax" counts down as the CPU heats up: never a curve's default.)
+  const t = s.temps.filter((x) => x.celsius !== null && /\/temperature\/\d+$/.test(x.id) && !/distance|tjmax/i.test(x.name));
   return (t.find((x) => /cpu package|package|tctl|tdie/i.test(x.name)) ?? t.find((x) => /cpu/i.test(`${x.hardware} ${x.name}`)) ?? [...t].sort((a, b) => b.celsius! - a.celsius!)[0])?.id ?? null;
 }
 
@@ -4790,11 +4825,15 @@ let netSnap: NetworkSnapshot | null = null;
 
 async function loadNetwork(refresh: boolean): Promise<void> {
   if (netSnap && !refresh) return renderNetwork();
-  $('net-badge').textContent = 'Scanning…';
+  const badge = $('net-badge');
+  badge.textContent = 'Scanning…';
   const r = await run(api.system.network(refresh));
-  if (r) {
-    netSnap = r;
-    renderNetwork();
+  if (r) netSnap = r;
+  if (netSnap?.info) renderNetwork();
+  else {
+    // Failed (run() already showed the error) or nothing readable: don't leave "Scanning…" up.
+    badge.className = 'badge';
+    badge.textContent = 'Not scanned';
   }
 }
 
@@ -5368,7 +5407,12 @@ function startMediaPolling(): void {
   window.clearInterval(mediaPoll);
   mediaPoll = window.setInterval(() => {
     const visible = page === 'audio' || (page === 'dashboard' && widgetOrder().includes('music'));
-    if (!visible) return window.clearInterval(mediaPoll);
+    if (!visible) {
+      // Stop both timers: the progress tick re-renders hidden music views every 500 ms otherwise.
+      window.clearInterval(mediaPoll);
+      window.clearInterval(mediaTick);
+      return;
+    }
     if (!document.hidden) void refreshMedia();
   }, 2000);
   // Smooth progress between polls.
@@ -6298,6 +6342,8 @@ function scoreRing(host: HTMLElement, score: number | null, label = 'score'): vo
 // ---------------------------------------------------------------- health ---
 
 let secView: SecurityView | null = null;
+/** A Defender scan is being started or is running (known even before secView has loaded). */
+let scanActive = false;
 let secAt = 0;
 let optSnap: OptimizeSnapshot | null = null;
 let deepRes: DeepCheck | null = null;
@@ -6546,7 +6592,7 @@ function renderPerfWidget(): void {
 function renderTemps(temps: { name: string; celsius: number | null }[] | null, connected: boolean): void {
   if (!widgetOrder().includes('temps')) return;
   const badge = $('w-temps-badge');
-  const rows = (temps ?? []).filter((t) => t.celsius !== null && t.celsius > 0 && t.celsius < 130);
+  const rows = (temps ?? []).filter((t) => t.celsius !== null && t.celsius > 0 && t.celsius < 130 && !/distance|tjmax/i.test(t.name));
   // CPU and GPU first, then the hottest of the rest.
   const score = (n: string) => (/cpu|package|tctl|tdie/i.test(n) ? 2 : /gpu/i.test(n) ? 1 : 0);
   const pick = [...rows].sort((a, b) => score(b.name) - score(a.name) || b.celsius! - a.celsius!).slice(0, 4);
@@ -6678,6 +6724,18 @@ function moveWidget(id: WidgetId, dir: -1 | 1): void {
   window.setTimeout(() => document.querySelector<HTMLElement>(`.widget[data-widget="${id}"] .w-tools [data-move="${dir}"]`)?.focus(), 30);
 }
 
+/** A clickable list row that also works from the keyboard (Tab to it, Enter or Space), keeping its look. */
+function clickableRow(row: HTMLElement, onActivate: () => void): void {
+  row.tabIndex = 0;
+  row.setAttribute('role', 'button');
+  row.addEventListener('click', onActivate);
+  row.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    onActivate();
+  });
+}
+
 function renderWidgets(): void {
   if (page !== 'dashboard') return;
   const on = new Set(widgetOrder());
@@ -6691,7 +6749,7 @@ function renderWidgets(): void {
       ...(hr.issues.length
         ? hr.issues.slice(0, 4).map((i) => {
             const li = el('li', { class: i.sev }, el('span', { class: 'dot', 'aria-hidden': 'true' }), el('span', { text: i.text }));
-            li.addEventListener('click', () => navigate(i.nav));
+            clickableRow(li, () => navigate(i.nav));
             return li;
           })
         : [el('li', { class: 'good' }, el('span', { class: 'dot', 'aria-hidden': 'true' }), el('span', { text: hr.score === null ? 'Checking your PC…' : 'Everything looks good' }))]),
@@ -6714,8 +6772,10 @@ function renderWidgets(): void {
     $('w-security-list').replaceChildren(
       ...(s?.error ? [el('li', { text: s.error })] : rows.map(([k, ok, v]) => el('li', { class: ok === null ? '' : ok ? 'good' : 'bad' }, el('span', { class: 'dot', 'aria-hidden': 'true' }), el('span', { text: k }), el('b', { text: v })))),
     );
-    $<HTMLButtonElement>('w-security-scan').disabled = secView?.scan.running === true;
-    $('w-security-scan').textContent = secView?.scan.running ? 'Scanning…' : 'Quick scan';
+    // scanActive also covers a scan started before the security state (secView) has loaded.
+    const scanning = scanActive || secView?.scan.running === true;
+    $<HTMLButtonElement>('w-security-scan').disabled = scanning;
+    $('w-security-scan').textContent = scanning ? 'Scanning…' : 'Quick scan';
   }
   if (on.has('storage')) {
     const drives = optSnap?.drives ?? [];
@@ -7053,7 +7113,7 @@ function renderOptimize(): void {
   $('opt-issues').replaceChildren(
     ...hr.issues.slice(0, 5).map((i) => {
       const li = el('li', { class: i.sev }, el('span', { class: 'dot', 'aria-hidden': 'true' }), el('span', { text: i.text }));
-      if (i.nav !== 'optimize') li.addEventListener('click', () => navigate(i.nav));
+      if (i.nav !== 'optimize') clickableRow(li, () => navigate(i.nav));
       return li;
     }),
   );
@@ -7123,6 +7183,8 @@ function updateCleanTotal(): void {
 }
 
 async function doClean(ids: string[], confirm = true): Promise<CleanResult | null> {
+  // confirm=true: a standalone Clean that owns optBusy/optStop. confirm=false: a step of optimizeAll, which owns them.
+  if (confirm && optBusy) return null;
   const o = optSnap!;
   const cats = o.categories.filter((c) => ids.includes(c.id));
   if (confirm) {
@@ -7133,7 +7195,7 @@ async function doClean(ids: string[], confirm = true): Promise<CleanResult | nul
       { label: 'Clean', kind: 'primary', value: 'ok', id: 'dialog-ok' },
       { label: 'Cancel', value: 'cancel' },
     ]);
-    if (r !== 'ok') return null;
+    if (r !== 'ok' || optBusy) return null;
   }
   optBusy = true;
   if (confirm) optStop = false;
@@ -7141,8 +7203,10 @@ async function doClean(ids: string[], confirm = true): Promise<CleanResult | nul
   showOptStop(true);
   $('opt-clean-btn').textContent = 'Cleaning…';
   const r = await run(api.optimize.clean(ids));
-  optBusy = false;
-  if (confirm) showOptStop(false);
+  if (confirm) {
+    optBusy = false;
+    showOptStop(false);
+  }
   if (r) optSnap = r.snapshot;
   renderOptimize();
   if (r) toast(`${r.result.cancelled ? 'Stopped. ' : ''}${r.result.dryRun ? 'Test mode: would free' : 'Freed'} ${fmtBytes(r.result.freedBytes)} (${r.result.removedFiles.toLocaleString()} files${r.result.skippedFiles ? `, ${r.result.skippedFiles} in use skipped` : ''})`, r.result.cancelled ? 'info' : 'success');
@@ -7150,7 +7214,7 @@ async function doClean(ids: string[], confirm = true): Promise<CleanResult | nul
 }
 
 async function optimizeAll(): Promise<void> {
-  if (!optSnap) return;
+  if (!optSnap || optBusy) return;
   const boost = $<HTMLInputElement>('opt-include-boost').checked;
   const deep = $<HTMLInputElement>('opt-include-deep').checked;
   const safe = optSnap.categories.filter((c) => c.safe && !c.admin);
@@ -7159,9 +7223,10 @@ async function optimizeAll(): Promise<void> {
     { label: 'Optimize', kind: 'primary', value: 'ok', id: 'dialog-ok' },
     { label: 'Cancel', value: 'cancel' },
   ]);
-  if (ok !== 'ok') return;
+  if (ok !== 'ok' || optBusy) return;
   optBusy = true;
   optStop = false;
+  renderOptimize();
   showOptStop(true);
   const go = $('opt-go');
   go.classList.add('working');
@@ -7172,7 +7237,6 @@ async function optimizeAll(): Promise<void> {
   if (!optStop) {
     go.querySelector('span')!.textContent = 'Cleaning…';
     const res = await doClean(optSnap.categories.filter((c) => c.safe && !c.admin).map((c) => c.id), false);
-    optBusy = true;
     if (res) {
       report.push(`${res.dryRun ? 'Would free' : 'Deleted'} ${fmtBytes(res.freedBytes)} of junk (${res.removedFiles.toLocaleString()} files${res.skippedFiles ? `; ${res.skippedFiles.toLocaleString()} in use were skipped` : ''})`);
       const after = systemDrive(optSnap);
@@ -7466,6 +7530,7 @@ function watchScan(): void {
   scanPoll = window.setInterval(async () => {
     const r = await api.security.scanState();
     if (!r.ok) return;
+    scanActive = r.data.running;
     if (secView) secView = { ...secView, scan: r.data };
     if (page === 'security') renderScan(r.data);
     if (page === 'dashboard') renderWidgets();
@@ -7480,8 +7545,15 @@ function watchScan(): void {
 }
 
 async function startScan(kind: 'quick' | 'full' | 'custom'): Promise<void> {
+  if (scanActive) return;
+  scanActive = true;
+  if (page === 'dashboard') renderWidgets();
   const r = await run(api.security.scan(kind));
-  if (!r) return;
+  scanActive = r?.running === true;
+  if (!r) {
+    if (page === 'dashboard') renderWidgets();
+    return;
+  }
   if (secView) secView = { ...secView, scan: r };
   if (page === 'security') renderScan(r);
   if (page === 'dashboard') renderWidgets();
@@ -7681,11 +7753,19 @@ async function offlineScan(): Promise<void> {
 }
 
 function wireHunt(): void {
-  $('hunt-go').addEventListener('click', async () => {
-    const r = await run(huntSt?.running ? api.hunt.cancel() : api.hunt.start());
-    if (r) {
-      huntSt = r;
-      renderHunt();
+  const go = $<HTMLButtonElement>('hunt-go');
+  go.addEventListener('click', async () => {
+    // A double-click must not start (or start then cancel) the hunt twice.
+    if (go.disabled) return;
+    go.disabled = true;
+    try {
+      const r = await run(huntSt?.running ? api.hunt.cancel() : api.hunt.start());
+      if (r) {
+        huntSt = r;
+        renderHunt();
+      }
+    } finally {
+      go.disabled = false;
     }
   });
   api.hunt.onChanged((s) => {
@@ -7779,17 +7859,25 @@ function renderBig(): void {
           'div',
           { class: 'row-actions' },
           button('Show', 'small', () => void run(api.files.reveal(f.id))),
-          button('Remove', 'small', async () => {
-            const r = await run(api.files.trash(f.id), `${f.name} moved to the Recycle Bin`);
-            if (r) {
-              bigList = r.files;
-              renderBig();
-            }
-          }),
+          removeBigButton(f),
         ),
       ),
     ),
   );
+}
+
+function removeBigButton(f: BigFile): HTMLButtonElement {
+  const b = button('Remove', 'small', async () => {
+    // Disabled while pending: a second click would try to trash a file that is already gone.
+    if (b.disabled) return;
+    b.disabled = true;
+    const r = await run(api.files.trash(f.id), `${f.name} moved to the Recycle Bin`);
+    if (r) {
+      bigList = r.files;
+      renderBig();
+    } else b.disabled = false;
+  });
+  return b;
 }
 
 function wireExtras(): void {
@@ -7883,13 +7971,17 @@ function onSpeedProgress(p: SpeedProgress): void {
   if (p.phase === 'done') {
     void (async () => {
       const r = await api.speed.state();
-      if (!r.ok) return;
+      if (!r.ok) {
+        setSpeedRunning(false);
+        restoreSpeedView();
+        return;
+      }
       speedState = r.data;
       setSpeedRunning(false);
-      if (r.data.error) {
-        toast(r.data.error, 'warning');
-        gauge(null, 'Mbps', 'Ready');
-      } else if (r.data.last) {
+      if (r.data.error || !r.data.last) {
+        if (r.data.error) toast(r.data.error, 'warning');
+        restoreSpeedView();
+      } else {
         renderSpeedResult(r.data.last);
         gauge(r.data.last.downMbps, 'Mbps', 'Download');
         toast(`Speed test: ${fmtNum(r.data.last.downMbps)} down / ${fmtNum(r.data.last.upMbps)} up · score ${r.data.last.score}`, 'success');
@@ -7919,7 +8011,22 @@ async function startSpeed(): Promise<void> {
   gauge(null, 'ms', 'Ping');
   setSpeedRunning(true);
   const r = await run(api.speed.start());
-  if (!r) setSpeedRunning(false);
+  if (!r) {
+    setSpeedRunning(false);
+    restoreSpeedView();
+  }
+}
+
+/** After a failed or cancelled test: put back the previous result (or the empty state) instead of leaving "Testing…". */
+function restoreSpeedView(): void {
+  const last = speedState?.last ?? null;
+  renderSpeedResult(last);
+  if (!last) {
+    $('sp-grade').textContent = '—';
+    $('sp-grade').className = '';
+    $('sp-verdict').textContent = 'Run a test to get your score.';
+  }
+  gauge(last?.downMbps ?? null, 'Mbps', last ? 'Download' : 'Ready');
 }
 
 // ----- Ethernet & Wi-Fi check: live view while it runs, then the report -----

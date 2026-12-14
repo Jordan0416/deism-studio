@@ -156,10 +156,21 @@ export const CONTROL_CHARS = new RegExp(
   'g',
 );
 
-/** Strip control characters so text can never break out of a comment line. */
+/**
+ * Make text safe for a comment line in the generated file. The file is written one byte
+ * per character (latin1), so anything above U+00FF would lose its high byte: U+010A would
+ * become a real line break and let a name add filter lines. Keep plain ASCII only
+ * (curly quotes and dashes become their plain forms, anything else "?").
+ */
 export function sanitizeCommentText(s: string): string {
-  // eslint-disable-next-line no-control-regex
-  return s.replace(CONTROL_CHARS, ' ').slice(0, 80).trim();
+  return s
+    .replace(CONTROL_CHARS, ' ')
+    .replace(/[‘’‚′]/g, "'")
+    .replace(/[“”„″]/g, '"')
+    .replace(/[‐-―]/g, '-')
+    .replace(/[^\x20-\x7e]/g, '?')
+    .slice(0, 80)
+    .trim();
 }
 
 export const GENERATED_HEADER = '# Deism Studio generated file. Managed by Deism Studio - manual edits here will be overwritten.';

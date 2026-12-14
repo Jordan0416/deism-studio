@@ -21,6 +21,8 @@ export class Updater {
   /** A copy that wasn't installed: updates run the setup program instead. */
   private manual = false;
   private manualRelease: LatestRelease | null = null;
+  /** An update was downloaded and waits to be installed. */
+  private downloaded = false;
 
   constructor(
     private readonly onStatus: (s: UpdateStatus) => void,
@@ -75,7 +77,10 @@ export class Updater {
     autoUpdater.autoDownload = true;
     autoUpdater.autoInstallOnAppQuit = true;
     autoUpdater.allowPrerelease = false;
-    autoUpdater.on('checking-for-update', () => this.set({ state: 'checking', error: null }));
+    // Once an update is downloaded it stays ready: later checks (every 6 hours) must not hide it.
+    autoUpdater.on('checking-for-update', () => {
+      if (!this.downloaded) this.set({ state: 'checking', error: null });
+    });
     autoUpdater.on('update-available', (i) => {
       const atLaunch = this.launchPhase && this.launchEnabled() && !this.skipped;
       this.launchPhase = false;
@@ -83,17 +88,19 @@ export class Updater {
     });
     autoUpdater.on('update-not-available', () => {
       this.launchPhase = false;
-      this.set({ state: 'up-to-date', checkedAt: new Date().toISOString(), atLaunch: false });
+      if (!this.downloaded) this.set({ state: 'up-to-date', checkedAt: new Date().toISOString(), atLaunch: false });
     });
     autoUpdater.on('download-progress', (p) => this.set({ state: 'downloading', progress: Math.round(p.percent) }));
     autoUpdater.on('update-downloaded', (i) => {
+      this.downloaded = true;
       this.set({ state: 'ready', version: i.version, progress: 100, checkedAt: new Date().toISOString() });
       // Launch update: install silently and reopen on the new version.
       if (this.status.atLaunch && !this.skipped) setTimeout(() => this.installNow(), 900);
     });
     autoUpdater.on('error', (e) => {
       this.launchPhase = false;
-      this.set({ state: 'error', error: e?.message?.split('\n')[0] ?? 'Update check failed', atLaunch: false });
+      if (this.downloaded) this.set({ state: 'ready', progress: 100, error: null });
+      else this.set({ state: 'error', error: e?.message?.split('\n')[0] ?? 'Update check failed', atLaunch: false });
     });
     // A slow check must never hold up opening the app.
     setTimeout(() => (this.launchPhase = false), 8000).unref();
@@ -107,7 +114,8 @@ export class Updater {
     try {
       await this.updater.checkForUpdates();
     } catch (e) {
-      this.set({ state: 'error', error: e instanceof Error ? e.message.split('\n')[0] : 'Update check failed' });
+      if (this.downloaded) this.set({ state: 'ready', progress: 100, error: null });
+      else this.set({ state: 'error', error: e instanceof Error ? e.message.split('\n')[0] : 'Update check failed' });
     }
     return this.get();
   }
@@ -125,7 +133,7 @@ export class Updater {
       return;
     }
     // Silent install keeps the chosen folder; the app reopens afterwards.
-    if (this.updater && this.status.state === 'ready') this.updater.quitAndInstall(true, true);
+    if (this.updater && (this.downloaded || this.status.state === 'ready')) this.updater.quitAndInstall(true, true);
   }
 
   private async manualCheck(): Promise<UpdateStatus> {
@@ -149,8 +157,13 @@ export class Updater {
     this.set({ state: 'downloading', progress: 0, error: null });
     try {
       const file = await downloadInstaller(rel, path.join(os.tmpdir(), 'deism-studio', 'update'), (pct) => this.set({ progress: pct }));
+      // Only close once the installer really started (it may need admin rights, or be blocked).
+      await new Promise<void>((resolve, reject) => {
+        const p = spawn('cmd.exe', ['/d /c start "" "' + file + '"'], { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true });
+        p.once('error', reject);
+        p.once('exit', (code) => (code === 0 ? resolve() : reject(new Error('The installer couldn’t be started.'))));
+      });
       this.set({ state: 'ready', progress: 100 });
-      spawn(file, [], { detached: true, stdio: 'ignore' }).unref();
       setTimeout(() => app.quit(), 800);
     } catch (e) {
       this.set({ state: 'available', progress: null, error: e instanceof Error ? e.message : 'Download failed' });
