@@ -169,7 +169,7 @@ export class Store {
       curve: cloneCurve(this.data.curve),
       userPresets: this.data.userPresets.map((p) => ({ ...p, curve: cloneCurve(p.curve) })),
       settings: { ...this.data.settings, dashWidgets: [...this.data.settings.dashWidgets], wideWidgets: [...this.data.settings.wideWidgets], overlayItems: [...this.data.settings.overlayItems] },
-      gameProfiles: this.data.gameProfiles.map((g) => ({ ...g, exes: [...g.exes], rgb: { ...g.rgb }, display: { ...g.display } })),
+      gameProfiles: this.data.gameProfiles.map((g) => ({ ...g, exes: [...g.exes], rgb: { ...g.rgb }, display: { ...g.display }, resolution: { ...g.resolution } })),
     };
   }
 

@@ -6,7 +6,7 @@
 import { existsSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { buildGammaRamp, hexToRgb, isNeutralColor, networkRecommendations, parseDisplayColor, recommendations, vibranceToLevel } from '../../shared/system';
+import { aspectLabel, buildGammaRamp, hexToRgb, isNeutralColor, networkRecommendations, parseDisplayColor, recommendations, screenModeList, vibranceToLevel } from '../../shared/system';
 import {
   type DisplayColor,
   NEUTRAL_COLOR,
@@ -15,8 +15,10 @@ import {
   type PcSpecs,
   type PingResult,
   type PowerPlanChoice,
+  type ProfileResolution,
   type RgbDevice,
   type RgbStatus,
+  type ScreenModes,
   type SystemSnapshot,
   type TweakId,
   type TweakState,
@@ -205,6 +207,8 @@ interface PersistedSystem {
   rgbAuto: boolean;
   /** What the user switched each tweak to; re-applied on start if Windows reset it. */
   chosen: Partial<Record<TweakId, boolean>>;
+  /** Display a game profile switched to another resolution; put back on the next start if Deism Studio closed mid-game. */
+  screenChanged: string | null;
 }
 
 /**
@@ -223,7 +227,7 @@ export function isCalibrationRamp(r: Uint16Array): boolean {
   return true;
 }
 
-const EMPTY_STATE = (): PersistedSystem => ({ originals: {}, originalPlan: null, baseColor: null, origVibrance: null, origHue: null, lighting: { ...DEFAULT_LIGHTING, devices: {} }, rgbAuto: false, chosen: {} });
+const EMPTY_STATE = (): PersistedSystem => ({ originals: {}, originalPlan: null, baseColor: null, origVibrance: null, origHue: null, lighting: { ...DEFAULT_LIGHTING, devices: {} }, rgbAuto: false, chosen: {}, screenChanged: null });
 const TWEAK_ID_LIST: readonly TweakId[] = TWEAKS.map((t) => t.id);
 const boolMap = (v: unknown): Partial<Record<TweakId, boolean>> => {
   const out: Partial<Record<TweakId, boolean>> = {};
@@ -301,6 +305,7 @@ export class SystemService {
         lighting: loadLighting(o as Record<string, unknown>),
         rgbAuto: o.rgbAuto === true,
         chosen: boolMap(o.chosen),
+        screenChanged: typeof o.screenChanged === 'string' && /^[\w\\.-]{1,64}$/.test(o.screenChanged) ? o.screenChanged : null,
       };
     } catch {
       /* first run */
@@ -551,6 +556,14 @@ export class SystemService {
 
   /** On start: re-apply what the user turned on (Windows updates sometimes reset these). */
   async startup(boost: boolean): Promise<void> {
+    // Deism Studio closed while a game profile had changed the resolution: put the screen back.
+    if (this.state.screenChanged) {
+      try {
+        this.restoreResolution();
+      } catch {
+        /* display unavailable */
+      }
+    }
     if (!this.opts.allow()) return;
     if (boost && !(await this.boostActive())) await this.setBoost(true).catch(() => undefined);
     await this.reapplyChosen().catch(() => 0);
@@ -665,6 +678,59 @@ export class SystemService {
   restoreBaseColor(): void {
     if (this.state.baseColor && this.opts.allow()) this.applyColor(this.state.baseColor);
     else this.resetColor(false);
+  }
+
+  // ----- resolution while playing --------------------------------------------------
+
+  /** The screen games run on: the main display. */
+  private mainDisplay() {
+    const all = this.backend.displays();
+    return all.find((d) => d.primary) ?? all[0] ?? null;
+  }
+
+  screenModes(): ScreenModes {
+    const d = this.mainDisplay();
+    if (!d) return { display: null, current: null, modes: [], dryRun: this.backend.dryRun };
+    const modes = screenModeList(this.backend.screenModes(d.device));
+    return { display: d.name, current: { width: d.width, height: d.height, hz: d.refreshHz }, modes, dryRun: this.backend.dryRun };
+  }
+
+  /**
+   * Switch the main screen to a profile's resolution at the highest refresh rate it
+   * offers there. Temporary: a restart always puts the screen back. Returns a note
+   * when the driver wouldn't take the stretch request.
+   */
+  applyResolution(r: ProfileResolution): { note: string | null } {
+    this.requireAllow();
+    const d = this.mainDisplay();
+    if (!d) throw new AppError('VALIDATION', 'No screen found');
+    const mode = screenModeList(this.backend.screenModes(d.device)).find((m) => m.width === r.width && m.height === r.height);
+    if (!mode) {
+      throw new AppError('VALIDATION', `${d.name} doesn't offer ${r.width}×${r.height}. Add it as a custom resolution in NVIDIA Control Panel (Change resolution → Customize) or AMD Software (Display → Custom Resolutions), then pick it again`);
+    }
+    // Remember before changing, so a crash mid-game still gets the screen put back on the next start.
+    if (this.state.screenChanged !== d.device) {
+      this.state.screenChanged = d.device;
+      this.saveSoon();
+    }
+    const res = this.backend.setScreenMode(d.device, { width: mode.width, height: mode.height, hz: mode.maxHz, stretch: r.stretch });
+    if (res.code !== 0) {
+      this.restoreResolution();
+      throw new AppError('IO_ERROR', `Windows refused ${r.width}×${r.height} (code ${res.code})`);
+    }
+    const note = r.stretch && !res.stretched && aspectLabel(mode.width, mode.height) !== aspectLabel(d.width, d.height)
+      ? 'your graphics driver chose the scaling, so the picture may have black bars. Set scaling to Full-screen in NVIDIA Control Panel (Adjust desktop size and position, "Perform scaling on: GPU") or turn on GPU Scaling with Full panel in AMD Software'
+      : null;
+    return { note };
+  }
+
+  /** Back to the resolution saved in Windows' display settings. */
+  restoreResolution(): void {
+    const dev = this.state.screenChanged;
+    if (!dev) return;
+    this.backend.resetScreenMode(dev);
+    this.state.screenChanged = null;
+    this.saveSoon();
   }
 
   get colorChanged(): boolean {

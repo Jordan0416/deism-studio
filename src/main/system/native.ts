@@ -1,6 +1,7 @@
 /**
  * Thin, typed Win32 bindings via koffi (no compiler, no admin, no drivers):
  *  - display enumeration and refresh rates (EnumDisplayDevices/EnumDisplaySettings)
+ *  - temporary resolution changes for game profiles (ChangeDisplaySettingsEx, CDS_FULLSCREEN)
  *  - gamma ramps (Get/SetDeviceGammaRamp) for screen colour
  *  - mouse acceleration (SystemParametersInfo SPI_GET/SETMOUSE)
  *  - NVIDIA digital vibrance via nvapi64.dll (present with NVIDIA drivers)
@@ -36,7 +37,11 @@ function win(): Record<string, any> | null {
       dmSize: 'uint16',
       dmDriverExtra: 'uint16',
       dmFields: 'uint32',
-      u1: k.array('uint8', 16),
+      // The display half of DEVMODE's union: dmPosition, dmDisplayOrientation, dmDisplayFixedOutput.
+      dmPositionX: 'int32',
+      dmPositionY: 'int32',
+      dmDisplayOrientation: 'uint32',
+      dmDisplayFixedOutput: 'uint32',
       dmColor: 'int16',
       dmDuplex: 'int16',
       dmYResolution: 'int16',
@@ -65,6 +70,7 @@ function win(): Record<string, any> | null {
       DEVMODEW,
       EnumDisplayDevicesW: user32.func('bool __stdcall EnumDisplayDevicesW(str16 lpDevice, uint32 iDevNum, _Inout_ DS_DISPLAY_DEVICEW *dd, uint32 flags)'),
       EnumDisplaySettingsW: user32.func('bool __stdcall EnumDisplaySettingsW(str16 name, uint32 mode, _Inout_ DS_DEVMODEW *dm)'),
+      ChangeDisplaySettingsExW: user32.func('int32 __stdcall ChangeDisplaySettingsExW(str16 name, DS_DEVMODEW *dm, void *hwnd, uint32 flags, void *param)'),
       SystemParametersInfoW: user32.func('bool __stdcall SystemParametersInfoW(uint32 action, uint32 param, _Inout_ int32_t *pv, uint32 winIni)'),
       CreateDCW: gdi32.func('void * __stdcall CreateDCW(str16 driver, str16 device, str16 port, void *pdm)'),
       DeleteDC: gdi32.func('bool __stdcall DeleteDC(void *hdc)'),
@@ -153,6 +159,72 @@ export function listDisplays(): DisplayInfo[] {
     });
   }
   return out;
+}
+
+// ----- display mode (resolution while playing) ---------------------------------
+
+const DM_PELSWIDTH = 0x80000;
+const DM_PELSHEIGHT = 0x100000;
+const DM_DISPLAYFREQUENCY = 0x400000;
+const DM_DISPLAYFIXEDOUTPUT = 0x20000000;
+const DMDFO_STRETCH = 1;
+const CDS_TEST = 0x2;
+/** Temporary: not saved to Windows' display settings, so a restart or sign-out always puts the screen back. */
+const CDS_FULLSCREEN = 0x4;
+
+/** Every mode a display offers (32-bit colour), as reported by the driver. Read-only. */
+export function displayModes(device: string): { width: number; height: number; hz: number }[] {
+  const a = win();
+  if (!a) return [];
+  const out: { width: number; height: number; hz: number }[] = [];
+  for (let m = 0; m < 4000; m++) {
+    const dm: any = { dmSize: k!.sizeof(a.DEVMODEW) };
+    if (!a.EnumDisplaySettingsW(device, m, dm)) break;
+    if (dm.dmBitsPerPel === 32 || dm.dmBitsPerPel === 0) out.push({ width: dm.dmPelsWidth, height: dm.dmPelsHeight, hz: dm.dmDisplayFrequency });
+  }
+  return out;
+}
+
+/**
+ * Switch a display to width×height at `hz`, temporarily (CDS_FULLSCREEN). With `stretch`
+ * the driver is asked to stretch the picture to fill the screen; a driver that refuses
+ * that gets the mode without it. With `test` nothing changes: Windows only says whether it would work.
+ * Returns the DISP_CHANGE code (0 = done) and whether the stretch request went with it.
+ */
+export function setDisplayMode(device: string, m: { width: number; height: number; hz: number; stretch: boolean }, test = false): { code: number; stretched: boolean } {
+  const a = win();
+  if (!a) return { code: -1, stretched: false };
+  const attempt = (stretch: boolean, flags: number): number => {
+    const dm: any = { dmSize: k!.sizeof(a.DEVMODEW) };
+    if (!a.EnumDisplaySettingsW(device, ENUM_CURRENT, dm)) return -1;
+    dm.dmPelsWidth = m.width;
+    dm.dmPelsHeight = m.height;
+    dm.dmDisplayFrequency = m.hz;
+    dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY | (stretch ? DM_DISPLAYFIXEDOUTPUT : 0);
+    if (stretch) dm.dmDisplayFixedOutput = DMDFO_STRETCH;
+    return a.ChangeDisplaySettingsExW(device, dm, null, flags, null) as number;
+  };
+  // Check first, so a mode the driver refuses never blanks the screen.
+  let stretched = m.stretch && attempt(true, CDS_TEST) === 0;
+  if (!stretched) {
+    const code = attempt(false, CDS_TEST);
+    if (code !== 0 || test) return { code, stretched: false };
+  } else if (test) {
+    return { code: 0, stretched: true };
+  }
+  const code = attempt(stretched, CDS_FULLSCREEN);
+  if (code !== 0 && stretched) {
+    stretched = false;
+    return { code: attempt(false, CDS_FULLSCREEN), stretched };
+  }
+  return { code, stretched };
+}
+
+/** Put a display back to the mode saved in Windows' display settings (undoes setDisplayMode). */
+export function resetDisplayMode(device: string): boolean {
+  const a = win();
+  if (!a) return false;
+  return a.ChangeDisplaySettingsExW(device, null, null, 0, null) === 0;
 }
 
 function withDc<T>(device: string, fn: (hdc: unknown) => T): T | null {

@@ -413,8 +413,28 @@ export interface GameProfile {
   rgb: { enabled: boolean; color: string };
   display: { enabled: boolean } & DisplayColor;
   powerPlan: PowerPlanChoice;
+  /** Main-screen resolution while the game runs (e.g. stretched 1440×1080), put back when it closes. */
+  resolution: ProfileResolution;
   /** Steam app id, used for the profile picture. */
   steamAppId: number | null;
+}
+
+export interface ProfileResolution {
+  enabled: boolean;
+  width: number;
+  height: number;
+  /** Ask the graphics driver to stretch the picture to fill the screen (no black bars). */
+  stretch: boolean;
+}
+
+/** The main screen's resolutions, for the profile's Resolution tab. */
+export interface ScreenModes {
+  /** Name of the main screen, or null when none was found. */
+  display: string | null;
+  current: { width: number; height: number; hz: number } | null;
+  /** Every resolution the screen offers, largest first, with its highest refresh rate. */
+  modes: { width: number; height: number; maxHz: number }[];
+  dryRun: boolean;
 }
 
 /** What Gaming Boost is doing right now (beyond the Windows switches). */

@@ -407,6 +407,7 @@ describe('game setups and codes, end to end (dry run)', () => {
     rgb: { enabled: false, color: '#5ee1ff' },
     display: { enabled: false, ...NEUTRAL_COLOR },
     powerPlan: 'unchanged',
+    resolution: { enabled: false, width: 1440, height: 1080, stretch: true },
     steamAppId: null,
   };
 

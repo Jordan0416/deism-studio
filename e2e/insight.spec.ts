@@ -172,6 +172,47 @@ test('per-game graphics panel: NVIDIA profile, frame cap and CPU priority', asyn
   expect(await display()).toMatchObject({ enabled: false, brightness: 0, hue: null, vibrance: null });
 });
 
+test('per-game resolution: a stretched resolution is picked, saved with the profile and shown on the card', async () => {
+  const dlg = page.locator('#dialog');
+  const card = () => page.locator('.card.profile', { hasText: 'CS2' });
+  await card().getByRole('button', { name: 'Settings…' }).click();
+  await expect(dlg).toBeVisible();
+  await dlg.locator('#gs-tab-screen').click();
+  await expect(dlg.locator('#nvg-res-on')).not.toBeChecked();
+  await expect(dlg.locator('#nvg-res-stretch')).toBeChecked();
+  // Test mode lists this PC's real modes (changes stay simulated); pick the smallest offered.
+  const options = await dlg.locator('#nvg-res option').evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value));
+  if (!options.length) {
+    await dlg.getByRole('button', { name: 'Cancel' }).click();
+    test.skip(true, 'this machine reports no display modes');
+    return;
+  }
+  const pick = options[options.length - 1]!;
+  const [w, h] = pick.split('x').map(Number);
+  await dlg.locator('#nvg-res').selectOption(pick);
+  await expect(dlg.locator('#nvg-res-on')).toBeChecked();
+  await expect(dlg.locator('#gs-tab-screen .gs-count')).toHaveText('1');
+  await expect(dlg.locator('#nvg-changes')).toContainText(`${w} × ${h}, stretched`);
+  await expect(dlg.locator('#nvg-res-note')).toBeHidden();
+  await page.waitForTimeout(400); // let the switch finish sliding
+  await page.screenshot({ path: path.join(ART, 'game-resolution.png') });
+  await page.locator('#dialog-ok').click();
+  await expect(page.locator('.toast', { hasText: 'CS2: settings saved' })).toBeVisible();
+  const saved = await page.evaluate(async () => ((await window.deism.games.state()) as unknown as { data: { profiles: { name: string; resolution: unknown }[] } }).data.profiles.find((p) => p.name === 'CS2')!.resolution);
+  expect(saved).toEqual({ enabled: true, width: w, height: h, stretch: true });
+  await expect(card().locator('.chip', { hasText: `${w}×${h} stretched` })).toBeVisible();
+
+  // Reopen: still on; switching it off is one change.
+  await card().getByRole('button', { name: 'Settings…' }).click();
+  await dlg.locator('#gs-tab-screen').click();
+  await expect(dlg.locator('#nvg-res-on')).toBeChecked();
+  await expect(dlg.locator('#nvg-res')).toHaveValue(pick);
+  await dlg.locator('#nvg-res-on').click();
+  await expect(dlg.locator('#nvg-changes')).toContainText('Off');
+  await page.locator('#dialog-ok').click();
+  await expect(card().locator('.chip', { hasText: 'stretched' })).toHaveCount(0);
+});
+
 test('an error on screen is reported to the notification list', async () => {
   await page.evaluate(() => window.setTimeout(() => { throw new Error('e2e boom'); }, 0));
   await expect(page.locator('.toast', { hasText: 'Something went wrong on this screen' })).toBeVisible();

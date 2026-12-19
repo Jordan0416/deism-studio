@@ -1,12 +1,12 @@
 /**
  * Game profiles: watches running processes and, when a profiled game starts,
- * applies its EQ preset, power plan, screen colour and RGB. When the game
+ * applies its EQ preset, power plan, resolution, screen colour and RGB. When the game
  * exits (or "Stop" is pressed) everything is put back the way it was.
  */
 import { randomBytes } from 'node:crypto';
 import type { EqCurve } from '../../shared/eq';
 import { parseGameProfile } from '../../shared/system';
-import type { DetectedGame, GameProfile, GamesSnapshot, Notice } from '../../shared/types';
+import type { DetectedGame, GameProfile, GamesSnapshot, Notice, ScreenModes } from '../../shared/types';
 import type { Store } from '../store';
 import type { SystemService } from '../system/service';
 
@@ -20,7 +20,7 @@ interface Active {
   profileId: string;
   reason: 'game' | 'manual';
   game: string | null;
-  before: { eq: { curve: EqCurve; activePresetId: string | null }; plan: string | null; planChanged: boolean; color: boolean; rgb: boolean };
+  before: { eq: { curve: EqCurve; activePresetId: string | null }; plan: string | null; planChanged: boolean; screen: boolean; color: boolean; rgb: boolean };
 }
 
 export class GameManager {
@@ -104,11 +104,28 @@ export class GameManager {
     if (this.active) await this.deactivate(false);
     const allow = this.store.get().settings.allowSystemChanges;
     const errors: string[] = [];
-    const before: Active['before'] = { eq: this.eq.eqState(), plan: await this.system.activePlan().catch(() => null), planChanged: false, color: false, rgb: false };
+    const before: Active['before'] = { eq: this.eq.eqState(), plan: await this.system.activePlan().catch(() => null), planChanged: false, screen: false, color: false, rgb: false };
     if (p.eqPresetId) await this.eq.applyPreset(p.eqPresetId).catch((e: Error) => errors.push(`EQ: ${e.message}`));
     if (allow) {
       if (p.powerPlan !== 'unchanged') {
         await this.system.applyPlan(p.powerPlan).then(() => (before.planChanged = true), (e: Error) => errors.push(`Power plan: ${e.message}`));
+      }
+      // Resolution first: changing it resets the screen's colour, which is set next.
+      if (p.resolution.enabled) {
+        try {
+          const r = this.system.applyResolution(p.resolution);
+          before.screen = true;
+          if (r.note) errors.push(`Resolution: ${r.note}`);
+        } catch (e) {
+          errors.push(`Resolution: ${(e as Error).message}`);
+        }
+        if (before.screen && !p.display.enabled && this.system.baseColor) {
+          try {
+            this.system.applyColor(this.system.baseColor);
+          } catch {
+            /* display unavailable */
+          }
+        }
       }
       if (p.display.enabled) {
         try {
@@ -127,8 +144,8 @@ export class GameManager {
           errors.push(`RGB: ${(e as Error).message}`);
         }
       }
-    } else if (p.powerPlan !== 'unchanged' || p.display.enabled || p.rgb.enabled) {
-      errors.push('Screen colour, RGB and power plan were skipped because "Allow system changes" is off');
+    } else if (p.powerPlan !== 'unchanged' || p.display.enabled || p.rgb.enabled || p.resolution.enabled) {
+      errors.push('Resolution, screen colour, RGB and power plan were skipped because "Allow system changes" is off');
     }
     this.active = { profileId: p.id, reason, game, before };
     this.notice = errors.length
@@ -143,7 +160,15 @@ export class GameManager {
     this.active = null;
     await this.eq.restoreEq(a.before.eq.curve, a.before.eq.activePresetId).catch(() => undefined);
     if (a.before.planChanged && a.before.plan) await this.system.setPlanGuid(a.before.plan).catch(() => undefined);
-    if (a.before.color) this.system.restoreBaseColor();
+    // Resolution back first: that resets the colour, which is put back after it.
+    if (a.before.screen) {
+      try {
+        this.system.restoreResolution();
+      } catch {
+        /* display unavailable */
+      }
+    }
+    if (a.before.color || (a.before.screen && this.system.baseColor)) this.system.restoreBaseColor();
     if (a.before.rgb) this.system.rgbRestoreBase();
     if (emit) this.opts.onChange();
   }
@@ -184,6 +209,11 @@ export class GameManager {
     await this.store.update((d) => {
       d.gameProfiles = d.gameProfiles.filter((p) => p.id !== id);
     });
+  }
+
+  /** The main screen's resolutions, for a profile's Resolution tab. */
+  screenModes(): ScreenModes {
+    return this.system.screenModes();
   }
 
   detect(): Promise<DetectedGame[]> {

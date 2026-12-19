@@ -197,6 +197,7 @@ const api = {
   games: {
     state: () => call(IPC.gamesState),
     detect: () => call(IPC.gamesDetect),
+    screenModes: () => call(IPC.gamesScreenModes),
     save: (p: unknown) => call(IPC.gamesSave, p),
     remove: (id: string) => call(IPC.gamesDelete, id),
     test: (id: string) => call(IPC.gamesTest, id),

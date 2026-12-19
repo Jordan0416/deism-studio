@@ -631,6 +631,7 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
   const games = hooks.games;
   handle(IPC.gamesState, (a) => (vNone(a), games.snapshot()));
   handle(IPC.gamesDetect, (a) => (vNone(a), games.detect()));
+  handle(IPC.gamesScreenModes, (a) => (vNone(a), games.screenModes()));
   handle(IPC.gamesSave, async (a) => {
     await games.save(a);
     return games.snapshot();

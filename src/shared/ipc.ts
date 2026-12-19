@@ -152,6 +152,7 @@ export const IPC = {
   // games
   gamesState: 'ds:games-state',
   gamesDetect: 'ds:games-detect',
+  gamesScreenModes: 'ds:games-screen-modes',
   gamesSave: 'ds:games-save',
   gamesDelete: 'ds:games-delete',
   gamesTest: 'ds:games-test',

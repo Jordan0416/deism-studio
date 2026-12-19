@@ -34,6 +34,12 @@ export interface SystemBackend {
   /** NVIDIA hue angle per display (0..359), null when unsupported. */
   getHue(): number[] | null;
   setHue(angles: number[]): boolean;
+  /** Every mode a display offers. Read-only. */
+  screenModes(device: string): { width: number; height: number; hz: number }[];
+  /** Temporary resolution change (gone after a restart); code 0 = done. */
+  setScreenMode(device: string, m: { width: number; height: number; hz: number; stretch: boolean }): { code: number; stretched: boolean };
+  /** Back to the resolution saved in Windows' display settings. */
+  resetScreenMode(device: string): boolean;
 }
 
 /** The only registry keys Deism Studio may write (all per-user, HKCU). */
@@ -147,6 +153,15 @@ export class RealBackend implements SystemBackend {
   setHue(angles: number[]): boolean {
     return native.setHueAngles(angles);
   }
+  screenModes(device: string): { width: number; height: number; hz: number }[] {
+    return native.displayModes(device);
+  }
+  setScreenMode(device: string, m: { width: number; height: number; hz: number; stretch: boolean }): { code: number; stretched: boolean } {
+    return native.setDisplayMode(device, m);
+  }
+  resetScreenMode(device: string): boolean {
+    return native.resetDisplayMode(device);
+  }
 }
 
 /** Reads from `base` (if given), records every write in memory instead of applying it. */
@@ -161,7 +176,7 @@ export class DryRunBackend implements SystemBackend {
 
   constructor(
     private readonly base: SystemBackend | null = null,
-    private readonly fake: { plans?: PowerPlan[]; displays?: DisplayInfo[]; vibrance?: { cur: number; max: number }[] | null; hue?: number[] | null } = {},
+    private readonly fake: { plans?: PowerPlan[]; displays?: DisplayInfo[]; vibrance?: { cur: number; max: number }[] | null; hue?: number[] | null; modes?: { width: number; height: number; hz: number }[] } = {},
   ) {}
 
   async regGetDword(key: string, name: string): Promise<number | null> {
@@ -239,6 +254,21 @@ export class DryRunBackend implements SystemBackend {
   setHue(angles: number[]): boolean {
     this.hueNow = [...angles];
     this.writes.push(`hue ${angles.join(',')}`);
+    return true;
+  }
+  /** The mode a profile switched to, per display (in memory only). */
+  readonly screen = new Map<string, { width: number; height: number; hz: number; stretch: boolean }>();
+  screenModes(device: string): { width: number; height: number; hz: number }[] {
+    return this.fake.modes ?? this.base?.screenModes(device) ?? [];
+  }
+  setScreenMode(device: string, m: { width: number; height: number; hz: number; stretch: boolean }): { code: number; stretched: boolean } {
+    this.screen.set(device, { ...m });
+    this.writes.push(`screen ${device} ${m.width}x${m.height}@${m.hz}${m.stretch ? ' stretch' : ''}`);
+    return { code: 0, stretched: m.stretch };
+  }
+  resetScreenMode(device: string): boolean {
+    this.screen.delete(device);
+    this.writes.push(`screen ${device} reset`);
     return true;
   }
 }

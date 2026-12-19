@@ -26,6 +26,7 @@ import {
   round1,
 } from '../shared/eq';
 import type { Preset } from '../shared/presets';
+import { DEFAULT_RESOLUTION, aspectLabel } from '../shared/system';
 import { QUICK_LINKS, displayHost, resolveAddress } from '../shared/browser-url';
 import type { AccessStatus } from '../shared/access';
 import { type BackgroundControl, playIntro, startBackground } from './fx';
@@ -44,6 +45,8 @@ import {
   type ErrorInfo,
   type GameProfile,
   type GamesSnapshot,
+  type ProfileResolution,
+  type ScreenModes,
   type IpcResult,
   BACKGROUNDS,
   type BackgroundStyle,
@@ -213,6 +216,7 @@ interface Api {
   games: {
     state(): R<GamesSnapshot>;
     detect(): R<DetectedGame[]>;
+    screenModes(): R<ScreenModes>;
     save(p: unknown): R<GamesSnapshot>;
     remove(id: string): R<GamesSnapshot>;
     test(id: string): R<GamesSnapshot>;
@@ -3180,7 +3184,7 @@ function setupChips(lib: GameLibraryView, active: string | null, dlg: HTMLDialog
   );
 }
 
-type GsTab = 'graphics' | 'colour' | 'performance' | 'stats' | 'sound' | 'profile' | 'ingame';
+type GsTab = 'graphics' | 'colour' | 'screen' | 'performance' | 'stats' | 'sound' | 'profile' | 'ingame';
 
 /** Profile fields edited in the Settings dialog, kept when a setup is picked (the dialog reopens). */
 interface GsDraft {
@@ -3220,7 +3224,7 @@ function changeSummary(id: string): { el: HTMLElement; set(list: (PendingChange 
  */
 async function openGameSettings(p: GameProfile, opts: { preset?: ResolvedSetup; tab?: GsTab; draft?: GsDraft } = {}): Promise<void> {
   const { preset } = opts;
-  const [r, libR] = await Promise.all([p.exes.length ? api.graphics.game(p.id) : Promise.resolve(null), p.exes.length ? api.games.library(p.id) : Promise.resolve(null)]);
+  const [r, libR, modesR] = await Promise.all([p.exes.length ? api.graphics.game(p.id) : Promise.resolve(null), p.exes.length ? api.games.library(p.id) : Promise.resolve(null), api.games.screenModes()]);
   // A second click while this was loading: the dialog is already up, don't restyle or append to it.
   if (dialogBusy()) return;
   if (r && !r.ok) toast(r.error.message, 'error');
@@ -3311,6 +3315,67 @@ async function openGameSettings(p: GameProfile, opts: { preset?: ResolvedSetup; 
     })),
   );
   colorOn.addEventListener('change', () => refresh());
+
+  // --- Resolution while playing (stretched resolution), on the main screen
+  const sm: ScreenModes | null = modesR.ok ? modesR.data : null;
+  const modes = sm?.modes ?? [];
+  const offered = (w: number, h: number) => modes.some((m) => m.width === w && m.height === h);
+  const res: ProfileResolution = { ...p.resolution };
+  if (!res.enabled && !offered(res.width, res.height)) {
+    // Not set up yet and 1440×1080 isn't offered: start from the 4:3 mode closest to the screen's height.
+    const h = sm?.current?.height ?? 1080;
+    const fourThree = modes.filter((m) => aspectLabel(m.width, m.height) === '4:3').sort((a, b) => Math.abs(a.height - h) - Math.abs(b.height - h))[0];
+    if (fourThree) Object.assign(res, { width: fourThree.width, height: fourThree.height });
+  }
+  const resOn = el('input', { type: 'checkbox', role: 'switch', class: 'switch', id: 'nvg-res-on', 'aria-label': `Change the resolution while ${p.name} runs` });
+  resOn.checked = res.enabled;
+  const resSel = el('select', { id: 'nvg-res', 'aria-label': 'Resolution while playing' });
+  const modeText = (w: number, h: number, hz: number | null, now: boolean) => `${w} × ${h} (${aspectLabel(w, h)})${hz ? ` · up to ${hz} Hz` : ''}${now ? ' · your screen now' : ''}`;
+  for (const m of modes) resSel.append(el('option', { value: `${m.width}x${m.height}`, text: modeText(m.width, m.height, m.maxHz, sm?.current?.width === m.width && sm?.current?.height === m.height) }));
+  // A saved resolution this screen doesn't list stays visible, marked.
+  if (!offered(res.width, res.height)) resSel.prepend(el('option', { value: `${res.width}x${res.height}`, text: `${modeText(res.width, res.height, null, false)} · not offered by this screen` }));
+  resSel.value = `${res.width}x${res.height}`;
+  const resStretch = el('input', { type: 'checkbox', role: 'switch', class: 'switch', id: 'nvg-res-stretch', 'aria-label': 'Stretch to fill the screen' });
+  resStretch.checked = res.stretch;
+  const resNote = el('p', { class: 'gs-note small', id: 'nvg-res-note' });
+  const showResNote = () => {
+    resNote.textContent = offered(res.width, res.height)
+      ? ''
+      : `${sm?.display ?? 'Your screen'} doesn't offer ${res.width} × ${res.height}. Add it as a custom resolution in NVIDIA Control Panel (Change resolution → Customize) or AMD Software (Display → Custom Resolutions), then open this again.`;
+    resNote.hidden = !resNote.textContent;
+  };
+  const updRes = () => {
+    const [w, h] = resSel.value.split('x').map(Number);
+    res.width = w!;
+    res.height = h!;
+    res.enabled = resOn.checked;
+    res.stretch = resStretch.checked;
+    showResNote();
+    refresh();
+  };
+  resSel.addEventListener('change', () => {
+    resOn.checked = true;
+    updRes();
+  });
+  resOn.addEventListener('change', updRes);
+  resStretch.addEventListener('change', updRes);
+  showResNote();
+  const resPane = el(
+    'section',
+    { class: 'nv-res' },
+    el(
+      'div',
+      { class: 'nv-color-head' },
+      el('div', { class: 'nv-label' }, el('strong', { text: 'Resolution while playing' }), el('span', { class: 'muted small', text: `${sm?.display ?? 'Your main screen'} switches to this when ${p.name} starts and goes back the moment it closes. Restarting the PC always puts it back too.` })),
+      resOn,
+    ),
+    modes.length
+      ? el('div', { class: 'nv-row' }, el('div', { class: 'nv-label' }, el('strong', { text: 'Resolution' }), el('span', { class: 'nv-help', text: 'Only resolutions your screen offers. It runs at the highest refresh rate available at that resolution.' })), el('div', { class: 'nv-ctl' }, resSel))
+      : el('p', { class: 'muted', text: "Your screen's resolutions couldn't be read." }),
+    el('label', { class: 'switch-row' }, resStretch, 'Stretch to fill the screen (no black bars)'),
+    resNote,
+    el('p', { class: 'muted small', text: 'In the game, pick Borderless (or Windowed fullscreen) so it uses this resolution, or Fullscreen at the same resolution. Still black bars? Set scaling to Full-screen with "Perform scaling on: GPU" in NVIDIA Control Panel (Adjust desktop size and position), or turn on GPU Scaling with Full panel in AMD Software.' }),
+  );
 
   // --- Performance: CPU priority and power plan
   const cpuSel = el('select', { id: 'nvg-cpu', 'aria-label': 'CPU priority' });
@@ -3426,6 +3491,7 @@ async function openGameSettings(p: GameProfile, opts: { preset?: ResolvedSetup; 
   const TABS: [GsTab, string, HTMLElement | null][] = [
     ['graphics', 'Graphics', gfx],
     ['colour', 'Colour', colourPane],
+    ['screen', 'Resolution', resPane],
     ['performance', 'CPU & power', perfPane],
     ['stats', 'FPS & stats', perfPaneFor(p)],
     ['sound', 'Sound & lighting', soundPane],
@@ -3467,6 +3533,7 @@ async function openGameSettings(p: GameProfile, opts: { preset?: ResolvedSetup; 
   const label = (o: [string | null, string][], val: string | null) => o.find(([k]) => (k ?? '') === (val ?? ''))?.[1] ?? String(val);
   const exeList = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
   const presetLabel = (id: string | null) => (id ? presetName(id) : "Don't change");
+  const resText = (x: ProfileResolution) => (x.enabled ? `${x.width} × ${x.height}${x.stretch ? ', stretched' : ''}` : 'Off');
   refresh = () => {
     const list: (PendingChange & { tab: GsTab })[] = [];
     for (const [k, val] of draft) {
@@ -3481,6 +3548,7 @@ async function openGameSettings(p: GameProfile, opts: { preset?: ResolvedSetup; 
       if (color.hue !== p.display.hue) list.push({ tab: 'colour', label: 'Hue', from: `${p.display.hue ?? 0}°`, to: `${color.hue ?? 0}°` });
     }
     if (cpu !== savedCpu) list.push({ tab: 'performance', label: 'CPU priority', from: label(CPU_OPTIONS, savedCpu), to: label(CPU_OPTIONS, cpu) });
+    if (resText(res) !== resText(p.resolution)) list.push({ tab: 'screen', label: 'Resolution while playing', from: resText(p.resolution), to: resText(res) });
     if (plan !== p.powerPlan) list.push({ tab: 'performance', label: 'Power plan while playing', from: label(PLAN_OPTIONS, p.powerPlan), to: label(PLAN_OPTIONS, plan) });
     if (d.eqPresetId !== p.eqPresetId) list.push({ tab: 'sound', label: 'EQ preset', from: presetLabel(p.eqPresetId), to: presetLabel(d.eqPresetId) });
     if (d.rgb.enabled !== p.rgb.enabled || (d.rgb.enabled && d.rgb.color !== p.rgb.color)) list.push({ tab: 'sound', label: 'RGB lighting', from: p.rgb.enabled ? p.rgb.color : 'Off', to: d.rgb.enabled ? d.rgb.color : 'Off' });
@@ -3533,23 +3601,25 @@ async function openGameSettings(p: GameProfile, opts: { preset?: ResolvedSetup; 
   }
   const display: GameProfile['display'] = reset ? { enabled: false, ...NEUTRAL_COLOR } : { enabled: colorOn.checked, ...color };
   const powerPlan: GameProfile['powerPlan'] = reset ? 'unchanged' : plan;
+  const resolution: ProfileResolution = reset ? { ...p.resolution, enabled: false } : { ...res };
+  const resChanged = resText(resolution) !== resText(p.resolution);
   // "Restore defaults" is about graphics; the profile's name, programs, EQ and RGB stay as saved.
   const fields = reset ? { name: p.name, exes: p.exes, enabled: p.enabled, eqPresetId: p.eqPresetId, rgb: p.rgb } : { name: d.name.trim() || p.name, exes: exeList(d.exes), enabled: d.enabled, eqPresetId: d.eqPresetId, rgb: { ...d.rgb } };
   const colorKeys = ['enabled', 'brightness', 'contrast', 'gamma', 'temperature', 'vibrance', 'hue'] as const;
   const colorChanged = colorKeys.some((k) => display[k] !== p.display[k]) || powerPlan !== p.powerPlan;
   const rgbChanged = fields.rgb.enabled !== p.rgb.enabled || fields.rgb.color !== p.rgb.color;
-  const profileChanged = colorChanged || rgbChanged || fields.name !== p.name || fields.exes.join(',') !== p.exes.join(',') || fields.enabled !== p.enabled || fields.eqPresetId !== p.eqPresetId;
+  const profileChanged = colorChanged || rgbChanged || resChanged || fields.name !== p.name || fields.exes.join(',') !== p.exes.join(',') || fields.enabled !== p.enabled || fields.eqPresetId !== p.eqPresetId;
   const nvChanged = Object.keys(req.nvidia).length > 0 || 'cpu' in req;
   if (!nvChanged && !profileChanged) {
     toast('Nothing to change.', 'info', 2500);
     return;
   }
   // Pressing Apply is the consent to change this PC when the change needs it.
-  const needsPc = nvChanged || (colorChanged && (display.enabled || powerPlan !== 'unchanged' || p.display.enabled || p.powerPlan !== 'unchanged')) || (rgbChanged && fields.rgb.enabled);
+  const needsPc = nvChanged || (colorChanged && (display.enabled || powerPlan !== 'unchanged' || p.display.enabled || p.powerPlan !== 'unchanged')) || (rgbChanged && fields.rgb.enabled) || (resChanged && resolution.enabled);
   if (needsPc && !allow && !(await act(api.updateSettings({ allowSystemChanges: true })))) return;
   // Profile fields, colour and power plan live in the game profile (applied at launch, undone at exit); the rest goes to the driver.
   if (profileChanged) {
-    const g = await run(api.games.save({ ...p, ...fields, display, powerPlan }));
+    const g = await run(api.games.save({ ...p, ...fields, display, powerPlan, resolution }));
     if (!g) return;
     applyGames(g);
   }
@@ -5267,6 +5337,7 @@ function profileSummary(p: GameProfile): HTMLElement[] {
     chips.push(el('span', { class: 'chip' }, sw, 'RGB'));
   }
   if (p.display.enabled) chips.push(el('span', { class: 'chip', text: `Screen: ${p.display.vibrance !== null ? `vibrance ${p.display.vibrance}%` : 'custom colour'}` }));
+  if (p.resolution.enabled) chips.push(el('span', { class: 'chip', text: `${p.resolution.width}×${p.resolution.height}${p.resolution.stretch ? ' stretched' : ''}` }));
   if (p.powerPlan !== 'unchanged') chips.push(el('span', { class: 'chip', text: p.powerPlan === 'high' ? 'High performance' : 'Balanced' }));
   return chips;
 }
@@ -5877,6 +5948,7 @@ function newProfileDraft(d?: DetectedGame): GameProfile {
     rgb: { enabled: false, color: '#5ee1ff' },
     display: { enabled: false, ...NEUTRAL_COLOR },
     powerPlan: 'unchanged',
+    resolution: { ...DEFAULT_RESOLUTION },
     steamAppId: d?.steamAppId ?? null,
   };
 }

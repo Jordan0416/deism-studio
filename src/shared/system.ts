@@ -5,7 +5,7 @@
 import { ValidationError, clamp } from './eq';
 import { sanitizePresetName } from './presets';
 import { isIntelRaptor } from './crash';
-import type { DisplayColor, GameProfile, NetworkInfo, PcSpecs, PingResult, PowerPlanChoice, Recommendation, TweakState } from './types';
+import type { DisplayColor, GameProfile, NetworkInfo, PcSpecs, PingResult, PowerPlanChoice, ProfileResolution, Recommendation, ScreenModes, TweakState } from './types';
 
 // ----- display colour ----------------------------------------------------
 
@@ -243,6 +243,49 @@ export function parseExeList(v: unknown): string[] {
 }
 
 /** Validate a profile from the renderer or from settings.json. */
+// ----- resolution while playing (stretched resolution) -------------------------
+
+/** The common stretched resolution for 1080p screens. */
+export const DEFAULT_RESOLUTION: ProfileResolution = Object.freeze({ enabled: false, width: 1440, height: 1080, stretch: true });
+
+const dim = (v: unknown, min: number, max: number): number | null => (typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max ? v : null);
+
+export function parseResolution(input: unknown): ProfileResolution {
+  const o = (typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>;
+  const width = dim(o.width, 320, 15360);
+  const height = dim(o.height, 200, 8640);
+  return {
+    enabled: o.enabled === true && width !== null && height !== null,
+    width: width ?? DEFAULT_RESOLUTION.width,
+    height: height ?? DEFAULT_RESOLUTION.height,
+    stretch: o.stretch !== false,
+  };
+}
+
+/** Raw display modes to one entry per resolution (highest refresh rate), largest first; tiny modes dropped. */
+export function screenModeList(raw: readonly { width: number; height: number; hz: number }[]): ScreenModes['modes'] {
+  const best = new Map<string, { width: number; height: number; maxHz: number }>();
+  for (const m of raw) {
+    if (m.width < 640 || m.height < 480) continue;
+    const key = `${m.width}x${m.height}`;
+    const cur = best.get(key);
+    if (!cur) best.set(key, { width: m.width, height: m.height, maxHz: m.hz });
+    else cur.maxHz = Math.max(cur.maxHz, m.hz);
+  }
+  return [...best.values()].sort((a, b) => b.width * b.height - a.width * a.height || b.width - a.width);
+}
+
+/** "4:3", "16:9", "16:10", "5:4" … or the reduced ratio. */
+export function aspectLabel(width: number, height: number): string {
+  const known: [number, string][] = [[4 / 3, '4:3'], [5 / 4, '5:4'], [16 / 9, '16:9'], [16 / 10, '16:10'], [21 / 9, '21:9'], [32 / 9, '32:9'], [3 / 2, '3:2']];
+  const r = width / height;
+  const hit = known.find(([v]) => Math.abs(v - r) / v < 0.01);
+  if (hit) return hit[1];
+  const g = (a: number, b: number): number => (b ? g(b, a % b) : a);
+  const d = g(width, height) || 1;
+  return `${width / d}:${height / d}`;
+}
+
 export function parseGameProfile(input: unknown, idFallback?: string): GameProfile {
   if (typeof input !== 'object' || input === null) throw new ValidationError('Profile must be an object');
   const o = input as Record<string, unknown>;
@@ -260,6 +303,7 @@ export function parseGameProfile(input: unknown, idFallback?: string): GameProfi
     rgb: { enabled: rgb.enabled === true, color: typeof rgb.color === 'string' && HEX_RE.test(rgb.color) ? rgb.color.toLowerCase() : '#5ee1ff' },
     display: { enabled: display.enabled === true, ...parseDisplayColor({ brightness: 0, contrast: 0, gamma: 100, temperature: 0, vibrance: null, ...display }) },
     powerPlan: power,
+    resolution: parseResolution(o.resolution),
     steamAppId: typeof o.steamAppId === 'number' && Number.isInteger(o.steamAppId) && o.steamAppId > 0 && o.steamAppId < 100_000_000 ? o.steamAppId : null,
   };
 }
