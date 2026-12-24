@@ -10,5 +10,11 @@
     "label": "Friend",
     "sha256": "d3f9fb01217eca6a086fa08dafb26d2abe80b2cc7d8e6be58e105eb7d9c06c43",
     "created": "2026-12-05"
+  },
+  {
+    "id": "3bdbc58e-b933-4283-9f2f-1221cd8f4b55",
+    "label": "Friend (2026-12-24)",
+    "sha256": "8ed94ba5b20c68d805abbe075931bf11099923c8a2fb30fab7ff18bc9cfeac9d",
+    "created": "2026-12-24"
   }
 ]
