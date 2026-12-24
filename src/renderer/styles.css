@@ -2209,3 +2209,8 @@ body.reduced .ping-bars .pb { animation: none; }
 .overlay-card > p { margin: 0; }
 .overlay-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px; }
 .overlay-items { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+
+/* PC check: DMA check section */
+.pc-dma > * + * { margin-top: 12px; }
+.pc-dma .pc-facts { margin: 0; }
+

@@ -45,6 +45,8 @@ if (-not $Yes -and -not $Elevated) {
   Write-Host '  - cheat-related websites and searches found in your browsers (only those:'
   Write-Host '    the rest of your browsing history is not put in the report)'
   Write-Host '  - running programs and drivers'
+  Write-Host '  - hardware for the DMA check: the PCI devices in the PC (names and ids), and'
+  Write-Host '    only those USB devices that come with DMA cheat cards'
   Write-Host '  - as administrator: the lists Windows keeps of programs that ran (Prefetch, BAM)'
   Write-Host '    and of program and archive files deleted recently (names only)'
   Write-Host ''
@@ -289,6 +291,7 @@ if (-not $browsersFound.Count) { $notes.Add('No browser history was found.') }
 
 $processes = New-Object System.Collections.Generic.List[object]
 $drivers = New-Object System.Collections.Generic.List[object]
+$dma = $null
 $prefetch = $null
 $bam = $null
 $system = @{ os = ''; build = ''; bootTime = $null; installDate = $null }
@@ -313,6 +316,46 @@ if (-not $Root) {
       $drivers.Add(@{ name = (Protect-Text "$($d.Name)"); path = (Protect-Text $dp); signed = $sig.s; publisher = $sig.p })
     }
   } catch { $notes.Add('Drivers could not be listed.') }
+
+  # DMA check: every PCI device Windows knows (connected now or before), and only those USB
+  # devices that ship on DMA cards or flash them. Other USB devices are left out: their names
+  # can be personal ("Sam's phone"). Instance ids are not sent (USB ones hold serial numbers).
+  Write-Step 'Hardware (DMA check)'
+  $dma = @{ devices = (New-Object System.Collections.Generic.List[object]); dmaProtection = $null; vbsRunning = $null }
+  $dmaUsb = '^(0403:601[EF]|1A86:55D[BDE])$'
+  $dmaName = '(?i)xilinx|fpga|pcileech|screamer|squirrel|leet ?dma|captain ?dma|enigma|dma ?card|kmbox'
+  try {
+    $pnp = @(Get-PnpDevice -ErrorAction Stop | Where-Object { $_.InstanceId -match '^(?i)(PCI\\VEN_|USB\\VID_)' -and $_.InstanceId -notmatch '(?i)&MI_' })
+    $keep = New-Object System.Collections.Generic.List[object]
+    foreach ($d in $pnp) {
+      $id = "$($d.InstanceId)"
+      $nm = "$($d.FriendlyName)"
+      if ($id -match '^(?i)PCI\\VEN_([0-9A-F]{4})&DEV_([0-9A-F]{4})(?:&SUBSYS_([0-9A-F]{8}))?') { $bus = 'pci'; $ven = $Matches[1].ToUpperInvariant(); $dv = $Matches[2].ToUpperInvariant(); $sub = "$($Matches[3])".ToUpperInvariant() }
+      elseif ($id -match '^(?i)USB\\VID_([0-9A-F]{4})&PID_([0-9A-F]{4})') {
+        $bus = 'usb'; $ven = $Matches[1].ToUpperInvariant(); $dv = $Matches[2].ToUpperInvariant(); $sub = ''
+        if ("$($ven):$($dv)" -notmatch $dmaUsb -and $nm -notmatch $dmaName) { continue }
+      } else { continue }
+      $keep.Add(@($d, @{ bus = $bus; name = (Protect-Text $nm); cls = "$($d.Class)"; ven = $ven; dev = $dv; subsys = $sub; problem = [int]$d.ConfigManagerErrorCode; driver = "$($d.Service)"; present = [bool]$d.Present; firstInstall = $null; lastArrival = $null; lastRemoval = $null }))
+      if ($keep.Count -ge 400) { break }
+    }
+    $byId = @{}
+    foreach ($k in $keep) { $byId["$($k[0].InstanceId)".ToLowerInvariant()] = $k[1] }
+    if ($keep.Count) {
+      $keyMap = @{ DEVPKEY_Device_FirstInstallDate = 'firstInstall'; DEVPKEY_Device_LastArrivalDate = 'lastArrival'; DEVPKEY_Device_LastRemovalDate = 'lastRemoval' }
+      try {
+        foreach ($p in @(Get-PnpDeviceProperty -InstanceId @($keep | ForEach-Object { $_[0].InstanceId }) -KeyName @($keyMap.Keys) -ErrorAction SilentlyContinue)) {
+          $row = $byId["$($p.InstanceId)".ToLowerInvariant()]
+          if ($row -and $p.Data -is [datetime]) { $row[$keyMap["$($p.KeyName)"]] = Format-When $p.Data }
+        }
+      } catch { }
+    }
+    foreach ($k in $keep) { $dma.devices.Add($k[1]) }
+  } catch { $notes.Add('Hardware for the DMA check could not be listed.') }
+  try {
+    $dg = Get-CimInstance -Namespace 'root\Microsoft\Windows\DeviceGuard' -ClassName Win32_DeviceGuard -ErrorAction Stop
+    $dma.dmaProtection = [bool](@($dg.AvailableSecurityProperties) -contains 3)
+    $dma.vbsRunning = ([int]$dg.VirtualizationBasedSecurityStatus -eq 2)
+  } catch { }
 
   Write-Step 'Programs that ran (Prefetch, BAM)'
   try {
@@ -405,7 +448,7 @@ $report = @{
   v = 1; checkId = $CheckId; createdAt = (Format-When (Get-Date)); durationMs = [long]((Get-Date) - $started).TotalMilliseconds
   admin = [bool]$isAdmin; system = $system; notes = $notes; files = $files; recycle = $recycle; recent = $recent
   processes = $processes; drivers = $drivers; prefetch = $prefetch; bam = $bam
-  browser = $browser; browsers = $browsersFound; deleted = $deleted
+  browser = $browser; browsers = $browsersFound; deleted = $deleted; dma = $dma
 }
 
 # ---- encrypt ----------------------------------------------------------------

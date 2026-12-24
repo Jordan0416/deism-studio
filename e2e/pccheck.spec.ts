@@ -164,7 +164,17 @@ test('pc check: relay setup, link, report, view, file import, delete', async () 
   const [checkId, pub] = link.split('/c/')[1]!.split('.') as [string, string];
 
   // Someone runs the check: the report goes to the relay, then "Get new reports".
-  const sealed = sealReport(report(checkId, [{ name: 'Vape Loader.exe', from: 'cdn.cheat-shop.example' }, { name: 'obs-installer.exe', signed: 'valid' }]), pub);
+  const pciDev = (name: string, ven: string, dev: string, subsys: string, over: Record<string, unknown> = {}) => ({ bus: 'pci', name, cls: '', ven, dev, subsys, problem: 0, driver: 'pci', present: true, firstInstall: null, lastArrival: null, lastRemoval: null, ...over });
+  const dma = {
+    devices: [
+      pciDev('NVIDIA GeForce RTX 4070', '10DE', '2786', '51611043', { cls: 'Display', driver: 'nvlddmkm' }),
+      pciDev('Intel(R) Ethernet Controller I210', '8086', '1533', '000710EE', { cls: 'Net', driver: '' , problem: 28 }),
+      { bus: 'usb', name: 'FTDI FT601 USB 3.0 Bridge Device', cls: 'USB', ven: '0403', dev: '601F', subsys: '', problem: 0, driver: 'FTDIBUS3', present: true, firstInstall: null, lastArrival: null, lastRemoval: null },
+    ],
+    dmaProtection: true,
+    vbsRunning: false,
+  };
+  const sealed = sealReport(report(checkId, [{ name: 'Vape Loader.exe', from: 'cdn.cheat-shop.example' }, { name: 'obs-installer.exe', signed: 'valid' }], { dma }), pub);
   expect((await fetch(`${relayUrl}/r/${checkId}`, { method: 'POST', body: sealed.toString('base64') })).status).toBe(201);
   await page.locator('#pc-sync').click();
   await expect(page.locator('.pc-report')).toHaveCount(1);
@@ -188,12 +198,22 @@ test('pc check: relay setup, link, report, view, file import, delete', async () 
   await expect(downloads).toContainText('cdn.cheat-shop.example');
   await page.locator('#pc-view-card').scrollIntoViewIfNeeded();
   await shot('51-pccheck-report');
+  // DMA check: open by default, with the FPGA subsystem id and the FT601 flagged and every PCI device listed.
+  const dmaSec = page.locator('.pc-dma-section');
+  await expect(dmaSec.locator('summary .badge')).toHaveText('DMA signs found');
+  await expect(dmaSec.locator('.pc-findings')).toContainText('kept the FPGA maker');
+  await expect(dmaSec.locator('.pc-findings')).toContainText('FT601');
+  await expect(dmaSec.locator('tbody tr')).toHaveCount(2);
+  await expect(dmaSec).toContainText('Supported');
+  await dmaSec.scrollIntoViewIfNeeded();
+  await shot('52-pccheck-dma');
 
   // A report file sent back by hand (no relay) opens the same way.
   writeFileSync(path.join(tmp, 'sent.dspc'), sealReport(report(checkId, [{ name: 'photo.png' }], { recycle: [], drivers: [], prefetch: [], createdAt: new Date(Date.now() - 60_000).toISOString() }), pub));
   await page.locator('#pc-import').click();
   await expect(page.locator('.pc-report')).toHaveCount(2);
   await expect(page.locator('.pc-head-verdict strong')).toHaveText('Nothing found');
+  await expect(page.locator('.pc-dma-section summary .badge')).toHaveText('Not checked');
 
   // Deleting a relay report removes it from the GitHub repository too.
   expect(repo.size).toBe(1);

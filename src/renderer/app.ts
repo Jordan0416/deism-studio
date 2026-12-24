@@ -93,6 +93,7 @@ import {
 } from '../shared/types';
 import { type CrashReport, type CrashKind, isCpuTempSensor } from '../shared/crash';
 import type { PcCheckState, PcFinding, PcReport, PcReportSummary, PcReportView } from '../shared/pccheck';
+import { deviceId } from '../shared/pccheck';
 import { GUIDES, GUIDE_CATEGORIES, type Guide, type GuideCategory, guideText, searchGuides } from '../shared/guides';
 import { NV_SETTINGS, type NvChange, type NvKey, type NvValue, type NvidiaState, type GameTuneView, type CpuPriority, nvDef, nvValueLabel } from '../shared/nvidia';
 import type { GameLibraryView, ResolvedSetup, SharePreview } from '../shared/gamelib';
@@ -2683,8 +2684,52 @@ async function openPcReport(id: string): Promise<void> {
 }
 
 const PC_WHERE: Record<PcFinding['where'], string> = {
-  file: 'File', recycle: 'Recycle Bin', recent: 'Opened', process: 'Running', driver: 'Driver', prefetch: 'Ran', bam: 'Ran', browser: 'Browser', deleted: 'Deleted', system: 'PC',
+  file: 'File', recycle: 'Recycle Bin', recent: 'Opened', process: 'Running', driver: 'Driver', prefetch: 'Ran', bam: 'Ran', browser: 'Browser', deleted: 'Deleted', system: 'PC', dma: 'DMA',
 };
+
+/** The DMA check section: what was found, how the PC is protected, and every PCI device. */
+function pcDmaSection(r: PcReport, findings: PcFinding[], findingRow: (f: PcFinding) => HTMLElement, day: (iso: string | null) => string): HTMLElement {
+  const dma = r.dma;
+  const hits = findings.filter((f) => f.where === 'dma' || /\bDMA\b/.test(f.detail));
+  const serious = hits.filter((f) => f.level !== 'info');
+  const status = !dma
+    ? { cls: '', text: 'Not checked' }
+    : serious.some((f) => f.level === 'high') ? { cls: 'bad', text: 'DMA signs found' } : serious.length ? { cls: 'warn', text: 'To review' } : { cls: 'ok', text: 'Nothing found' };
+  const body = el('div', { class: 'pc-dma' });
+  if (!dma) {
+    body.append(el('p', { class: 'muted small', text: 'This report is from an older check without the DMA check, or the hardware list couldn\'t be read. Send a new link.' }));
+  } else {
+    const pci = dma.devices.filter((d) => d.bus === 'pci');
+    const now = pci.filter((d) => d.present);
+    const before = pci.filter((d) => !d.present);
+    const yesNo = (v: boolean | null, yes: string, no: string) => (v === null ? 'Unknown' : v ? yes : no);
+    body.append(
+      el('dl', { class: 'pc-facts' }, ...[
+        ['PCI devices now', String(now.length)],
+        ['Remembered from before', String(before.length)],
+        ['DMA protection', yesNo(dma.dmaProtection, 'Supported', 'Off or not supported')],
+        ['Virtualization security', yesNo(dma.vbsRunning, 'Running', 'Off')],
+      ].map(([k, val]) => el('div', {}, el('dt', { text: k! }), el('dd', { text: val! })))),
+      hits.length
+        ? el('ul', { class: 'pc-findings' }, ...hits.map(findingRow))
+        : el('p', { class: 'pc-clean', text: 'No FPGA boards, DMA software, DMA card USB parts, unknown PCI devices or recently removed cards.' }),
+      el('p', { class: 'muted small', text: 'Software can only go so far: a DMA card with good custom firmware copies a real device (often a network or sound card) and looks like it. This finds default and careless firmware, DMA programs, the USB parts these cards use, and cards taken out just before the check. To be sure, look at the PCIe and M.2 slots, or ask for a photo.' }),
+      pci.length
+        ? pcTable(['Device', 'Ids', 'Class', 'Driver', 'Connected', 'Removed'], pci.map((d) => [
+            d.name || 'PCI device',
+            deviceId(d),
+            d.cls || '—',
+            d.problem && d.present ? `None (problem ${d.problem})` : d.driver || '—',
+            d.present ? 'Now' : `Before${d.lastArrival ? `, last ${day(d.lastArrival)}` : ''}`,
+            day(d.lastRemoval),
+          ]))
+        : el('p', { class: 'muted small', text: 'No PCI devices were listed.' }),
+    );
+  }
+  return el('details', { class: 'pc-section pc-dma-section', open: true },
+    el('summary', {}, el('span', { text: 'DMA check' }), el('span', { class: `badge ${status.cls}`, text: status.text })),
+    body);
+}
 
 function pcTable(head: string[], rows: (string | HTMLElement)[][], max = 300): HTMLElement {
   const t = el('table', { class: 'pc-table' }, el('thead', {}, el('tr', {}, ...head.map((h) => el('th', { text: h })))));
@@ -2747,6 +2792,7 @@ function renderPcReport(v: PcReportView): void {
     el('h3', { class: 'pc-sub', text: flagged.length ? `Flagged (${flagged.length})` : 'Flagged' }),
     flaggedBox,
     info.length ? section('Worth knowing', info.length, el('ul', { class: 'pc-findings' }, ...info.map(findingRow))) : null,
+    pcDmaSection(r, findings, findingRow, day),
     section('Downloads', downloads.length, downloads.length ? pcTable(['Name', 'From', 'Size', 'Changed', 'Signature'], downloads.map((f) => [f.name, f.from ?? '—', fmtBytes(f.size), day(f.modified), sig(f.signed, f.publisher)])) : empty('Nothing in Downloads.'), true),
     section('Programs in other folders', other.length, other.length ? pcTable(['Name', 'Folder', 'Changed', 'Signature', 'Path'], other.map((f) => [f.name, AREA[f.area] ?? f.area, day(f.modified), sig(f.signed, f.publisher), f.path])) : empty('None found.')),
     section('Recycle Bin', r.recycle.length, r.recycle.length ? pcTable(['Name', 'Deleted', 'Size', 'Was in'], r.recycle.map((x) => [x.name, day(x.deleted), fmtBytes(x.size), x.from])) : empty('Empty.')),

@@ -17,7 +17,7 @@ function sample(id: string, over: Partial<PcReport> = {}): PcReport {
   return {
     v: 1, checkId: id, createdAt: '2026-12-01T12:00:00.000Z', durationMs: 900, admin: true,
     system: { os: 'Windows 11', build: '26100', bootTime: '2026-12-01T08:00:00.000Z', installDate: null },
-    notes: [], files: [], recycle: [], recent: [], processes: [], drivers: [], prefetch: [], bam: [], browser: [], browsers: [], deleted: [],
+    notes: [], files: [], recycle: [], recent: [], processes: [], drivers: [], prefetch: [], bam: [], browser: [], browsers: [], deleted: [], dma: null,
     ...over,
   };
 }
@@ -78,6 +78,61 @@ describe('PC check reports', () => {
     expect(t.join()).not.toContain('readme');
     expect(findings.find((f) => f.title === 'Vape Loader.exe')!.detail).toContain('downloaded from cheats.example');
     expect(findings[0]!.level).toBe('high');
+  });
+
+  it('DMA check: FPGA boards, kept FPGA subsystem ids, DMA USB parts, unknown devices and cards pulled before the check', () => {
+    const dev = (over: Record<string, unknown>) => ({ bus: 'pci', name: 'PCI Device', cls: '', ven: '8086', dev: '7A24', subsys: '7D911462', problem: 0, driver: 'pci', present: true, firstInstall: null, lastArrival: null, lastRemoval: null, ...over });
+    const raw = {
+      ...sample('a'.repeat(32)),
+      dma: {
+        devices: [
+          dev({ name: 'Memory controller', ven: '10ee', dev: '0666', subsys: '000710EE', problem: 28, driver: '' }),
+          dev({ name: 'Intel(R) Ethernet I210', cls: 'Net', ven: '8086', dev: '1533', subsys: '000710EE' }),
+          dev({ name: 'SM Bus Controller', problem: 28, driver: '' }),
+          dev({ name: 'Multimedia controller', ven: '1B21', dev: '1234', subsys: '', problem: 28, driver: '' }),
+          dev({ name: 'Network controller', cls: 'Net', ven: '10EC', dev: '8125', subsys: '', present: false, lastRemoval: '2026-12-01T10:00:00.000Z' }),
+          dev({ name: 'Old GPU', ven: '10DE', dev: '2684', present: false, lastRemoval: '2026-10-01T10:00:00.000Z' }),
+          dev({ bus: 'usb', name: 'FTDI FT601 USB 3.0 Bridge Device', ven: '0403', dev: '601F', subsys: '' }),
+          dev({ bus: 'usb', name: 'USB Serial', ven: '1A86', dev: '55DE', subsys: '', present: false }),
+          dev({ name: 'bad ids', ven: 'zz', dev: '1' }),
+        ],
+        dmaProtection: false,
+        vbsRunning: false,
+      },
+      processes: [{ name: 'pcileech.exe', path: 'C:\\x\\pcileech.exe', signed: 'unsigned', publisher: null }],
+    };
+    const r = cleanReport(raw)!;
+    expect(r.dma!.devices).toHaveLength(8);
+    expect(r.dma!.devices[0]!.ven).toBe('10EE');
+    const { verdict, findings } = analyzePcReport(r);
+    expect(verdict).toBe('suspicious');
+    const t = findings.map((f) => `${f.level}:${f.where}:${f.title}`);
+    expect(t).toContain('high:dma:Memory controller');
+    expect(t).toContain('high:dma:Intel(R) Ethernet I210');
+    expect(findings.find((f) => f.title === 'Intel(R) Ethernet I210')!.detail).toContain('kept the FPGA maker');
+    expect(t).toContain('info:dma:SM Bus Controller');
+    expect(t).toContain('medium:dma:Multimedia controller');
+    expect(t).toContain('medium:dma:Network controller');
+    expect(t.join()).not.toContain('Old GPU');
+    expect(t).toContain('high:dma:FTDI FT601 USB 3.0 Bridge Device');
+    expect(t).toContain('info:dma:USB Serial');
+    expect(t).toContain('info:dma:No DMA protection');
+    expect(t).toContain('high:process:pcileech.exe');
+    expect(findings.find((f) => f.title === 'pcileech.exe')!.detail).toContain('DMA cheat software');
+  });
+
+  it('DMA check: an ordinary PC has nothing serious, and older reports have no DMA data', () => {
+    const r = cleanReport({ ...sample('a'.repeat(32)), dma: { devices: [{ bus: 'pci', name: 'NVIDIA GeForce RTX 4080', cls: 'Display', ven: '10DE', dev: '2704', subsys: '', problem: 0, driver: 'nvlddmkm', present: true }], dmaProtection: true, vbsRunning: true } })!;
+    expect(analyzePcReport(r).verdict).toBe('clean');
+    const { dma: _, ...old } = sample('a'.repeat(32));
+    expect(cleanReport(old)!.dma).toBeNull();
+  });
+
+  it('the checker sends only DMA-related USB devices and no instance ids', () => {
+    expect(CHECKER).toMatch(/\$dmaUsb = '\^\(0403:601\[EF\]\|1A86:55D\[BDE\]\)\$'/);
+    expect(CHECKER).toMatch(/-notmatch \$dmaUsb -and \$nm -notmatch \$dmaName\) \{ continue \}/);
+    expect(CHECKER).toMatch(/name = \(Protect-Text \$nm\)/);
+    expect(CHECKER).not.toMatch(/instanceId\s*=/i);
   });
 
   it('a normal PC comes out clean', () => {

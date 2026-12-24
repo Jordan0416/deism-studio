@@ -50,6 +50,37 @@ export interface PcReport {
   browsers: string[];
   /** Program, script and archive files deleted recently (the drive's change journal; administrator); null when not read. */
   deleted: { name: string; deleted: string | null }[] | null;
+  /** Hardware for the DMA check; null in reports from older checks. */
+  dma: PcDma | null;
+}
+
+/** A PCI device (all of them, connected now or before), or a USB device on the DMA list (only those). */
+export interface PcDevice {
+  bus: 'pci' | 'usb';
+  name: string;
+  /** Windows' device class (Net, Display, System...); '' when it has none. */
+  cls: string;
+  /** Vendor and device id, 4 hex digits each (USB: VID and PID). */
+  ven: string;
+  dev: string;
+  /** PCI subsystem id, 8 hex digits (device, then vendor); '' when not given. */
+  subsys: string;
+  /** Windows' problem code: 0 works, 28 has no driver; '' text codes are mapped to numbers. */
+  problem: number;
+  /** Driver (service) name; '' when none. */
+  driver: string;
+  /** Connected now. False: Windows remembers it from before. */
+  present: boolean;
+  firstInstall: string | null;
+  lastArrival: string | null;
+  lastRemoval: string | null;
+}
+export interface PcDma {
+  devices: PcDevice[];
+  /** The PC supports DMA protection (IOMMU), per Device Guard; null when unknown. */
+  dmaProtection: boolean | null;
+  /** Virtualization-based security is running; null when unknown. */
+  vbsRunning: boolean | null;
 }
 
 // ------------------------------------------------------------ checking ---
@@ -100,6 +131,32 @@ export function cleanReport(v: unknown): PcReport | null {
     browser: list(o.browser, 300, (r) => ({ browser: str(r.browser, 30), url: p(r.url).replace(/[\u0000-\u001f\u007f]/g, '') })).filter((x) => /^https?:\/\//i.test(x.url)),
     browsers: Array.isArray(o.browsers) ? o.browsers.filter((x): x is string => typeof x === 'string').slice(0, 12).map((x) => x.slice(0, 30)) : typeof o.browsers === 'string' ? [o.browsers.slice(0, 30)] : [],
     deleted: Array.isArray(o.deleted) ? list(o.deleted, 600, (r) => ({ name: noIp(str(r.name, 260)), deleted: date(r.deleted) })) : null,
+    dma: cleanDma(o.dma),
+  };
+}
+
+const HEX4 = /^[0-9A-F]{4}$/;
+function cleanDma(v: unknown): PcDma | null {
+  if (!v || typeof v !== 'object') return null;
+  const o = v as Record<string, unknown>;
+  const hex = (x: unknown, re: RegExp) => { const s = str(x, 8).toUpperCase(); return re.test(s) ? s : ''; };
+  return {
+    devices: list(o.devices, 400, (d) => ({
+      bus: d.bus === 'usb' ? 'usb' as const : 'pci' as const,
+      name: noIp(str(d.name, 120)),
+      cls: str(d.cls, 40),
+      ven: hex(d.ven, HEX4),
+      dev: hex(d.dev, HEX4),
+      subsys: hex(d.subsys, /^[0-9A-F]{8}$/),
+      problem: num(d.problem),
+      driver: str(d.driver, 60),
+      present: d.present !== false,
+      firstInstall: date(d.firstInstall),
+      lastArrival: date(d.lastArrival),
+      lastRemoval: date(d.lastRemoval),
+    })).filter((d) => d.ven && d.dev),
+    dmaProtection: typeof o.dmaProtection === 'boolean' ? o.dmaProtection : null,
+    vbsRunning: typeof o.vbsRunning === 'boolean' ? o.vbsRunning : null,
   };
 }
 
@@ -109,13 +166,83 @@ export type FindingLevel = 'high' | 'medium' | 'info';
 export interface PcFinding {
   level: FindingLevel;
   /** Where it was seen. */
-  where: 'file' | 'recycle' | 'recent' | 'process' | 'driver' | 'prefetch' | 'bam' | 'browser' | 'deleted' | 'system';
+  where: 'file' | 'recycle' | 'recent' | 'process' | 'driver' | 'prefetch' | 'bam' | 'browser' | 'deleted' | 'system' | 'dma';
   title: string;
   detail: string;
 }
 
+// ------------------------------------------------------------ DMA check ---
+// A DMA cheat is a PCIe (or M.2) card, usually a Xilinx FPGA board, that reads game memory and
+// sends it to a second PC. Good custom firmware copies a real device and software can't tell it
+// apart; this finds default or careless firmware, the programs used with such cards, USB parts
+// that come with them, and cards taken out shortly before the check.
+
+/** Programs used to run, flash or test DMA cards (file, process and "ran" names). */
+export const DMA_SOFTWARE = /pcileech|memprocfs|leechcore|leechagent|vmmdll|kmbox|dma ?(cheat|firmware|card|radar|esp)|captain ?dma|leet ?dma|pcie ?squirrel|screamer ?(pcie|m\.?2|dma)|enigma ?x1/i;
+/** PCI vendors that make FPGAs. A gaming PC normally has no FPGA board at all. */
+export const FPGA_VENDORS: Record<string, string> = { '10EE': 'Xilinx (AMD)', '1172': 'Altera (Intel FPGA)', '1204': 'Lattice', '1AA7': 'Microchip FPGA' };
+/** Words in a PCI device name that point to a DMA card. */
+const DMA_DEVICE_NAME = /xilinx|fpga|pcileech|screamer|squirrel|leet ?dma|captain ?dma|enigma|dma ?card/i;
+/** USB parts that ship on DMA cards or are used to flash them: VID:PID → what it is, and how serious. */
+export const DMA_USB: Record<string, [string, FindingLevel]> = {
+  '0403:601E': ['FTDI FT601 USB 3.0 bridge: the data port on most DMA cards (Screamer, Squirrel, 35T/75T)', 'high'],
+  '0403:601F': ['FTDI FT601 USB 3.0 bridge: the data port on most DMA cards (Screamer, Squirrel, 35T/75T)', 'high'],
+  '1A86:55DB': ['WCH CH347 programmer: used to flash DMA card firmware (also by electronics hobbyists)', 'medium'],
+  '1A86:55DD': ['WCH CH347 programmer: used to flash DMA card firmware (also by electronics hobbyists)', 'medium'],
+  '1A86:55DE': ['WCH CH347 programmer: used to flash DMA card firmware (also by electronics hobbyists)', 'medium'],
+};
+/** Chipset and graphics vendors whose devices often lack a driver on ordinary PCs. */
+const COMMON_VENDORS = new Set(['8086', '1022', '1002', '10DE']);
+const PROBLEM_TEXT: Record<number, string> = { 1: 'not set up right', 10: "can't start", 18: 'needs its driver reinstalled', 22: 'turned off', 24: 'not present or not working', 28: 'has no driver', 31: 'not working', 43: 'stopped (error 43)', 52: "driver isn't signed" };
+
+export function deviceId(d: PcDevice): string {
+  return `${d.ven}:${d.dev}${d.subsys ? ` (sub ${d.subsys.slice(4)}:${d.subsys.slice(0, 4)})` : ''}`;
+}
+
+/** DMA findings from the hardware list. */
+export function dmaFindings(r: PcReport): PcFinding[] {
+  const out: PcFinding[] = [];
+  const add = (level: FindingLevel, title: string, detail: string) => out.push({ level, where: 'dma', title, detail });
+  const dma = r.dma;
+  if (!dma) return out;
+  const at = Date.parse(r.createdAt);
+  for (const d of dma.devices) {
+    const was = d.present ? '' : ' Not connected now: Windows remembers it from before';
+    const removed = !d.present && d.lastRemoval ? `${was}, removed ${when(d.lastRemoval)}.` : was ? `${was}.` : '';
+    if (d.bus === 'usb') {
+      const u = DMA_USB[`${d.ven}:${d.dev}`];
+      const named = DMA_SOFTWARE.test(d.name) || DMA_DEVICE_NAME.test(d.name);
+      if (u) add(d.present ? u[1] : u[1] === 'high' ? 'medium' : 'info', d.name || 'USB device', `${u[0]} · USB ${d.ven}:${d.dev}.${removed}`);
+      else if (named) add(d.present ? 'high' : 'medium', d.name, `USB device with a DMA name · USB ${d.ven}:${d.dev}.${removed}`);
+      continue;
+    }
+    const subVen = d.subsys.slice(4);
+    const fpga = FPGA_VENDORS[d.ven] ?? FPGA_VENDORS[subVen];
+    if (fpga) {
+      add(d.present ? 'high' : 'medium', d.name || 'PCI device', `${fpga} FPGA on PCIe${FPGA_VENDORS[d.ven] ? '' : ' (in the subsystem id: the firmware copies another device but kept the FPGA maker)'} · ${deviceId(d)}. DMA cheat cards are FPGA boards; gaming PCs normally have none.${removed}`);
+      continue;
+    }
+    if (DMA_DEVICE_NAME.test(d.name)) {
+      add(d.present ? 'high' : 'medium', d.name, `PCI device with a DMA card name · ${deviceId(d)}.${removed}`);
+      continue;
+    }
+    if (d.present && d.problem && d.problem !== 45) {
+      const why = PROBLEM_TEXT[d.problem] ?? `problem code ${d.problem}`;
+      if (COMMON_VENDORS.has(d.ven)) add('info', d.name || 'PCI device', `PCI device that ${why} · ${deviceId(d)}. Usually a missing chipset driver.`);
+      else add('medium', d.name || 'PCI device', `PCI device that ${why} · ${deviceId(d)}. Often a missing driver, but DMA cards with copied ids show up like this too: look at what's in the PCIe and M.2 slots.`);
+    }
+    if (!d.present && d.lastRemoval && Number.isFinite(at)) {
+      const ago = at - Date.parse(d.lastRemoval);
+      if (ago >= 0 && ago < 48 * 3600_000) add('medium', d.name || 'PCI device', `PCI device removed ${Math.max(1, Math.round(ago / 3600_000))} h before the check (${when(d.lastRemoval)}) · ${deviceId(d)}. A card taken out just before a check is worth asking about.`);
+    }
+  }
+  if (dma.dmaProtection === false) add('info', 'No DMA protection', "This PC doesn't offer DMA protection (IOMMU off in the BIOS, or not supported). It mostly guards hot-plug ports, so it doesn't rule a card in or out.");
+  return out;
+}
+
 /** Names of cheats, loaders, injectors and spoofers (word-ish matches on the file name). */
 export const CHEAT_WORDS: [RegExp, string][] = [
+  [DMA_SOFTWARE, 'DMA cheat software'],
   [/aim ?bot|trigger ?bot|silent ?aim|wall ?hack|no ?recoil|rapid ?fire|spinbot|bhop ?script/i, 'cheat feature in the name'],
   [/(^|[^a-z])(cheat|cheats|hack|hacks|hacked|esp)([^a-z0-9]|$)/i, 'cheat or hack in the name'],
   // Not "inject" alone: .NET apps ship DependencyInjection.dll.
@@ -255,6 +382,7 @@ export function analyzePcReport(r: PcReport): { verdict: 'suspicious' | 'review'
   const boot = r.system.bootTime ? Date.parse(r.system.bootTime) : NaN;
   const at = Date.parse(r.createdAt);
   if (Number.isFinite(boot) && Number.isFinite(at) && at - boot < 30 * 60_000 && at >= boot) add('info', 'system', 'Restarted just before the check', `The PC started ${Math.round((at - boot) / 60_000)} min before the check. A restart clears running programs and some traces.`);
+  out.push(...dmaFindings(r));
   if (!r.admin) add('info', 'system', 'Run without administrator', 'Prefetch, BAM (records of what ran) and the list of recently deleted files couldn\'t be read: they said No to administrator. Ask them to run it again and choose Yes.');
   const order: Record<FindingLevel, number> = { high: 0, medium: 1, info: 2 };
   out.sort((a, b) => order[a.level] - order[b.level]);
