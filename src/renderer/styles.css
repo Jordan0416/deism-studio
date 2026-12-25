@@ -2214,3 +2214,11 @@ body.reduced .ping-bars .pb { animation: none; }
 .pc-dma > * + * { margin-top: 12px; }
 .pc-dma .pc-facts { margin: 0; }
 
+
+/* DMA check page */
+.nav-item[hidden] { display: none; }
+.dma-report-list { display: flex; flex-direction: column; gap: 8px; }
+.dma-report { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--line, rgba(255,255,255,.08)); border-radius: 10px; }
+.dma-report.open { border-color: var(--accent, currentColor); }
+.dma-report-body { padding: 4px 4px 12px; }
+.dma-report-body > * + * { margin-top: 12px; }

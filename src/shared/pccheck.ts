@@ -195,6 +195,58 @@ export const DMA_USB: Record<string, [string, FindingLevel]> = {
 const COMMON_VENDORS = new Set(['8086', '1022', '1002', '10DE']);
 const PROBLEM_TEXT: Record<number, string> = { 1: 'not set up right', 10: "can't start", 18: 'needs its driver reinstalled', 22: 'turned off', 24: 'not present or not working', 28: 'has no driver', 31: 'not working', 43: 'stopped (error 43)', 52: "driver isn't signed" };
 
+/** The DMA check page is there for this long after it's first opened, then it goes away. */
+export const DMA_PAGE_MS = 3 * 3600_000;
+export interface DmaPageState {
+  /** When the page was first opened; null = not yet (the 3 hours haven't started). */
+  startedAt: string | null;
+  endsAt: string | null;
+  expired: boolean;
+}
+export function dmaPageState(startedAt: string | null, now = Date.now()): DmaPageState {
+  const start = startedAt ? Date.parse(startedAt) : NaN;
+  if (!Number.isFinite(start)) return { startedAt: null, endsAt: null, expired: false };
+  const end = start + DMA_PAGE_MS;
+  // A start in the future means the clock was moved back: count it as over, not as more time.
+  return { startedAt: new Date(start).toISOString(), endsAt: new Date(end).toISOString(), expired: now >= end || start > now + 60_000 };
+}
+export interface DmaScanResult {
+  scannedAt: string;
+  durationMs: number;
+  dma: PcDma;
+  findings: PcFinding[];
+}
+const SCAN_START = '# >>> dma-scan';
+const SCAN_END = '# <<< dma-scan';
+/** The hardware part of the checker, run on its own to scan this PC; prints the result as JSON. */
+export function dmaScanScript(checker: string): string | null {
+  const a = checker.indexOf(SCAN_START);
+  const b = checker.indexOf(SCAN_END);
+  if (a < 0 || b < a) return null;
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    "$ProgressPreference = 'SilentlyContinue'",
+    '$notes = New-Object System.Collections.Generic.List[object]',
+    'function Write-Step([string]$t) { }',
+    // This PC's own scan stays on this PC: nothing to take out.
+    'function Protect-Text([string]$s) { return $s }',
+    "function Format-When($d) { if ($d -is [datetime]) { return $d.ToUniversalTime().ToString('o') } return $null }",
+    checker.slice(a, b),
+    '[Console]::OutputEncoding = [Text.Encoding]::UTF8',
+    // ToArray(), not @($notes): Windows PowerShell 5.1 fails on @() of an empty List here.
+    "@{ dma = $dma; notes = $notes.ToArray() } | ConvertTo-Json -Depth 6 -Compress",
+  ].join('\n');
+}
+/** Findings for a scan of this PC (the same rules as a report's DMA check). */
+export function dmaScanResult(raw: unknown, scannedAt: string, durationMs: number): DmaScanResult | null {
+  const o = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const dma = cleanDma(o.dma);
+  if (!dma) return null;
+  const r = cleanReport({ v: 1, checkId: '0'.repeat(32), createdAt: scannedAt, durationMs, admin: false, system: {}, dma: o.dma })!;
+  const order: Record<FindingLevel, number> = { high: 0, medium: 1, info: 2 };
+  return { scannedAt, durationMs, dma, findings: dmaFindings(r).sort((x, y) => order[x.level] - order[y.level]) };
+}
+
 export function deviceId(d: PcDevice): string {
   return `${d.ven}:${d.dev}${d.subsys ? ` (sub ${d.subsys.slice(4)}:${d.subsys.slice(0, 4)})` : ''}`;
 }

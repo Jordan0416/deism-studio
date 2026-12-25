@@ -127,7 +127,12 @@
           <button class="nav-item" data-nav="pccheck" type="button">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /><circle cx="11" cy="10" r="2.6" /><path d="m13 12 2.2 2.2" /></svg>
             <span>PC check</span>
-          </button>          <button class="nav-item" data-nav="system" type="button">
+          </button>
+          <button class="nav-item" data-nav="dma" type="button" id="nav-dma" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="8" width="18" height="9" rx="1.5" /><path d="M6 17v3M10 17v3M14 17v3M18 17v3" /><rect x="7" y="10.5" width="5" height="4" rx=".8" /><path d="M15 11h3M15 14h3" /></svg>
+            <span>DMA check</span>
+          </button>
+          <button class="nav-item" data-nav="system" type="button">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" /><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4" /></svg>
             <span>System</span>
           </button>
@@ -799,6 +804,28 @@
           <article class="card">
             <div class="card-head"><h2 id="pc-relay-h">Relay</h2><span class="badge" id="pc-relay-badge"></span></div>
             <div id="pc-relay"></div>
+          </article>
+        </section>
+        <!-- DMA check (there for 3 hours after it's first opened) -->
+        <section class="page" data-page="dma" aria-labelledby="h-dma">
+          <header class="page-head row">
+            <div>
+              <p class="eyebrow">PC</p>
+              <h1 id="h-dma">DMA check</h1>
+              <p class="lede">Look for DMA cheat cards: PCIe and M.2 boards that read game memory for a second PC. Scan this PC, or see what the DMA check found in the PC check reports you've received. Read-only: nothing is changed or sent.</p>
+            </div>
+            <div class="toolbar">
+              <span class="badge" id="dma-time"></span>
+              <button class="btn primary" type="button" id="dma-scan">Scan this PC</button>
+            </div>
+          </header>
+          <article class="card">
+            <div class="card-head"><h2 id="dma-this-h">This PC</h2><span class="badge" id="dma-this-badge"></span></div>
+            <div id="dma-this"></div>
+          </article>
+          <article class="card">
+            <div class="card-head"><h2 id="dma-reports-h">From PC check reports</h2><span class="badge" id="dma-reports-count"></span></div>
+            <div id="dma-reports"></div>
           </article>
         </section>
         <!-- Lighting -->

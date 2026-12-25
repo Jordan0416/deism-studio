@@ -317,6 +317,7 @@ if (-not $Root) {
     }
   } catch { $notes.Add('Drivers could not be listed.') }
 
+  # >>> dma-scan (Deism Studio also runs this part on its own for its DMA check page)
   # DMA check: every PCI device Windows knows (connected now or before), and only those USB
   # devices that ship on DMA cards or flash them. Other USB devices are left out: their names
   # can be personal ("Sam's phone"). Instance ids are not sent (USB ones hold serial numbers).
@@ -356,6 +357,7 @@ if (-not $Root) {
     $dma.dmaProtection = [bool](@($dg.AvailableSecurityProperties) -contains 3)
     $dma.vbsRunning = ([int]$dg.VirtualizationBasedSecurityStatus -eq 2)
   } catch { }
+  # <<< dma-scan
 
   Write-Step 'Programs that ran (Prefetch, BAM)'
   try {

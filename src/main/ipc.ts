@@ -512,6 +512,9 @@ export function registerIpc(ctrl: Controller, getWindow: () => BrowserWindow | n
   handle(IPC.pcSync, (a) => (vNone(a), pc.sync()));
   handle(IPC.pcReport, (a) => pc.report(vPcReportId(a)), true);
   handle(IPC.pcDeleteReport, (a) => pc.deleteReport(vPcReportId(a)));
+  handle(IPC.pcDmaPage, (a) => (vNone(a), pc.dmaPage()), true);
+  handle(IPC.pcDmaStart, (a) => (vNone(a), pc.startDmaPage()), true);
+  handle(IPC.pcDmaScan, (a) => (vNone(a), pc.scanDma()), true);
   handle(IPC.pcOpen, async (a) => (await hooks.openExternal(PC_LINKS[vPcLink(a)]), true), true);
   // ----- game pictures --------------------------------------------------------------
   handle(IPC.gamesArt, (a) => hooks.art.get(vArtQuery(a)), true);

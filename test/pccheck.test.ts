@@ -291,6 +291,39 @@ describe('PC check owner service', () => {
     return new PcCheckService({ dataDir, vault, checker: CHECKER, relayWorker: 'export default {}' });
   };
 
+  it('DMA check page: 3 hours from first opening, kept across restarts, then scans are refused', async () => {
+    const dataDir = mkdtempSync(path.join(tmpdir(), 'dspc-'));
+    dirs.push(dataDir);
+    let now = Date.parse('2026-12-25T10:00:00.000Z');
+    const scripts: string[] = [];
+    const scanOut = JSON.stringify({ dma: { devices: [{ bus: 'pci', name: 'Board', cls: '', ven: '10EE', dev: '7021', subsys: '', problem: 28, driver: '', present: true }], dmaProtection: true, vbsRunning: false }, notes: [] });
+    const make = () => new PcCheckService({ dataDir, vault, checker: CHECKER, relayWorker: '', now: () => now, runScript: async (s) => { scripts.push(s); return `noise\r\n${scanOut}\r\n`; } });
+    const a = make();
+    expect(await a.dmaPage()).toEqual({ startedAt: null, endsAt: null, expired: false });
+    await expect(a.scanDma()).rejects.toThrow(/Open the DMA check page first/);
+    const started = await a.startDmaPage();
+    expect(started.startedAt).toBe('2026-12-25T10:00:00.000Z');
+    expect(started.endsAt).toBe('2026-12-25T13:00:00.000Z');
+    // The scan runs the checker's own DMA part, with nothing else of the checker in it.
+    const res = await a.scanDma();
+    expect(res.findings[0]).toMatchObject({ level: 'high', where: 'dma', title: 'Board' });
+    expect(scripts[0]).toContain('Get-PnpDevice');
+    expect(scripts[0]).toContain('ConvertTo-Json');
+    expect(scripts[0]).not.toContain('Read-Host');
+    expect(scripts[0]).not.toContain('Invoke-RestMethod');
+    // Opening it again later doesn't add time; a restart remembers the start.
+    now += 2 * 3600_000;
+    expect((await a.startDmaPage()).startedAt).toBe('2026-12-25T10:00:00.000Z');
+    const b = make();
+    expect((await b.dmaPage()).expired).toBe(false);
+    now += 3600_000;
+    expect((await b.dmaPage()).expired).toBe(true);
+    await expect(b.scanDma()).rejects.toThrow(/3 hours are over/);
+    // Moving the clock back doesn't bring the page back.
+    now -= 5 * 3600_000;
+    expect((await b.dmaPage()).expired).toBe(true);
+  });
+
   it('first use from several requests at once makes one key and keeps the checks', async () => {
     const dataDir = mkdtempSync(path.join(tmpdir(), 'dspc-'));
     dirs.push(dataDir);

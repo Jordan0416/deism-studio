@@ -92,10 +92,15 @@ test.beforeAll(async () => {
   tmp = mkdtempSync(path.join(tmpdir(), 'deism-pccheck-'));
   mkdirSync(path.join(tmp, 'apo'), { recursive: true });
   writeFileSync(path.join(tmp, 'apo', 'config.txt'), 'Preamp: -6 dB\r\n');
+  // What "Scan this PC" gets in test mode (test mode never scans the real PC).
+  writeFileSync(path.join(tmp, 'dma-scan.json'), JSON.stringify({ dma: { devices: [
+    { bus: 'pci', name: 'NVIDIA GeForce RTX 4080', cls: 'Display', ven: '10DE', dev: '2704', subsys: '', problem: 0, driver: 'nvlddmkm', present: true },
+    { bus: 'pci', name: 'Memory controller', cls: '', ven: '10EE', dev: '0666', subsys: '000710EE', problem: 28, driver: '', present: true },
+  ], dmaProtection: false, vbsRunning: false }, notes: [] }));
   const { ELECTRON_RUN_AS_NODE: _d, ...base } = process.env;
   app = await electron.launch({
     ...(PACKAGED_EXE ? { executablePath: PACKAGED_EXE, args: [] } : { args: [ROOT] }),
-    env: { ...base, DEISM_STUDIO_APO_CONFIG_DIR: path.join(tmp, 'apo'), DEISM_STUDIO_USER_DATA: path.join(tmp, 'profile'), DEISM_STUDIO_PC_REPORT: path.join(tmp, 'sent.dspc') } as Record<string, string>,
+    env: { ...base, DEISM_STUDIO_APO_CONFIG_DIR: path.join(tmp, 'apo'), DEISM_STUDIO_USER_DATA: path.join(tmp, 'profile'), DEISM_STUDIO_PC_REPORT: path.join(tmp, 'sent.dspc'), DEISM_STUDIO_DMA_SCAN: path.join(tmp, 'dma-scan.json') } as Record<string, string>,
   });
   page = await app.firstWindow();
   clipBefore = await clipboard();
@@ -222,4 +227,25 @@ test('pc check: relay setup, link, report, view, file import, delete', async () 
   await page.locator('#dialog-ok').click();
   await expect(page.locator('.pc-report')).toHaveCount(1);
   expect(repo.size).toBe(0);
+});
+
+test('DMA check page: its own page with a 3-hour clock, scans this PC, shows report results', async () => {
+  const nav = page.locator('#nav-dma');
+  await expect(nav).toBeVisible();
+  await nav.click();
+  await expect(page.locator('#h-dma')).toBeVisible();
+  // Opening it starts the 3 hours.
+  await expect(page.locator('#dma-time')).toHaveText(/^(3 h|2 h 5\d min) left$/);
+  await expect(page.locator('#dma-this-badge')).toHaveText('Not scanned');
+  await page.locator('#dma-scan').click();
+  await expect(page.locator('#dma-this-badge')).toHaveText('DMA signs found');
+  await expect(page.locator('#dma-this .pc-findings')).toContainText('Xilinx (AMD) FPGA on PCIe');
+  await expect(page.locator('#dma-this .pc-findings')).toContainText('No DMA protection');
+  await expect(page.locator('#dma-this tbody tr')).toHaveCount(2);
+  await expect(page.locator('#dma-scan')).toHaveText('Scan again');
+  // Reports keep their own DMA results: the one left is from an older-style report (no hardware list).
+  await expect(page.locator('#dma-reports-count')).toHaveText('1');
+  await page.locator('.dma-report button', { hasText: 'Show DMA results' }).click();
+  await expect(page.locator('.dma-report-body .badge').first()).toHaveText('Not checked');
+  await shot('53-dma-page');
 });

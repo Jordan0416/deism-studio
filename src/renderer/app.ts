@@ -92,7 +92,7 @@ import {
   type BoostStatus,
 } from '../shared/types';
 import { type CrashReport, type CrashKind, isCpuTempSensor } from '../shared/crash';
-import type { PcCheckState, PcFinding, PcReport, PcReportSummary, PcReportView } from '../shared/pccheck';
+import type { DmaPageState, DmaScanResult, PcCheckState, PcDma, PcFinding, PcReport, PcReportSummary, PcReportView } from '../shared/pccheck';
 import { deviceId } from '../shared/pccheck';
 import { GUIDES, GUIDE_CATEGORIES, type Guide, type GuideCategory, guideText, searchGuides } from '../shared/guides';
 import { NV_SETTINGS, type NvChange, type NvKey, type NvValue, type NvidiaState, type GameTuneView, type CpuPriority, nvDef, nvValueLabel } from '../shared/nvidia';
@@ -179,7 +179,11 @@ interface Api {
     report(id: string): R<PcReportView>;
     deleteReport(id: string): R<PcCheckState>;
     open(link: 'cloudflare' | 'githubRepo' | 'githubToken'): R<boolean>;
-  };  media: { state(thumb: boolean): R<MediaState>; command(op: string): R<MediaState>; volume(v: number): R<boolean>; search(q: string): R<boolean> };
+    dmaPage(): R<DmaPageState>;
+    dmaStart(): R<DmaPageState>;
+    dmaScan(): R<DmaScanResult>;
+  };
+  media: { state(thumb: boolean): R<MediaState>; command(op: string): R<MediaState>; volume(v: number): R<boolean>; search(q: string): R<boolean> };
   ai: { state(): R<AiState>; reveal(): R<string>; regenerate(): R<AiState>; copy(kind: string): R<boolean>; onActivity(cb: (a: unknown) => void): () => void };
   optimize: {
     state(): R<OptimizeSnapshot>;
@@ -499,6 +503,7 @@ function navigate(to: string): void {
     startLightPreview();
   }
   if (to === 'pccheck') void loadPcCheck(true);
+  if (to === 'dma') void loadDmaPage();
   if (to === 'watch') renderWatch();
   if (to === 'guides') renderGuides();
   if (to === 'games') {
@@ -2689,7 +2694,14 @@ const PC_WHERE: Record<PcFinding['where'], string> = {
 
 /** The DMA check section: what was found, how the PC is protected, and every PCI device. */
 function pcDmaSection(r: PcReport, findings: PcFinding[], findingRow: (f: PcFinding) => HTMLElement, day: (iso: string | null) => string): HTMLElement {
-  const dma = r.dma;
+  const { status, body } = pcDmaBody(r.dma, findings, findingRow, day);
+  return el('details', { class: 'pc-section pc-dma-section', open: true },
+    el('summary', {}, el('span', { text: 'DMA check' }), el('span', { class: `badge ${status.cls}`, text: status.text })),
+    body);
+}
+
+/** The DMA findings (from all findings), status and device table, for a report or a scan of this PC. */
+function pcDmaBody(dma: PcDma | null, findings: PcFinding[], findingRow: (f: PcFinding) => HTMLElement, day: (iso: string | null) => string): { status: { cls: string; text: string }; body: HTMLElement } {
   const hits = findings.filter((f) => f.where === 'dma' || /\bDMA\b/.test(f.detail));
   const serious = hits.filter((f) => f.level !== 'info');
   const status = !dma
@@ -2726,9 +2738,116 @@ function pcDmaSection(r: PcReport, findings: PcFinding[], findingRow: (f: PcFind
         : el('p', { class: 'muted small', text: 'No PCI devices were listed.' }),
     );
   }
-  return el('details', { class: 'pc-section pc-dma-section', open: true },
-    el('summary', {}, el('span', { text: 'DMA check' }), el('span', { class: `badge ${status.cls}`, text: status.text })),
-    body);
+  return { status, body };
+}
+
+const pcFindingRow = (f: PcFinding) =>
+  el('li', { class: `pc-finding ${f.level}` }, el('span', { class: 'pc-where', text: PC_WHERE[f.where] }), el('div', {}, el('strong', { text: f.title }), el('span', { class: 'muted small', text: f.detail })));
+const pcDay = (iso: string | null) => (iso ? pcWhen(iso) : '—');
+
+// ------------------------------------------------------------ DMA check page ---
+// Its own page for 3 hours from when it's first opened; then the sidebar item goes away.
+
+let dmaState: DmaPageState | null = null;
+let dmaResult: DmaScanResult | null = null;
+let dmaScanning = false;
+let dmaReportId: string | null = null;
+
+function dmaLeft(s: DmaPageState): string {
+  if (!s.endsAt) return '3 h';
+  const ms = Math.max(0, Date.parse(s.endsAt) - Date.now());
+  const h = Math.floor(ms / 3600_000);
+  const m = Math.ceil((ms % 3600_000) / 60_000);
+  return m === 60 ? `${h + 1} h` : h ? `${h} h ${m} min` : `${m} min`;
+}
+
+function applyDmaState(s: DmaPageState): void {
+  dmaState = s;
+  $('nav-dma').hidden = s.expired;
+  const t = $('dma-time');
+  t.textContent = s.expired ? 'Time\'s up' : s.startedAt ? `${dmaLeft(s)} left` : 'Open for 3 hours';
+  t.className = `badge ${s.expired ? 'bad' : 'warn'}`;
+  if (s.expired && page === 'dma') {
+    navigate('pccheck');
+    toast('The DMA check page\'s 3 hours are over. DMA results stay in each PC check report.', 'info');
+  }
+}
+
+function renderDmaThis(): void {
+  const badge = $('dma-this-badge');
+  const box = $('dma-this');
+  const btn = $<HTMLButtonElement>('dma-scan');
+  btn.disabled = dmaScanning || !!dmaState?.expired;
+  btn.textContent = dmaScanning ? 'Scanning…' : dmaResult ? 'Scan again' : 'Scan this PC';
+  if (!dmaResult) {
+    badge.className = 'badge';
+    badge.textContent = dmaScanning ? 'Scanning' : 'Not scanned';
+    box.replaceChildren(el('p', { class: 'muted small', text: dmaScanning ? 'Reading the PCI devices, DMA-related USB parts and DMA protection…' : 'Scan this PC\'s hardware for DMA cards. It takes a second or two and needs no administrator.' }));
+    return;
+  }
+  const { status, body } = pcDmaBody(dmaResult.dma, dmaResult.findings, pcFindingRow, pcDay);
+  badge.className = `badge ${status.cls}`;
+  badge.textContent = status.text;
+  box.replaceChildren(el('p', { class: 'muted small', text: `Scanned ${pcWhen(dmaResult.scannedAt)} in ${Math.max(1, Math.round(dmaResult.durationMs / 100) / 10)} s.` }), body);
+}
+
+async function renderDmaReports(): Promise<void> {
+  const box = $('dma-reports');
+  const s = await api.pc.state();
+  if (!s.ok) return void box.replaceChildren(el('p', { class: 'muted small', text: s.error.message }));
+  const reps = s.data.reports;
+  $('dma-reports-count').textContent = String(reps.length);
+  if (!reps.length) return void box.replaceChildren(el('p', { class: 'muted small', text: 'No PC check reports yet. Make a check link on the PC check page; each report has its own DMA check.' }));
+  const list = el('div', { class: 'dma-report-list' });
+  for (const r of reps.slice(0, 50)) {
+    const open = dmaReportId === r.id;
+    const row = el('div', { class: `dma-report${open ? ' open' : ''}` },
+      el('div', {}, el('strong', { text: r.label }), el('span', { class: 'muted small', text: ` · ${pcWhen(r.createdAt)}` })),
+      button(open ? 'Hide' : 'Show DMA results', 'small', () => { dmaReportId = open ? null : r.id; void renderDmaReports(); }));
+    list.append(row);
+    if (open) {
+      const holder = el('div', { class: 'dma-report-body' }, el('p', { class: 'muted small', text: 'Opening…' }));
+      list.append(holder);
+      void api.pc.report(r.id).then((v) => {
+        if (!v.ok) return void holder.replaceChildren(el('p', { class: 'muted small', text: v.error.message }));
+        const { status, body } = pcDmaBody(v.data.report.dma, v.data.findings, pcFindingRow, pcDay);
+        holder.replaceChildren(el('p', {}, el('span', { class: `badge ${status.cls}`, text: status.text })), body);
+      });
+    }
+  }
+  box.replaceChildren(list);
+}
+
+async function loadDmaPage(): Promise<void> {
+  const r = await api.pc.dmaStart();
+  if (!r.ok) return toast(r.error.message, 'error');
+  applyDmaState(r.data);
+  if (r.data.expired) return;
+  renderDmaThis();
+  void renderDmaReports();
+}
+
+function wireDma(): void {
+  $('dma-scan').addEventListener('click', async () => {
+    if (dmaScanning) return;
+    dmaScanning = true;
+    renderDmaThis();
+    const r = await api.pc.dmaScan();
+    dmaScanning = false;
+    if (r.ok) {
+      dmaResult = r.data;
+      const high = r.data.findings.filter((f) => f.level === 'high').length;
+      toast(high ? `DMA check: ${high} serious sign${high === 1 ? '' : 's'} on this PC` : 'DMA check: nothing serious on this PC', high ? 'warning' : 'success');
+    } else toast(r.error.message, 'error');
+    renderDmaThis();
+  });
+  void api.pc.dmaPage().then((r) => r.ok && applyDmaState(r.data));
+  // Keep the time left up to date, and take the page away when the 3 hours are over.
+  window.setInterval(() => {
+    if (!dmaState || dmaState.expired || !dmaState.endsAt) return;
+    if (Date.now() >= Date.parse(dmaState.endsAt)) void api.pc.dmaPage().then((r) => r.ok && applyDmaState(r.data));
+    else applyDmaState(dmaState);
+  }, 30_000);
 }
 
 function pcTable(head: string[], rows: (string | HTMLElement)[][], max = 300): HTMLElement {
@@ -8530,6 +8649,7 @@ async function boot(): Promise<void> {
   wireSystem();
   wireGames();
   wirePerf();
+  wireDma();
   wireAccess();
   api.updates.onChanged(renderUpdates);
   void api.updates.status().then((u) => u.ok && renderUpdates(u.data));

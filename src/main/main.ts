@@ -22,7 +22,7 @@ import { registerIpc } from './ipc';
 import { OpenRgbClient } from './rgb/openrgb';
 import { DryRunOpenRgbApp, RealOpenRgbApp } from './rgb/openrgb-app';
 import { DryRunBackend, RealBackend } from './system/backend';
-import { PcCheckService } from './pccheck/service';
+import { PcCheckService, runWindowsPowerShell } from './pccheck/service';
 import { FanController } from './system/fans';
 import { DryRunFirmware, FirmwareService, RealFirmware } from './system/firmware';
 import { HuntService, deismOwnItems, deismTrust, defaultHuntRoots, powershellInspector } from './security/hunt';
@@ -551,6 +551,14 @@ if (isCleanup) {
       fetch: testMode
         ? (url, init) => (/^http:\/\/127\.0\.0\.1:\d+\//.test(url) ? fetch(url, init) : Promise.reject(new Error('Test mode only talks to a relay on this PC.')))
         : undefined,
+      // Test mode never scans this PC: it reads DEISM_STUDIO_DMA_SCAN (a saved scan), or a plain sample.
+      runScript: testMode
+        ? async () => {
+            const f = process.env.DEISM_STUDIO_DMA_SCAN;
+            if (f && path.isAbsolute(f)) return fsp.readFile(f, 'utf8');
+            return JSON.stringify({ dma: { devices: [{ bus: 'pci', name: 'Test graphics card', cls: 'Display', ven: '10DE', dev: '2704', subsys: '', problem: 0, driver: 'nvlddmkm', present: true }], dmaProtection: true, vbsRunning: true }, notes: [] });
+          }
+        : runWindowsPowerShell,
     });    const media = testMode ? new DryRunMedia() : new WindowsMedia();
     const syncAi = () => void (access.isUnlocked && store.get().settings.aiBridge ? ai.start() : ai.stop()).catch(() => undefined);
     const optimizer = new Optimizer(defaultCategories(process.env, cleanRoot), { dryRun: testMode && !cleanRoot, fixture: cleanRoot !== null });

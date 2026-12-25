@@ -3,14 +3,16 @@
  * from the relay (or opens a report file), decrypts them with the owner's
  * key and keeps them on this PC.
  */
+import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import {
-  analyzePcReport, checkerTag, cleanRelayUrl, cleanReport, type PcCheckEntry, type PcCheckState, type PcReport, type PcReportSummary, type PcReportView,
+  analyzePcReport, checkerTag, cleanRelayUrl, cleanReport, dmaPageState, dmaScanResult, dmaScanScript, type DmaPageState, type DmaScanResult, type PcCheckEntry, type PcCheckState, type PcReport, type PcReportSummary, type PcReportView,
 } from '../../shared/pccheck';
 import { cmdFile } from '../../relay/relay';
 import { makeCheckId, makeOwnerKeys, openReport, type OwnerKeys } from './crypto';
+import { windowsPowerShellEnv } from '../security/hunt';
 
 export interface PcVault {
   available(): boolean;
@@ -26,10 +28,25 @@ interface Saved {
   lastSync: string | null;
   checks: { id: string; label: string; createdAt: string }[];
   reports: (PcReportSummary & { remote: string | null })[];
+  /** When the DMA check page was first opened (it's there for 3 hours from then). */
+  dmaStartedAt: string | null;
 }
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
+/** Runs a PowerShell script and gives back what it printed. */
+export type RunScript = (script: string) => Promise<string>;
 
-const EMPTY: Saved = { relay: '', relayOk: null, relayMsg: '', relayOld: false, lastSync: null, checks: [], reports: [] };
+/** Windows PowerShell 5.1, hidden, read-only script (sent encoded, so no quoting can break it). */
+export const runWindowsPowerShell: RunScript = (script) =>
+  new Promise((resolve, reject) => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+      { windowsHide: true, timeout: 60_000, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8', env: windowsPowerShellEnv() },
+      (err, stdout) => (err && !stdout ? reject(new Error('The hardware scan didn\'t finish. Try again.')) : resolve(String(stdout ?? ''))),
+    );
+  });
+
+const EMPTY: Saved = { relay: '', relayOk: null, relayMsg: '', relayOld: false, lastSync: null, checks: [], reports: [], dmaStartedAt: null };
 const MAX_FILE = 24 * 1024 * 1024;
 const MAX_PER_SYNC = 200;
 const OLD_RELAY = 'Connected, but the relay hands out an older check. Copy relay code, then in Cloudflare open the Worker, Edit code, paste it over the old code and Deploy.';
@@ -51,7 +68,9 @@ export class PcCheckService {
   private readonly file: string;
   private readonly keyFile: string;
 
-  constructor(private readonly opts: { dataDir: string; vault: PcVault; checker: string; relayWorker: string; fetch?: Fetch }) {
+  private dmaRunning: Promise<DmaScanResult> | null = null;
+
+  constructor(private readonly opts: { dataDir: string; vault: PcVault; checker: string; relayWorker: string; fetch?: Fetch; runScript?: RunScript; now?: () => number }) {
     this.dir = path.join(opts.dataDir, 'pcchecks');
     this.file = path.join(opts.dataDir, 'pccheck.json');
     this.keyFile = path.join(opts.dataDir, 'pccheck-keys.bin');
@@ -76,6 +95,7 @@ export class PcCheckService {
         lastSync: typeof o.lastSync === 'string' ? o.lastSync : null,
         checks: Array.isArray(o.checks) ? o.checks.filter((c) => c && /^[0-9a-f]{32}$/.test(c.id)).slice(0, 500) : [],
         reports: Array.isArray(o.reports) ? o.reports.filter((r) => r && /^[0-9a-z-]+$/.test(r.id)).slice(0, 2000) : [],
+        dmaStartedAt: typeof o.dmaStartedAt === 'string' && !Number.isNaN(Date.parse(o.dmaStartedAt)) ? o.dmaStartedAt : null,
       };
     } catch { /* first run */ }
     let raw: Buffer | null = null;
@@ -125,6 +145,46 @@ export class PcCheckService {
 
   private linkFor(id: string, k: Keys): string | null {
     return this.saved.relay ? `${this.saved.relay}/c/${id}.${k.pub}` : null;
+  }
+
+  private nowMs(): number { return this.opts.now?.() ?? Date.now(); }
+
+  /** The DMA check page: whether its 3 hours have started, and whether they're over. */
+  async dmaPage(): Promise<DmaPageState> {
+    await this.load();
+    return dmaPageState(this.saved.dmaStartedAt, this.nowMs());
+  }
+
+  /** Opening the page starts its 3 hours (once; opening it again doesn't add time). */
+  async startDmaPage(): Promise<DmaPageState> {
+    await this.load();
+    if (!this.saved.dmaStartedAt) {
+      this.saved.dmaStartedAt = new Date(this.nowMs()).toISOString();
+      await this.persist();
+    }
+    return dmaPageState(this.saved.dmaStartedAt, this.nowMs());
+  }
+
+  /** Scans this PC's hardware with the checker's own DMA part (read-only). One scan at a time. */
+  async scanDma(): Promise<DmaScanResult> {
+    const page = await this.dmaPage();
+    if (page.expired) throw new Error('The DMA check page\'s 3 hours are over.');
+    if (!page.startedAt) throw new Error('Open the DMA check page first.');
+    this.dmaRunning ??= this.runDmaScan().finally(() => { this.dmaRunning = null; });
+    return this.dmaRunning;
+  }
+
+  private async runDmaScan(): Promise<DmaScanResult> {
+    const script = dmaScanScript(this.opts.checker);
+    if (!script || !this.opts.runScript) throw new Error('The DMA scan isn\'t available in this build.');
+    const t0 = this.nowMs();
+    const out = await this.opts.runScript(script);
+    const json = out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1);
+    let raw: unknown = null;
+    try { raw = JSON.parse(json); } catch { /* handled below */ }
+    const res = dmaScanResult(raw, new Date(this.nowMs()).toISOString(), Math.max(0, this.nowMs() - t0));
+    if (!res) throw new Error('The hardware list couldn\'t be read.');
+    return res;
   }
 
   async state(): Promise<PcCheckState> {

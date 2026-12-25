@@ -116,6 +116,9 @@ const api = {
     onChanged: (cb: (s: unknown) => void) => on(IPC.pcChanged, cb),
     report: (id: string) => call(IPC.pcReport, id),
     deleteReport: (id: string) => call(IPC.pcDeleteReport, id),
+    dmaPage: () => call(IPC.pcDmaPage),
+    dmaStart: () => call(IPC.pcDmaStart),
+    dmaScan: () => call(IPC.pcDmaScan),
     open: (link: 'cloudflare' | 'githubRepo' | 'githubToken') => call(IPC.pcOpen, link),
   },
   optimize: {
